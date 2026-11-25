@@ -17,7 +17,7 @@ The Ente web image uses a rolling upstream tag. Test the candidate in an isolate
 
 Flux and Keel workloads use their existing release paths. CloudNativePG promotion and Redis Sentinel release sequencing require separate rollout policies.
 
-The existing cluster Discord receiver alerts on failed Jobs, including runs that never start a container.
+The existing cluster Discord receiver alerts on failed Jobs, including runs that never start a container. A newer successful run of the same CronJob and operation clears the earlier failure. A scheduled check and a manual promotion are distinct operations. End manual promotion Job names with `-promote` or `-promote-<attempt>` so their retries are matched together.
 
 Apply the pilot from the repository root with the cluster operator context.
 

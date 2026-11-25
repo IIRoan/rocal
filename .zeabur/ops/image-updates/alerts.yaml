@@ -10,20 +10,33 @@ spec:
       rules:
         - alert: ZeaburImageCheckJobFailed
           expr: |
-            max by (job_name) (
-              kube_job_failed{namespace="zeabur-ops",job_name=~"zeabur-image-check-.*"}
-            ) > 0
-            and on (job_name)
-            max by (job_name) (
-              kube_job_created{namespace="zeabur-ops",job_name=~"zeabur-image-check-.*"}
-            ) > time() - 3600
+            WITH (
+              image_jobs = {namespace="zeabur-ops",job_name=~"zeabur-image-check-.*"},
+              created = max by (job_name) (max_over_time(kube_job_created{image_jobs}[1h])),
+              owners = label_replace(
+                label_set(
+                  max by (job_name, owner_name) (
+                    max_over_time(kube_job_owner{image_jobs,owner_kind="CronJob",owner_is_controller="true"}[1h])
+                  ),
+                  "operation", "scheduled"
+                ),
+                "operation", "promotion", "job_name", ".*-promote(-.*)?"
+              ),
+              runs = created * on (job_name) group_left (owner_name, operation) owners,
+              completed = max by (job_name) (max_over_time(kube_job_status_completion_time{image_jobs}[1h])),
+              successes = max by (owner_name, operation) (runs and on (job_name) completed),
+              superseded = runs < on (owner_name, operation) group_left successes,
+              failed = max by (job_name) (kube_job_failed{image_jobs,condition="true"}) == 1
+            )
+            ((failed and on (job_name) (created > time() - 3600))
+              unless on (job_name) superseded)
           labels:
             namespace: observability
             severity: warning
             zeabur_event: image-check-failed
           annotations:
-            summary: "Zeabur image check failed"
-            description: "Kubernetes Job zeabur-ops/{{ $labels.job_name }} failed. Check the Job conditions and pod logs."
+            summary: "Zeabur updater Job failed"
+            description: "Run {{ $labels.job_name }} in zeabur-ops did not complete successfully. Check the Job conditions and pod logs for the failing step."
 ---
 apiVersion: operator.victoriametrics.com/v1beta1
 kind: VMAlertmanagerConfig
