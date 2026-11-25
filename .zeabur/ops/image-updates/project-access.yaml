@@ -1,0 +1,137 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: zeabur-project-inventory
+  namespace: zeabur-ops
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: zeabur-project-inventory
+rules:
+  - apiGroups: [""]
+    resources: [namespaces]
+    verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: zeabur-project-inventory
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: zeabur-project-inventory
+subjects:
+  - kind: ServiceAccount
+    name: zeabur-project-inventory
+    namespace: zeabur-ops
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: zeabur-project-workload-reader
+rules:
+  - apiGroups: [apps]
+    resources: [deployments, statefulsets, daemonsets]
+    verbs: [list]
+  - apiGroups: [postgresql.cnpg.io]
+    resources: [clusters]
+    verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: zeabur-project-workload-reader
+  namespace: cobblemon
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: zeabur-project-workload-reader
+subjects:
+  - kind: ServiceAccount
+    name: zeabur-project-inventory
+    namespace: zeabur-ops
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: zeabur-project-workload-reader
+  namespace: demo
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: zeabur-project-workload-reader
+subjects:
+  - kind: ServiceAccount
+    name: zeabur-project-inventory
+    namespace: zeabur-ops
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: zeabur-project-workload-reader
+  namespace: ente
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: zeabur-project-workload-reader
+subjects:
+  - kind: ServiceAccount
+    name: zeabur-project-inventory
+    namespace: zeabur-ops
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: zeabur-project-workload-reader
+  namespace: errors
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: zeabur-project-workload-reader
+subjects:
+  - kind: ServiceAccount
+    name: zeabur-project-inventory
+    namespace: zeabur-ops
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: zeabur-project-workload-reader
+  namespace: portfolio
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: zeabur-project-workload-reader
+subjects:
+  - kind: ServiceAccount
+    name: zeabur-project-inventory
+    namespace: zeabur-ops
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: zeabur-project-workload-reader
+  namespace: riftbound
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: zeabur-project-workload-reader
+subjects:
+  - kind: ServiceAccount
+    name: zeabur-project-inventory
+    namespace: zeabur-ops
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: zeabur-project-workload-reader
+  namespace: solace-mail
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: zeabur-project-workload-reader
+subjects:
+  - kind: ServiceAccount
+    name: zeabur-project-inventory
+    namespace: zeabur-ops

@@ -71,3 +71,85 @@ items:
               containers:
                 - <<: *checker
                   args: [ente, ente-db, "16"]
+  - apiVersion: batch/v1
+    kind: CronJob
+    metadata:
+      name: zeabur-image-check-inventory
+      namespace: zeabur-ops
+    spec:
+      <<: *schedule
+      schedule: "0 6 * * *"
+      jobTemplate:
+        spec:
+          <<: *job
+          template:
+            spec:
+              <<: *pod
+              serviceAccountName: zeabur-project-inventory
+              containers:
+                - <<: *checker
+                  command: [python3, -B, /code/inventory.py]
+                  args: []
+  - apiVersion: batch/v1
+    kind: CronJob
+    metadata:
+      name: zeabur-image-check-demo-nginx
+      namespace: zeabur-ops
+    spec:
+      <<: *schedule
+      schedule: "30 6 * * *"
+      jobTemplate:
+        spec:
+          <<: *job
+          activeDeadlineSeconds: 420
+          backoffLimit: 0
+          template:
+            metadata:
+              labels:
+                app.kubernetes.io/name: zeabur-image-check-nginx
+            spec:
+              <<: *pod
+              serviceAccountName: zeabur-demo-image-rollout
+              containers:
+                - <<: *checker
+                  command: [python3, -B, /code/update-app.py]
+                  args: [nginx]
+  - apiVersion: batch/v1
+    kind: CronJob
+    metadata:
+      name: zeabur-image-check-ente-web
+      namespace: zeabur-ops
+    spec:
+      <<: *schedule
+      schedule: "40 6 * * *"
+      jobTemplate:
+        spec:
+          <<: *job
+          template:
+            spec:
+              <<: *pod
+              containers:
+                - <<: *checker
+                  command: [python3, -B, /code/update-app.py]
+                  args: [ente]
+  - apiVersion: batch/v1
+    kind: CronJob
+    metadata:
+      name: zeabur-image-check-solace-postgres
+      namespace: zeabur-ops
+    spec:
+      <<: *schedule
+      schedule: "50 6 * * *"
+      jobTemplate:
+        spec:
+          <<: *job
+          template:
+            spec:
+              <<: *pod
+              containers:
+                - <<: *checker
+                  name: app-database
+                  args: [solace-mail, app-database, "18"]
+                - <<: *checker
+                  name: mail-database
+                  args: [solace-mail, mail-database, "18"]

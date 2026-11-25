@@ -1,86 +1,54 @@
-import hashlib
 import json
 import re
-import ssl
 import sys
-from pathlib import Path
-from urllib.parse import urlencode
-from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
+
+from api import DIGEST, amd64_image, kubernetes, registry_manifest, registry_token, request
 
 
+REGISTRY = "ghcr.io"
 REPOSITORY = "cloudnative-pg/postgresql"
-SERVICE_ACCOUNT = Path("/var/run/secrets/kubernetes.io/serviceaccount")
-MANIFEST_TYPES = ", ".join((
-    "application/vnd.oci.image.index.v1+json",
-    "application/vnd.docker.distribution.manifest.list.v2+json",
-))
-
-
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-
-def get_json(url, *, token=None, accept="application/json", context=None):
-    headers = {"Accept": accept}
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    opener = build_opener(NoRedirect(), HTTPSHandler(context=context))
-    with opener.open(Request(url, headers=headers), timeout=15) as response:
-        body = response.read(2_000_001)
-        if len(body) > 2_000_000:
-            raise ValueError("response too large")
-        return json.loads(body), response.headers.get("Docker-Content-Digest"), body
+IMAGE = f"{REGISTRY}/{REPOSITORY}"
+VERSION = "org.opencontainers.image.version"
 
 
 def check(namespace, name, major):
-    cluster_url = (
-        "https://kubernetes.default.svc/apis/postgresql.cnpg.io/v1"
-        f"/namespaces/{namespace}/clusters/{name}"
-    )
-    ca = ssl.create_default_context(cafile=str(SERVICE_ACCOUNT / "ca.crt"))
-    cluster, _, _ = get_json(
-        cluster_url, token=(SERVICE_ACCOUNT / "token").read_text().strip(), context=ca,
-    )
-    spec, status = cluster["spec"], cluster["status"]
-    current = spec["imageName"]
-    repository = f"ghcr.io/{REPOSITORY}"
-    if not re.fullmatch(rf"{re.escape(repository)}:{major}(?:\.\d+)?-standard-trixie@sha256:[0-9a-f]{{64}}", current):
-        raise ValueError("unexpected PostgreSQL image family")
-    if status["pgDataImageInfo"]["majorVersion"] != int(major):
-        raise ValueError("unexpected running PostgreSQL major")
-
-    releases, _, _ = get_json("https://www.postgresql.org/versions.json")
-    release = next(item for item in releases if item["major"] == major)
+    cluster = kubernetes(f"/apis/postgresql.cnpg.io/v1/namespaces/{namespace}/clusters/{name}")
+    current, status = cluster["spec"]["imageName"], cluster["status"]
+    match = re.fullmatch(rf"{re.escape(IMAGE)}:{major}(?:\.\d+)?-standard-trixie@({DIGEST})", current)
+    if not match or status["pgDataImageInfo"]["majorVersion"] != int(major):
+        raise ValueError("unexpected PostgreSQL image family or running major")
+    body, _ = request("https://www.postgresql.org/versions.json")
+    release = next(item for item in json.loads(body) if item["major"] == major)
     minor = release["latestMinor"]
     if not release["supported"] or not re.fullmatch(r"\d+", minor):
         raise ValueError("no supported PostgreSQL release")
     version = f"{major}.{minor}"
     tag = f"{version}-standard-trixie"
-    query = urlencode({"service": "ghcr.io", "scope": f"repository:{REPOSITORY}:pull"})
-    auth, _, _ = get_json(f"https://ghcr.io/token?{query}")
-    manifest, digest, body = get_json(
-        f"https://ghcr.io/v2/{REPOSITORY}/manifests/{tag}",
-        token=auth["token"], accept=MANIFEST_TYPES,
-    )
-    if digest != f"sha256:{hashlib.sha256(body).hexdigest()}":
-        raise ValueError("registry digest mismatch")
-    amd64 = {
-        entry["digest"] for entry in manifest["manifests"]
-        if (entry.get("platform", {}).get("os"), entry.get("platform", {}).get("architecture"))
-        == ("linux", "amd64")
-    }
-    if not amd64:
-        raise ValueError("candidate image has no linux/amd64 manifest")
-
+    token = registry_token(REGISTRY, REPOSITORY)
+    manifest, digest = registry_manifest(REGISTRY, REPOSITORY, tag, token)
+    if manifest["annotations"][VERSION] != version:
+        raise ValueError("unexpected candidate PostgreSQL version")
+    current_manifest, _ = registry_manifest(REGISTRY, REPOSITORY, match[1], token)
+    current_version = current_manifest["annotations"][VERSION]
+    current_minor = re.fullmatch(rf"{major}\.(\d+)", current_version)
+    if not current_minor:
+        raise ValueError("unexpected current PostgreSQL version")
+    result = "current"
+    if int(current_minor[1]) < int(minor):
+        result = "minor-available"
+    elif current_version == version and match[1] not in {digest, amd64_image(manifest)}:
+        result = "same-version-rebuild"
+    elif int(current_minor[1]) > int(minor):
+        result = "ahead-of-release-feed"
     print(json.dumps({
         "mode": "report-only",
         "target": f"{namespace}/{name}",
         "current": current,
+        "current_version": current_version,
         "ready_instances": status.get("readyInstances", 0),
         "published": release["relDate"],
-        "candidate": f"{repository}:{tag}@{digest}",
-        "result": "current" if current.split("@")[-1] in {digest, *amd64} else "different-digest",
+        "candidate": f"{IMAGE}:{tag}@{digest}",
+        "result": result,
     }))
 
 
