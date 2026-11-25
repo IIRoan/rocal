@@ -30,6 +30,8 @@ def report(target, state, **details):
     services = SERVICE_NAMES.get(target, [target.split("/", 1)[1]])
     entry = {"target": target, "services": services, "state": state,
              "checked_at": now().isoformat(), "policy": "review", **details}
+    if target == "solace-mail/haproxy":
+        entry["sidecar"] = "HAProxy"
     for attempt in range(4):
         status = kubernetes(STATUS_CONFIG)
         data = status.get("data") or {}
