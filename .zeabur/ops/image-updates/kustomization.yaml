@@ -4,6 +4,8 @@ resources:
   - access.yaml
   - project-access.yaml
   - rollout-access.yaml
+  - database-access.yaml
+  - status.yaml
   - jobs.yaml
   - alerts.yaml
 configMapGenerator:
@@ -14,3 +16,19 @@ configMapGenerator:
       - api.py
       - inventory.py
       - update-app.py
+      - update_status.py
+      - review-releases.py
+patches:
+  - target:
+      kind: CronJob
+      name: zeabur-image-check-demo-postgres
+    patch: |
+      - op: replace
+        path: /spec/jobTemplate/spec/template/spec/serviceAccountName
+        value: zeabur-db-image-rollout
+      - op: replace
+        path: /spec/jobTemplate/spec/activeDeadlineSeconds
+        value: 480
+      - op: replace
+        path: /spec/jobTemplate/spec/backoffLimit
+        value: 0

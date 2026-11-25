@@ -33,7 +33,7 @@ items:
                   name: checker
                   image: docker.io/library/python:3.14-alpine@sha256:5862d971d1f0ae26b258cefa4e893556b1d3aba81bd2ff30888704ad378bab67
                   command: [python3, -B, /code/check-postgres.py]
-                  args: [demo, postgres, "18"]
+                  args: [demo, postgres, "18", automatic]
                   resources:
                     requests:
                       cpu: 20m
@@ -153,3 +153,21 @@ items:
                 - <<: *checker
                   name: mail-database
                   args: [solace-mail, mail-database, "18"]
+  - apiVersion: batch/v1
+    kind: CronJob
+    metadata:
+      name: zeabur-image-check-reviewed
+      namespace: zeabur-ops
+    spec:
+      <<: *schedule
+      schedule: "5 6 * * *"
+      jobTemplate:
+        spec:
+          <<: *job
+          template:
+            spec:
+              <<: *pod
+              containers:
+                - <<: *checker
+                  command: [python3, -B, /code/review-releases.py]
+                  args: []

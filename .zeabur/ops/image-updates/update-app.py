@@ -7,6 +7,7 @@ from urllib.error import HTTPError
 
 from api import DIGEST, amd64_image, kubernetes, registry_manifest, registry_token, request
 from inventory import image_owner
+from update_status import report
 
 
 def target(deployment, container):
@@ -90,6 +91,7 @@ def ente_health():
 
 
 def ente(approved_digest=None):
+    service = "ente/ente-web"
     path = "/apis/apps/v1/namespaces/ente/deployments/ente-web"
     deployment = kubernetes(path)
     current = target(deployment, "ente-web")[1]
@@ -98,18 +100,25 @@ def ente(approved_digest=None):
     token = registry_token("ghcr.io", "ente/web")
     manifest, digest = registry_manifest("ghcr.io", "ente/web", "latest", token)
     platform = amd64_image(manifest)
+    details = {"installed": current.split("@")[-1], "available": digest, "policy": "review"}
     if current.split("@")[-1] in {digest, platform}:
         ente_health()
-        print(json.dumps({"target": "ente/ente-web", "result": "current", "image": current}))
+        report(service, "current", **details)
         return
     candidate = f"ghcr.io/ente/web@{digest}"
     if approved_digest is None:
         ente_health()
-        print(json.dumps({"target": "ente/ente-web", "result": "needs-canary", "candidate": candidate}))
+        report(service, "needs-review", reason="Rolling upstream tag requires a tested canary", **details)
         return
     if digest != approved_digest:
         raise ValueError("Ente upstream moved since the candidate was tested")
-    promote(path, deployment, "ente-web", current, candidate, ente_health)
+    report(service, "updating", **details)
+    try:
+        promote(path, deployment, "ente-web", current, candidate, ente_health)
+    except (OSError, RuntimeError, KeyError, ValueError):
+        report(service, "failed", **details)
+        raise
+    report(service, "updated", **dict(details, installed=digest))
 
 
 def nginx_readiness():
@@ -119,6 +128,7 @@ def nginx_readiness():
 
 
 def nginx():
+    service = "demo/error-pages"
     path = "/apis/apps/v1/namespaces/demo/deployments/error-pages"
     deployment = kubernetes(path)
     current = target(deployment, "nginx")[1]
@@ -143,12 +153,15 @@ def nginx():
         raise ValueError("NGINX release feed exceeded the page limit")
     if not candidates:
         nginx_readiness()
-        print(json.dumps({"target": "demo/error-pages", "result": "current", "image": current}))
+        report(service, "current", installed=f"1.31.{match[1]}", policy="automatic")
         return
     _, release = max(candidates, key=lambda entry: entry[0])
     published = datetime.fromisoformat(release["tag_last_pushed"])
+    version = release["name"].removesuffix("-alpine-slim")
+    details = {"installed": f"1.31.{match[1]}", "available": version, "policy": "automatic"}
     if datetime.now(timezone.utc) - published < timedelta(days=3):
-        print(json.dumps({"target": "demo/error-pages", "result": "release-wait", "tag": release["name"]}))
+        report(service, "scheduled", not_before=(published + timedelta(days=3)).isoformat(),
+               window="06:30 Europe/Amsterdam", **details)
         return
     registry = "registry-1.docker.io"
     token = registry_token(registry, repo)
@@ -156,7 +169,13 @@ def nginx():
     amd64_image(manifest)
     if release["digest"] != digest:
         raise ValueError("NGINX tag moved during inspection")
-    promote(path, deployment, "nginx", current, f"{image}:{release['name']}@{digest}", nginx_readiness)
+    report(service, "updating", **details)
+    try:
+        promote(path, deployment, "nginx", current, f"{image}:{release['name']}@{digest}", nginx_readiness)
+    except (OSError, RuntimeError, KeyError, ValueError):
+        report(service, "failed", **details)
+        raise
+    report(service, "updated", **dict(details, installed=version))
 
 
 if __name__ == "__main__":

@@ -1,0 +1,33 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: zeabur-db-image-rollout
+  namespace: zeabur-ops
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: zeabur-db-image-rollout
+  namespace: demo
+rules:
+  - apiGroups: [postgresql.cnpg.io]
+    resources: [clusters]
+    resourceNames: [postgres]
+    verbs: [get, patch]
+  - apiGroups: [postgresql.cnpg.io]
+    resources: [backups]
+    verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: zeabur-db-image-rollout
+  namespace: demo
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: zeabur-db-image-rollout
+subjects:
+  - kind: ServiceAccount
+    name: zeabur-db-image-rollout
+    namespace: zeabur-ops

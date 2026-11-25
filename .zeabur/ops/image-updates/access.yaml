@@ -14,6 +14,10 @@ rules:
     resources: [clusters]
     resourceNames: [postgres]
     verbs: [get]
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: [files-s3]
+    verbs: [get]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -53,6 +57,14 @@ rules:
   - apiGroups: [postgresql.cnpg.io]
     resources: [clusters]
     resourceNames: [app-database, mail-database]
+    verbs: [get]
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: [stalwart-a, solace-public-ingress]
+    verbs: [get]
+  - apiGroups: [apps]
+    resources: [statefulsets]
+    resourceNames: [mail-redis, mail-s3]
     verbs: [get]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
