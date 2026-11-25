@@ -9,6 +9,16 @@ STATUS_CONFIG = (
     "/api/v1/namespaces/zeabur-ops/configmaps/zeabur-image-update-status"
     "?fieldManager=zeabur-image-status"
 )
+SERVICE_NAMES = {
+    "solace-mail/stalwart": ["stalwart-a", "stalwart-b"],
+    "solace-mail/haproxy": ["solace-api", "notifications", "stalwart-a", "stalwart-b"],
+    "solace-mail/traefik": ["solace-public-ingress"],
+    "solace-mail/cloudflared": ["solace-public-ingress"],
+    "solace-mail/redis": [
+        "mail-redis", "mail-redis-replica", "mail-redis-sentinel-a",
+        "mail-redis-sentinel-b", "mail-redis-sentinel-witness",
+    ],
+}
 
 
 def now():
@@ -17,7 +27,9 @@ def now():
 
 def report(target, state, **details):
     key = target.replace("/", "__")
-    entry = {"target": target, "state": state, "checked_at": now().isoformat(), "policy": "review", **details}
+    services = SERVICE_NAMES.get(target, [target.split("/", 1)[1]])
+    entry = {"target": target, "services": services, "state": state,
+             "checked_at": now().isoformat(), "policy": "review", **details}
     for attempt in range(4):
         status = kubernetes(STATUS_CONFIG)
         data = status.get("data") or {}
