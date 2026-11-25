@@ -1,0 +1,73 @@
+apiVersion: v1
+kind: List
+items:
+  - apiVersion: batch/v1
+    kind: CronJob
+    metadata:
+      name: zeabur-image-check-demo-postgres
+      namespace: zeabur-ops
+    spec: &schedule
+      schedule: "10 6 * * *"
+      timeZone: Europe/Amsterdam
+      concurrencyPolicy: Forbid
+      startingDeadlineSeconds: 1800
+      successfulJobsHistoryLimit: 2
+      failedJobsHistoryLimit: 3
+      jobTemplate:
+        spec: &job
+          activeDeadlineSeconds: 240
+          backoffLimit: 1
+          ttlSecondsAfterFinished: 172800
+          template:
+            spec: &pod
+              serviceAccountName: zeabur-image-check
+              restartPolicy: Never
+              securityContext:
+                runAsNonRoot: true
+                runAsUser: 65532
+                runAsGroup: 65532
+                seccompProfile:
+                  type: RuntimeDefault
+              containers:
+                - &checker
+                  name: checker
+                  image: docker.io/library/python:3.14-alpine@sha256:5862d971d1f0ae26b258cefa4e893556b1d3aba81bd2ff30888704ad378bab67
+                  command: [python3, -B, /code/check-postgres.py]
+                  args: [demo, postgres, "18"]
+                  resources:
+                    requests:
+                      cpu: 20m
+                      memory: 24Mi
+                    limits:
+                      cpu: 250m
+                      memory: 64Mi
+                  securityContext:
+                    allowPrivilegeEscalation: false
+                    readOnlyRootFilesystem: true
+                    capabilities:
+                      drop: [ALL]
+                  volumeMounts:
+                    - name: code
+                      mountPath: /code
+                      readOnly: true
+              volumes:
+                - name: code
+                  configMap:
+                    name: zeabur-image-check-code
+  - apiVersion: batch/v1
+    kind: CronJob
+    metadata:
+      name: zeabur-image-check-ente-postgres
+      namespace: zeabur-ops
+    spec:
+      <<: *schedule
+      schedule: "20 6 * * *"
+      jobTemplate:
+        spec:
+          <<: *job
+          template:
+            spec:
+              <<: *pod
+              containers:
+                - <<: *checker
+                  args: [ente, ente-db, "16"]

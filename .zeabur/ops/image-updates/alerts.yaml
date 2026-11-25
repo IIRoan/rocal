@@ -1,0 +1,51 @@
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: zeabur-image-check
+  namespace: observability
+spec:
+  groups:
+    - name: zeabur-image-check
+      interval: 30s
+      rules:
+        - alert: ZeaburImageCheckJobFailed
+          expr: |
+            max by (job_name) (
+              kube_job_failed{namespace="zeabur-ops",job_name=~"zeabur-image-check-.*"}
+            ) > 0
+            and on (job_name)
+            max by (job_name) (
+              kube_job_created{namespace="zeabur-ops",job_name=~"zeabur-image-check-.*"}
+            ) > time() - 3600
+          labels:
+            namespace: observability
+            severity: warning
+            zeabur_event: image-check-failed
+          annotations:
+            summary: "Zeabur image check failed"
+            description: "Kubernetes Job zeabur-ops/{{ $labels.job_name }} failed. Check the Job conditions and pod logs."
+---
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMAlertmanagerConfig
+metadata:
+  name: zeabur-image-check-discord
+  namespace: observability
+spec:
+  route:
+    matchers: ['zeabur_event="image-check-failed"']
+    receiver: image-check-discord
+    group_by: [job_name]
+    group_wait: 15s
+    group_interval: 5m
+    repeat_interval: 6h
+  receivers:
+    - name: image-check-discord
+      discord_configs:
+        - webhook_url_secret:
+            name: zeabur-notify-cluster-discord
+            key: url
+          send_resolved: false
+          title: '{{ (index .Alerts 0).Annotations.summary }}'
+          message: '{{ (index .Alerts 0).Annotations.description }}'
+          http_config:
+            follow_redirects: false

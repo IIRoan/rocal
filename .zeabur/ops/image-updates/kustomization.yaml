@@ -1,0 +1,11 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - access.yaml
+  - jobs.yaml
+  - alerts.yaml
+configMapGenerator:
+  - name: zeabur-image-check-code
+    namespace: zeabur-ops
+    files:
+      - check-postgres.py
