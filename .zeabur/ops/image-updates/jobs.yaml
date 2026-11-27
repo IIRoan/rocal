@@ -97,6 +97,7 @@ items:
       namespace: zeabur-ops
     spec:
       <<: *schedule
+      suspend: true
       schedule: "30 6 * * *"
       jobTemplate:
         spec:

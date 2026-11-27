@@ -10,7 +10,7 @@ The other Jobs run in this order in the Europe/Amsterdam time zone.
 | 06:05 | Stalwart, Redis, HAProxy, Traefik, Cloudflared and SeaweedFS | Report new releases for review through the owning controller |
 | 06:10 | `demo/postgres` | Apply the next minor release in the same major and image family after three days if upstream migration notes require no action and backups and health checks pass |
 | 06:20 | `ente/ente-db` | Report PostgreSQL releases for review while recovery storage is being verified |
-| 06:30 | `demo/error-pages` | Apply newer NGINX 1.31 Alpine Slim patches after three days, verify the rollout and service endpoint, and restore the prior image if validation fails |
+| 06:30 | `demo/error-pages` | Suspended after migration to Zeabur OSS 0.3.3 native image updates |
 | 06:40 | `ente/ente-web` | Compare the official web image and verify the running frontend and API |
 | 06:50 | Solace app and mail PostgreSQL | Report PostgreSQL minor releases and same-version image rebuilds |
 
@@ -21,6 +21,12 @@ Flux and Keel workloads use their existing release paths. The Stalwart tracker s
 The existing cluster Discord receiver alerts on failed Jobs, including runs that never start a container. A newer successful run of the same CronJob and operation clears the earlier failure. A scheduled check and a manual promotion are distinct operations. End manual promotion Job names with `-promote` or `-promote-<attempt>` so their retries are matched together.
 
 The status ConfigMap keeps the installed and available versions, next eligible window, review reason and most recent validated update for each tracked service.
+
+Zeabur OSS 0.3.3 runs the official upstream dashboard image. `demo/error-pages` uses its native Automatic updates setting with `docker.io/nginxinc/nginx-unprivileged:1.31-alpine-slim`, the same-tag policy and daily polling at 05:00 UTC. The rolling tag follows NGINX 1.31 Alpine Slim patch builds. The former NGINX CronJob is suspended so Keel owns its image. The schedule displays as 06:00 in Amsterdam in winter and 07:00 in summer.
+
+`native-notifications.yaml` registers the demo project's Discord channel for deployment failures and crash loops. Its `demo/zeabur-notify-updates-discord` Secret uses the existing cluster Discord destination. Zeabur 0.3.3 supplies rollout failure alerts for Deployments. Automatic rollback and equivalent StatefulSet/DaemonSet alerts remain upstream follow-ups #1014 and #1015.
+
+CloudNativePG databases retain their existing guarded jobs because native image updates cover workload controllers. Flux-managed Solace workloads retain their release controller. Ente's rolling images retain review checks because a same-tag update can include a breaking application release.
 
 ```sh
 kubectl -n zeabur-ops get cm zeabur-image-update-status -o json |

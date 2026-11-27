@@ -8,6 +8,7 @@ resources:
   - status.yaml
   - jobs.yaml
   - alerts.yaml
+  - native-notifications.yaml
 configMapGenerator:
   - name: zeabur-image-check-code
     namespace: zeabur-ops
