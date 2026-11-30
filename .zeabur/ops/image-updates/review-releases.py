@@ -5,14 +5,14 @@ from functools import lru_cache
 from urllib.error import HTTPError
 
 from api import kubernetes, request
-from update_status import report
+from update_status import STATUS_CONFIG, report
 
 
 TARGETS = (
     ("solace-mail/stalwart", "deployments/stalwart-a", "stalwart", "stalwartlabs/stalwart",
      "d2618fe029a60cbb44093fa57551976a1f14cbb0c88b443f1c214913163ac569", "1.1.0"),
     ("solace-mail/haproxy", "deployments/stalwart-a", "gateway", "haproxy/haproxy",
-     "7816a9801a6846b912bc37e48529808e2fa87c3c47992441940f68e393ebcfeb", "3.2.27"),
+     "42b5e15b1a148c51b3f2f6dfe674c15e4d05ffc0a71fe096ac4a1e3082e911fe", "3.2.28"),
     ("solace-mail/traefik", "deployments/solace-public-ingress", "traefik", "traefik/traefik", None, None),
     ("solace-mail/cloudflared", "deployments/solace-public-ingress", "cloudflared", "cloudflare/cloudflared", None, None),
     ("solace-mail/redis", "statefulsets/mail-redis", "mail-redis", "redis/redis",
@@ -31,8 +31,23 @@ def parse_version(name):
 
 
 def image_version(name):
-    match = re.fullmatch(r"(v?\d+\.\d+(?:\.\d+)?)(?:-alpine(?:\d+\.\d+)?)?", name)
+    match = re.fullmatch(r"(v?\d+\.\d+(?:\.\d+)?)(?:-alpine(?:\d+\.\d+)?|-nocaps)?", name)
     return match[1] if match else None
+
+
+def verified_version(target, image):
+    if not re.fullmatch(r"\S+@sha256:[a-f0-9]{64}", image):
+        return None
+    status = kubernetes(STATUS_CONFIG)
+    try:
+        prior = json.loads(status.get("data", {}).get(target.replace("/", "__"), "{}"))
+    except (TypeError, ValueError):
+        return None
+    history = prior.get("last_update") if isinstance(prior, dict) else None
+    if not isinstance(history, dict) or history.get("image") != image:
+        return None
+    version = history.get("version")
+    return version if isinstance(version, str) and parse_version(version) is not None else None
 
 
 @lru_cache
@@ -71,6 +86,8 @@ def review(target, resource, container, repo, digest, version):
     installed = image_version(explicit_version)
     if installed is None and digest and current_digest == f"sha256:{digest}":
         installed = version
+    if installed is None:
+        installed = verified_version(target, image)
     releases = upstream(repo)
     newest, newest_tag, newest_url = max(releases)
     if installed is None:

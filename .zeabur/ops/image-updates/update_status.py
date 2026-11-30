@@ -38,6 +38,8 @@ def report(target, state, **details):
         prior = json.loads(data.get(key, "{}"))
         if state == "updated":
             entry["last_update"] = {"at": entry["checked_at"], "version": details.get("installed")}
+            if details.get("image"):
+                entry["last_update"]["image"] = details["image"]
         elif "last_update" in prior:
             entry["last_update"] = prior["last_update"]
         path = f"/data/{key}"
