@@ -11,7 +11,7 @@ RUST_SHARED = {
     "packages/calendar-ics/src/windows-zones.json",
 }
 STALWART_FILES = {
-    ".dockerignore", "Dockerfile", "frpc-security.patch", "scripts/install-stalwart.sh",
+    ".dockerignore", "Dockerfile", "frpc-security.patch", "scripts/install-stalwart.sh", "scripts/healthcheck.sh",
     "scripts/upgrade-1.1.0.py", "railway-entrypoint.sh", "backend-gate.cfg",
     "admin-gate.lua", "stalwart/cli-schema.json", "stalwart/cli-schema.latest",
 }

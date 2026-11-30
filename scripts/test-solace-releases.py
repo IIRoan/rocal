@@ -91,6 +91,8 @@ class SelectiveReleaseTests(unittest.TestCase):
             (["apps/backend/src/integrations/stalwart/mailer.rs"], {"api", "notifications"}),
             (["Cargo.lock"], {"api", "notifications"}),
             (["apps/stalwart/stalwart/plan/00-stores.ndjson"], {"stalwart"}),
+            (["apps/stalwart/scripts/healthcheck.sh"], {"stalwart"}),
+            (["apps/stalwart/test-env/Dockerfile.gateway", "apps/stalwart/tests/test_healthcheck.py"], set()),
             ([".zeabur/solace-mail/data.yaml", "apps/stalwart/README.md", "apps/web/app/page.tsx"], set()),
             (["apps/backend/Dockerfile", "apps/stalwart/railway-entrypoint.sh"], {"api", "stalwart"}),
         ):

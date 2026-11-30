@@ -1,6 +1,6 @@
 # Bootstrap Solace configuration sync
 
-A cluster administrator owns the namespace admission labels, StorageClasses, Services, Ingresses, NetworkPolicies and RBAC. Flux runs as a namespaced workload reconciler. Use the Flux v2.10.0 CLI and Python with PyYAML. Restore the [platform and data prerequisites](../README.md#dependencies-and-recovery) before activating sync.
+A cluster administrator owns the namespace admission labels, StorageClasses, Services, Ingresses, NetworkPolicies and RBAC. Flux runs as a namespaced workload reconciler. Use the Flux v2.10.0 CLI and Python with PyYAML. Restore the [platform and data prerequisites](../README.md#configuration-and-recovery) before activating sync.
 
 Review server-side diffs from the selected commit before applying these bootstrap resources. On a cluster where the earlier bootstrap was installed, remove the obsolete named grant while sync is suspended.
 
@@ -21,7 +21,7 @@ kubectl apply --server-side -f .zeabur/bootstrap/production-releases.yaml
 kubectl apply --server-side -f .zeabur/bootstrap/sync.yaml
 ```
 
-All three workload stages start suspended. The release inputs are initialized from the current workload pins. On a clean cluster, the Git fallback pins allow Flux to create the workloads before the release controller records their digests. Flux fetches the GitHub Actions request branch. The release controller reads the verified source artifact and can patch only the named image ConfigMap. Admission restricts that patch to the four approved digest references. After the desired commit reaches `master`, review the [server-side diffs](../README.md#deploy-from-git), confirm field ownership and verify the reconciler lacks write access to namespaces and networking. Review the shared stage's API, Redis and PostgreSQL rollouts together. Schedule that first apply with the existing volumes and health checks in place.
+All three workload stages start suspended. The release inputs are initialized from the current workload pins. On a clean cluster, the Git fallback pins allow Flux to create the workloads before the release controller records their digests. Flux fetches the GitHub Actions request branch. The release controller reads the verified source artifact and can patch only the named image ConfigMap. Admission restricts that patch to the four approved digest references. After the desired commit reaches `master`, review the [server-side diffs](../README.md#validate-changes), confirm field ownership and verify the reconciler lacks write access to namespaces and networking. Review the shared stage's API, Redis and PostgreSQL rollouts together. Schedule that first apply with the existing volumes and health checks in place.
 
 Resume the shared stage and Stalwart A separately. Verify the applied revision, Stalwart A readiness, both MX STARTTLS endpoints and private and public JMAP before resuming Stalwart B.
 
