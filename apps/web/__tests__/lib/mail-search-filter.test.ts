@@ -1,4 +1,11 @@
-import { describe, expect, it } from "@jest/globals";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  jest,
+} from "@jest/globals";
 
 import {
   buildJmapFilter,
@@ -45,6 +52,14 @@ describe("toJmapTextQuery", () => {
 });
 
 describe("mergeInlineSearchResults", () => {
+  beforeEach(() => {
+    jest.useFakeTimers({ now: new Date("2026-06-03T10:00:00.000Z") });
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
   const message = (
     id: string,
     subject: string,
@@ -74,8 +89,9 @@ describe("mergeInlineSearchResults", () => {
 
   it("returns server results unchanged for blank query", () => {
     const server = [message("server-1", "Invoice")];
-    expect(mergeInlineSearchResults(server, [message("local-1", "hi me!")], "  "))
-      .toBe(server);
+    expect(
+      mergeInlineSearchResults(server, [message("local-1", "hi me!")], "  "),
+    ).toBe(server);
   });
 
   it("ranks merged server and local matches by relevance", () => {
@@ -93,7 +109,9 @@ describe("mergeInlineSearchResults", () => {
       message("local-2", "hello team", "2026-06-02T10:00:00.000Z"),
     ];
     expect(
-      mergeInlineSearchResults(server, loaded, "hello").map((entry) => entry.id),
+      mergeInlineSearchResults(server, loaded, "hello").map(
+        (entry) => entry.id,
+      ),
     ).toEqual(["local-2", "server-2", "server-1"]);
   });
 
@@ -134,10 +152,7 @@ describe("buildJmapFilter", () => {
     expect(
       buildJmapFilter(mailboxId, {
         text: "invoice",
-        conditions: [
-          { from: "alice@example.com" },
-          { hasAttachment: true },
-        ],
+        conditions: [{ from: "alice@example.com" }, { hasAttachment: true }],
       }),
     ).toEqual({
       operator: "AND",

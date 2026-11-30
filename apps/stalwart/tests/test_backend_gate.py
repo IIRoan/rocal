@@ -94,7 +94,7 @@ class SmtpHealthServer(socketserver.ThreadingTCPServer):
 
 class SmtpHealthUpstream(socketserver.StreamRequestHandler):
     def handle(self):
-        self.connection.settimeout(5)
+        self.connection.settimeout(25)
         header = self.rfile.read(16)
         if header[:14] != PROXY_V2_SIGNATURE + b"\x21\x11":
             return
@@ -311,9 +311,11 @@ class BackendGateTests(unittest.TestCase):
             with proxied_connection(22525) as connection, smtplib.SMTP(timeout=3) as smtp:
                 smtp.sock = connection
                 self.assertEqual(smtp.getreply()[0], 220)
-                result = subprocess.run(["socat", "-T", "2", "-", "UNIX-CONNECT:/tmp/solace-haproxy.sock"],
-                                        input="shutdown frontend ft_rollout_ready; shutdown frontend ft_edge_admin\n",
+                drain_command = json.loads((Path(GATE_FIXTURE) / "drain-command.json").read_text())
+                drain_started = time.monotonic()
+                result = subprocess.run(drain_command,
                                         capture_output=True, text=True, check=True)
+                self.assertGreaterEqual(time.monotonic() - drain_started, 18)
                 self.assertFalse(result.stdout.strip(), result.stdout)
                 with self.assertRaises(ConnectionRefusedError):
                     proxied_connection(18080)

@@ -40,6 +40,8 @@ spec:
                   app.kubernetes.io/name: solace-public-ingress
               topologyKey: kubernetes.io/hostname
       automountServiceAccountToken: false
+      imagePullSecrets:
+        - name: chainguard-registry
       initContainers:
         - args:
             - --entryPoints.public.address=:9443/tcp
@@ -64,7 +66,7 @@ spec:
             - --entryPoints.apps.address=:9445/tcp
             - --entryPoints.apps.http.tls=true
             - --entryPoints.apps.http.middlewares=app-tunnel-cache@file
-          image: docker.io/traefik:v3.7.18@sha256:9c437ac4f09ce6f4980a8544902d3475fdf70a1a7c578729581d2535dfa7d635
+          image: cgr.dev/lunary.roan.zip/traefik:3.8.0@sha256:f5718d2a10a134f63690f9cbdbcf9bf66b3c1c778fc3a588029d64ac86f0075c
           imagePullPolicy: IfNotPresent
           name: traefik
           restartPolicy: Always

@@ -27,6 +27,8 @@ spec:
         instance: stalwart-a
     spec:
       automountServiceAccountToken: false
+      imagePullSecrets:
+        - name: chainguard-registry
       containers:
         - args:
             - --config
@@ -116,7 +118,7 @@ spec:
           envFrom:
             - secretRef:
                 name: mail-live-auth
-          image: docker.io/library/haproxy@sha256:1c3568e520453cc8ba98c39501febcf450429c80e6cc27ecad779961d76e597c
+          image: cgr.dev/lunary.roan.zip/haproxy:3.2.28-nocaps@sha256:42b5e15b1a148c51b3f2f6dfe674c15e4d05ffc0a71fe096ac4a1e3082e911fe
           imagePullPolicy: IfNotPresent
           name: gateway
           resources:
