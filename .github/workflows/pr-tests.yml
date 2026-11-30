@@ -128,7 +128,10 @@ jobs:
           while IFS= read -r image; do
             docker build --build-arg GATEWAY_IMAGE="$image" -t solace-gateway-check \
               -f apps/stalwart/test-env/Dockerfile.gateway apps/stalwart/test-env
-            docker run --rm --network none --add-host solace-api.solace-mail.svc.cluster.local:127.0.0.1 \
+            docker run --rm --network none --user "$(id -u):$(id -g)" \
+              --cap-drop ALL --security-opt no-new-privileges --read-only \
+              --tmpfs /tmp:rw,size=64m,mode=1777 --sysctl net.ipv4.ip_unprivileged_port_start=0 \
+              --add-host solace-api.solace-mail.svc.cluster.local:127.0.0.1 \
               -e HAPROXY_TEST_BINARY=haproxy -e SOLACE_GATE_CONFIG_DIR=/gateway \
               -v "$GITHUB_WORKSPACE/apps/stalwart:/work:ro" \
               -v "$gateway:/gateway:ro" -v "$relay:/etc/relay-secondary:ro" -v "$relay/resolv.conf:/etc/resolv.conf:ro" \

@@ -9,3 +9,5 @@ RUN apk add --no-cache python3 curl \
     && ln -s /tmp/solace-haproxy.sock /run/solace-gateway/solace-haproxy.sock
 COPY --from=gateway /usr/bin/haproxy /tmp/production-haproxy
 RUN cmp /tmp/production-haproxy /usr/bin/haproxy && rm /tmp/production-haproxy
+
+USER 65532:65532
