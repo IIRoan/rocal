@@ -1,4 +1,4 @@
-"""Opt-in contract probes against an isolated, synthetic Stalwart 1.1.0 server."""
+"""Opt-in contract probes against an isolated, synthetic Stalwart 1.1.1 server."""
 
 import base64
 import hashlib

@@ -24,9 +24,9 @@ A separate run of the release's whatlang 0.18.0 dependency detects this exact su
 
 `stalwart-subject-search.patch` selects `simple` only for the PostgreSQL subject field. Existing queries already include the matching configuration; bodies, attachments, other stores, encrypted writers and client requests keep their existing behavior. No upstream report has been submitted.
 
-Both consumer Dockerfiles install the same binary from the [stalwart-v1.1.0-solace.1 release](https://github.com/IIRoan/rocal/releases/tag/stalwart-v1.1.0-solace.1) using `scripts/install-stalwart.sh`. The installer verifies the SHA-256 before executing the binary, rejects a version mismatch with the pinned official base image, and restores its network capability. The release includes the patched source tarball, patch, build script, `Dockerfile.binary`, license and `SHA256SUMS`. The source is distributed under AGPL-3.0-only; the root README links this release from the existing web and native source-code entry point. Deleting an asset breaks future builds; the pinned checksum rejects replacement bytes.
+Both consumer Dockerfiles install the same binary from the [stalwart-v1.1.1-solace.1 release](https://github.com/IIRoan/rocal/releases/tag/stalwart-v1.1.1-solace.1) using `scripts/install-stalwart.sh`. The installer verifies the SHA-256 before executing the binary and rejects a version mismatch with the pinned official base image. Only the test image restores its network capability; production pods drop capabilities. The release includes the patched source tarball, patch, build script, `Dockerfile.binary`, license and `SHA256SUMS`. The source is distributed under AGPL-3.0-only; the root README links this release from the existing web and native source-code entry point. Deleting an asset breaks future builds; the pinned checksum rejects replacement bytes.
 
-The producer builds official 1.1.0 source at commit `e7cde9b3fac32d2a254ef782efec56f2373ec5d4`, using locked dependencies, the vendor feature set, target CPU and release profile. It fails if the patch no longer applies. Build once when updating the binary; normal test and production image builds only download it:
+The producer builds official 1.1.1 source at commit `3adead91f3c87e7415b58c9ed8e6ec05a5dda521`, using locked dependencies, the vendor feature set, target CPU and release profile. It fails if the patch no longer applies. Build once when updating the binary; normal test and production image builds only download it:
 
 ```sh
 podman build -f apps/stalwart/Dockerfile.binary -o type=local,dest=stalwart-build apps/stalwart
@@ -36,7 +36,7 @@ The export contains `stalwart` and its patched `source` tree. Package the source
 
 Literal subject matches no longer depend on a guessed language. The deliberate tradeoff is that searching `report` does not expand to a subject containing only `reports`; searching `reports` or `report*` still finds it. Retaining both language-based expansion and literal matching would require a separate unstemmed vector with its own predicate, rather than concatenating duplicate vectors and introducing false phrase matches.
 
-After deployment, wait until every indexing node runs the patched binary, then queue an application-level rebuild through Stalwart's supported task API:
+Upgrades between releases carrying this same patch preserve existing subject vectors. When replacing an unpatched binary, wait until every indexing node runs the patched binary, then queue an application-level rebuild through Stalwart's supported task API:
 
 ```sh
 stalwart-cli create Task/StoreMaintenance \
