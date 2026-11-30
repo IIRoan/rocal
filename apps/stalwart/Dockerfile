@@ -23,6 +23,7 @@ RUN apt-get -o Acquire::Retries=0 update \
 COPY stalwart/plan /usr/local/share/stalwart/plan
 COPY stalwart/cli-schema.json /usr/local/share/stalwart/cli-schema.json
 COPY stalwart/cli-schema.latest /usr/local/share/stalwart/cli-schema.latest
+COPY --chmod=755 scripts/healthcheck.sh /usr/local/bin/stalwart-healthcheck
 RUN chown -R stalwart:stalwart /var/log/stalwart /etc/stalwart /usr/local/share/stalwart
 
 # Eight jemalloc arenas match the CPU quota, not the 48 host CPUs.
@@ -31,5 +32,8 @@ RUN ln -sfn 'background_thread:true,narenas:8' /etc/malloc.conf
 USER stalwart
 
 EXPOSE 25 8080
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+    CMD ["/usr/local/bin/stalwart-healthcheck"]
 
 ENTRYPOINT ["/usr/local/bin/stalwart"]
