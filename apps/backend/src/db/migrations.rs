@@ -94,7 +94,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_database_prisma_migrated_ends_up_with_the_same_schema_as_a_new_one() {
-        let new = ScratchDatabase::create().await;
+        let new = ScratchDatabase::empty().await;
+        migrate(&new.db).await.unwrap();
         let production = ScratchDatabase::empty().await;
         // Production's schema came from Prisma, which recorded every migration it applied.
         production

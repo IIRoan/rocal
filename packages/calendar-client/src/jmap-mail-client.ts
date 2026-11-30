@@ -1,7 +1,6 @@
 import { sanitizeContext } from "@workspace/calendar-core/report-redaction";
 import type { WorkspaceLogger } from "@workspace/logger";
 import {
-  assertMailEncryptionUpdate,
   assertSuccessfulJmapResponses,
   assertVacationResponseSet,
   buildEmailDestroyMethodCall,
@@ -12,8 +11,8 @@ import {
   buildVacationResponseSetCall,
   cancelHeldJmapSubmission,
   DEFAULT_JMAP_MAX_METHOD_CALLS,
-  disabledAppendEncryption,
   drainMailboxInBatches,
+  encryptsOnAppend,
   getPrimaryMailAccountId,
   getSubmissionAccountId,
   listScheduledJmapSends,
@@ -190,30 +189,16 @@ export abstract class JmapMailClient {
     return result.list?.[0] ?? { encryptionAtRest: { "@type": "Disabled" } };
   }
 
+  /** Asks the API to turn off encrypt-on-append; it writes Stalwart's current settings under the key-rotation lock. */
+  protected abstract disableAppendEncryptionOnServer(): Promise<unknown>;
+
   /** Stalwart's encryptOnAppend re-encrypts submissions with the user's PGP key, breaking external delivery. */
   async ensureEncryptOnAppendDisabled(session: JmapSession): Promise<void> {
-    const encryptionAtRest = disabledAppendEncryption(
-      await this.getAccountSettings(session),
-    );
-    if (!encryptionAtRest) {
+    if (!encryptsOnAppend(await this.getAccountSettings(session))) {
       return;
     }
-
-    const accountId = this.requirePrimaryAccountId(session);
-    const envelope = await this.call(
-      session,
-      ["urn:ietf:params:jmap:core", "urn:stalwart:jmap"],
-      [
-        [
-          "x:AccountSettings/set",
-          { accountId, update: { singleton: { encryptionAtRest } } },
-          "c1",
-        ],
-      ],
-    );
-    assertMailEncryptionUpdate(
-      this.getMethodResult<unknown>(envelope, "x:AccountSettings/set"),
-    );
+    // Settings read here before a key rotation must never be written back, or the replaced key would return.
+    await this.disableAppendEncryptionOnServer();
   }
 
   async getStalwartPolicySingletons(session: JmapSession): Promise<{

@@ -1,10 +1,17 @@
 import * as SecureStore from "expo-secure-store";
 import {
+  getAccountKeyVersion,
+  accountKeyRingCovers,
+  AccountKeyRecoveryError,
+  isUnchangedLegacyEnvelope,
+  LOCAL_DEVICE_WRAP_ALGORITHM,
+  LOCAL_DEVICE_PUBLIC_KEY,
   encryptEventContentRequest,
   encryptNameRequest,
   hydrateEncryptedName,
   openEncryptedEvent,
   parseEncryptedJsonPayload,
+  unwrapSignInPasswordEnvelope,
   withoutPlaintextEventContent,
   withoutPlaintextName,
   type E2eeModule,
@@ -28,10 +35,13 @@ import type { PasswordEnvelopeRequest } from "@workspace/calendar-client";
 import { createLogger } from "@workspace/logger";
 import { z } from "@workspace/calendar-core/zod";
 import { createNativeCryptoProvider } from "./native-crypto-provider";
-import { encryptReminderLead, encryptReminderTitle } from "./notification-title-crypto";
+import {
+  encryptReminderLead,
+  encryptReminderTitle,
+} from "./notification-title-crypto";
 import { SECURE_STORE_KEYS } from "./constants";
 import { getE2eeApiUrl } from "./e2ee-api-url";
-import { getAuthHeaders } from "./api";
+import { getAuthHeaders, calendarApiService } from "./api";
 import {
   deleteChunkedSecureValue,
   readChunkedSecureValue,
@@ -39,6 +49,21 @@ import {
 } from "./secure-store-chunked";
 
 const log = createLogger("native:e2ee");
+
+let deviceStorageQueue = Promise.resolve();
+
+function withDeviceStorage<T>(run: () => Promise<T>): Promise<T> {
+  const operation = deviceStorageQueue.then(run);
+  deviceStorageQueue = operation.then(
+    () => undefined,
+    () => undefined,
+  );
+  return operation;
+}
+
+function assertCurrent(isCurrent: () => boolean): void {
+  if (!isCurrent()) throw new Error("Account session changed.");
+}
 
 export interface E2eeSession {
   accountKey: CryptoKey;
@@ -49,7 +74,9 @@ export interface E2eeSession {
 }
 
 /** Validate the bootstrap before trusting its device list. */
-function isE2eeBootstrapResponse(value: unknown): value is E2eeBootstrapResponse {
+function isE2eeBootstrapResponse(
+  value: unknown,
+): value is E2eeBootstrapResponse {
   if (typeof value !== "object" || value === null) {
     return false;
   }
@@ -65,7 +92,9 @@ function isE2eeBootstrapResponse(value: unknown): value is E2eeBootstrapResponse
   );
 }
 
-async function withE2eeRequestTimeout<T>(request: (signal: AbortSignal) => Promise<T>): Promise<T> {
+async function withE2eeRequestTimeout<T>(
+  request: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 10_000);
   try {
@@ -104,28 +133,52 @@ export async function fetchE2eeBootstrap(
   });
 }
 
-export async function readStoredDevice(bootstrapData: E2eeBootstrapResponse) {
+export async function readStoredDevice(
+  bootstrapData: E2eeBootstrapResponse,
+  isCurrent: () => boolean = () => true,
+) {
+  await deviceStorageQueue;
+  assertCurrent(isCurrent);
   const deviceId = await SecureStore.getItemAsync(
     SECURE_STORE_KEYS.E2EE_DEVICE_ID,
   );
   const privateKeyJwk = await readChunkedSecureValue(
     SECURE_STORE_KEYS.E2EE_PRIVATE_KEY,
   );
-  const envelopeSalt = await SecureStore.getItemAsync(
+  let envelopeSalt = await SecureStore.getItemAsync(
     SECURE_STORE_KEYS.E2EE_ENVELOPE_SALT,
   );
   const existingDevice = bootstrapData.devices.find(
     (device) => device.deviceId === deviceId,
   );
-  return { existingDevice, privateKeyJwk, envelopeSalt };
+  const localDeviceKeys = deviceId ? await readOwnDeviceKeys(deviceId) : null;
+  assertCurrent(isCurrent);
+  if (
+    envelopeSalt &&
+    (envelopeSalt !== bootstrapData.passwordEnvelope?.kdfSalt ||
+      !existingDevice ||
+      existingDevice.keyVersion !== bootstrapData.passwordEnvelope?.keyVersion)
+  ) {
+    await rememberDeviceEnvelopeSalt(null, isCurrent);
+    envelopeSalt = null;
+  }
+  return { existingDevice, localDeviceKeys, privateKeyJwk, envelopeSalt };
+}
+
+async function writeDeviceEnvelopeSalt(salt: string | null): Promise<void> {
+  await (salt
+    ? SecureStore.setItemAsync(SECURE_STORE_KEYS.E2EE_ENVELOPE_SALT, salt)
+    : SecureStore.deleteItemAsync(SECURE_STORE_KEYS.E2EE_ENVELOPE_SALT));
 }
 
 export async function rememberDeviceEnvelopeSalt(
   salt: string | null,
+  isCurrent: () => boolean = () => true,
 ): Promise<void> {
-  await (salt
-    ? SecureStore.setItemAsync(SECURE_STORE_KEYS.E2EE_ENVELOPE_SALT, salt)
-    : SecureStore.deleteItemAsync(SECURE_STORE_KEYS.E2EE_ENVELOPE_SALT));
+  await withDeviceStorage(async () => {
+    assertCurrent(isCurrent);
+    await writeDeviceEnvelopeSalt(salt);
+  });
 }
 
 export async function registerDeviceForSession({
@@ -135,7 +188,9 @@ export async function registerDeviceForSession({
   accountKey,
   blindIndexKey,
   envelopeSalt,
+  isCurrent = () => true,
 }: {
+  isCurrent?: () => boolean;
   e2ee: E2eeModule;
   userId: string;
   apiBaseUrl: string;
@@ -144,11 +199,11 @@ export async function registerDeviceForSession({
   /** The envelope these keys came from; null for freshly minted keys. */
   envelopeSalt: string | null;
 }): Promise<E2eeSession> {
-  const keyPair = await e2ee.generateWrappingKeyPair();
-  const [publicKey, wrappedAccountKey, wrappedSearchKey] = await Promise.all([
-    e2ee.exportWrappingPublicKey(keyPair.publicKey),
-    e2ee.wrapSymmetricKey(accountKey, keyPair.publicKey),
-    e2ee.wrapSymmetricKey(blindIndexKey, keyPair.publicKey),
+  const wrappingKey = await e2ee.generateDeviceWrappingKey();
+  const publicKey = LOCAL_DEVICE_PUBLIC_KEY;
+  const [wrappedAccountKey, wrappedSearchKey] = await Promise.all([
+    e2ee.wrapSymmetricKey(accountKey, wrappingKey),
+    e2ee.wrapSymmetricKey(blindIndexKey, wrappingKey),
   ]);
   const deviceId = e2ee.generateDeviceId();
 
@@ -157,13 +212,12 @@ export async function registerDeviceForSession({
     throw new Error("Native crypto is unavailable for E2EE device export.");
   }
 
-  const exportedPrivateKey = await crypto.subtle.exportKey(
-    "jwk",
-    keyPair.privateKey,
-  );
+  const exportedPrivateKey = await crypto.subtle.exportKey("jwk", wrappingKey);
   const exportedPrivateKeyJson = JSON.stringify(exportedPrivateKey);
 
+  assertCurrent(isCurrent);
   await withE2eeRequestTimeout(async (signal) => {
+    assertCurrent(isCurrent);
     // repo-rules-allow client-api-boundary: E2EE device-registration endpoint; @workspace/calendar-client does not expose it.
     const deviceResponse = await fetch(getE2eeApiUrl(apiBaseUrl, "/device"), {
       method: "PUT",
@@ -173,8 +227,13 @@ export async function registerDeviceForSession({
         "Content-Type": "application/json",
         ...getAuthHeaders(),
       },
-      // The wrapped keys stay on this device; the server keeps no copy a key could be swapped into.
-      body: JSON.stringify({ deviceId, publicKey }),
+      body: JSON.stringify({
+        deviceId,
+        publicKey,
+        publicKeyAlgorithm: LOCAL_DEVICE_WRAP_ALGORITHM,
+        wrapAlgorithm: LOCAL_DEVICE_WRAP_ALGORITHM,
+        keyVersion: getAccountKeyVersion(accountKey),
+      }),
     });
 
     if (!deviceResponse.ok) {
@@ -184,18 +243,29 @@ export async function registerDeviceForSession({
     }
   });
 
-  // The old device's salt must never vouch for the new key, even if the app dies between writes.
-  await rememberDeviceEnvelopeSalt(null);
-  // The only wrapped copy is written before the key pair it belongs to, so a kill between writes never strands a key.
-  await rememberOwnDeviceKeys({ deviceId, wrappedAccountKey, wrappedSearchKey });
-  await SecureStore.setItemAsync(SECURE_STORE_KEYS.E2EE_DEVICE_ID, deviceId);
-  await writeChunkedSecureValue(
-    SECURE_STORE_KEYS.E2EE_PRIVATE_KEY,
-    exportedPrivateKeyJson,
-  );
-  if (envelopeSalt) {
-    await rememberDeviceEnvelopeSalt(envelopeSalt);
-  }
+  await withDeviceStorage(async () => {
+    // The old device's salt must never vouch for the new key, even if the app dies between writes.
+    assertCurrent(isCurrent);
+    await writeDeviceEnvelopeSalt(null);
+    assertCurrent(isCurrent);
+    await rememberOwnDeviceKeys({
+      deviceId,
+      wrappedAccountKey,
+      wrappedSearchKey,
+    });
+    assertCurrent(isCurrent);
+    await SecureStore.setItemAsync(SECURE_STORE_KEYS.E2EE_DEVICE_ID, deviceId);
+    assertCurrent(isCurrent);
+    await writeChunkedSecureValue(
+      SECURE_STORE_KEYS.E2EE_PRIVATE_KEY,
+      exportedPrivateKeyJson,
+    );
+    if (envelopeSalt) {
+      assertCurrent(isCurrent);
+      await writeDeviceEnvelopeSalt(envelopeSalt);
+    }
+    assertCurrent(isCurrent);
+  });
 
   return {
     accountKey,
@@ -216,16 +286,22 @@ export async function recoverableStoredDeviceId(): Promise<string | null> {
 
 /** Forgets this device's key pair only when the password envelope is known to hold its account key; otherwise it may be the only copy. */
 export async function clearRecoverableStoredDevice(): Promise<void> {
-  await SecureStore.deleteItemAsync(SECURE_STORE_KEYS.E2EE_EVENT_CONTENT_BOUND);
-  if (!(await SecureStore.getItemAsync(SECURE_STORE_KEYS.E2EE_ENVELOPE_SALT))) {
-    return;
-  }
-  await Promise.all([
-    SecureStore.deleteItemAsync(SECURE_STORE_KEYS.E2EE_DEVICE_ID),
-    deleteChunkedSecureValue(SECURE_STORE_KEYS.E2EE_PRIVATE_KEY),
-    deleteChunkedSecureValue(SECURE_STORE_KEYS.E2EE_DEVICE_KEYS),
-  ]);
-  await rememberDeviceEnvelopeSalt(null);
+  await withDeviceStorage(async () => {
+    await SecureStore.deleteItemAsync(
+      SECURE_STORE_KEYS.E2EE_EVENT_CONTENT_BOUND,
+    );
+    if (
+      !(await SecureStore.getItemAsync(SECURE_STORE_KEYS.E2EE_ENVELOPE_SALT))
+    ) {
+      return;
+    }
+    await Promise.all([
+      SecureStore.deleteItemAsync(SECURE_STORE_KEYS.E2EE_DEVICE_ID),
+      deleteChunkedSecureValue(SECURE_STORE_KEYS.E2EE_PRIVATE_KEY),
+      deleteChunkedSecureValue(SECURE_STORE_KEYS.E2EE_DEVICE_KEYS),
+    ]);
+    await writeDeviceEnvelopeSalt(null);
+  });
 }
 
 const ownDeviceKeysSchema = z.object({
@@ -243,12 +319,16 @@ async function rememberOwnDeviceKeys(keys: OwnDeviceKeys): Promise<void> {
   );
 }
 
-async function readOwnDeviceKeys(deviceId: string): Promise<OwnDeviceKeys | null> {
+async function readOwnDeviceKeys(
+  deviceId: string,
+): Promise<OwnDeviceKeys | null> {
   const raw = await readChunkedSecureValue(SECURE_STORE_KEYS.E2EE_DEVICE_KEYS);
   if (!raw) return null;
   try {
     const parsed = ownDeviceKeysSchema.safeParse(JSON.parse(raw));
-    return parsed.success && parsed.data.deviceId === deviceId ? parsed.data : null;
+    return parsed.success && parsed.data.deviceId === deviceId
+      ? parsed.data
+      : null;
   } catch {
     return null;
   }
@@ -259,40 +339,176 @@ export async function unwrapStoredDeviceKeys(
   e2ee: E2eeModule,
   privateKeyJwk: string,
   deviceId: string,
+  isCurrent: () => boolean = () => true,
 ): Promise<{ accountKey: CryptoKey; blindIndexKey: CryptoKey } | null> {
   const own = await readOwnDeviceKeys(deviceId);
   if (!own) return null;
+  assertCurrent(isCurrent);
   const crypto = createNativeCryptoProvider();
   if (!crypto) {
     throw new Error("Native crypto is unavailable for E2EE unwrap.");
   }
 
-  const open = async () => {
-    const privateKey = await crypto.subtle.importKey(
-      "jwk",
-      JSON.parse(privateKeyJwk),
-      { name: "RSA-OAEP", hash: "SHA-256" },
-      false,
-      ["unwrapKey"],
-    );
-    const accountKey = await e2ee.unwrapAccountKey(own.wrappedAccountKey, privateKey);
-    const blindIndexKey = await e2ee.unwrapBlindIndexKey(own.wrappedSearchKey, privateKey);
-    return { accountKey, blindIndexKey };
-  };
-  return open().catch((error: unknown) => {
-    log.warn("Stored E2EE device key no longer opens", {
-      errorName: error instanceof Error ? error.name : typeof error,
+  const parsed: unknown = JSON.parse(privateKeyJwk);
+  const jwk = z.object({ kty: z.string() }).passthrough().parse(parsed);
+  const local = jwk.kty === "oct";
+  const privateKey = await crypto.subtle.importKey(
+    "jwk",
+    jwk,
+    local
+      ? { name: "AES-GCM", length: 256 }
+      : { name: "RSA-OAEP", hash: "SHA-256" },
+    false,
+    local ? ["encrypt", "decrypt"] : ["unwrapKey"],
+  );
+
+  const accountKey = await e2ee.unwrapAccountKey(
+    own.wrappedAccountKey,
+    privateKey,
+  );
+  const blindIndexKey = await e2ee.unwrapBlindIndexKey(
+    own.wrappedSearchKey,
+    privateKey,
+  );
+  assertCurrent(isCurrent);
+  return { accountKey, blindIndexKey };
+}
+
+// TODO(crypto-maintainers): Remove after the client and rollback retirement gates in docs/post-quantum-migration.md.
+export async function migratePasswordAccountKeys(
+  e2ee: E2eeModule,
+  apiBaseUrl: string,
+  password: string,
+  envelope: NonNullable<E2eeBootstrapResponse["passwordEnvelope"]>,
+  suppliedKeys?: { accountKey: CryptoKey; blindIndexKey: CryptoKey },
+  isCurrent: () => boolean = () => true,
+): Promise<{
+  accountKey: CryptoKey;
+  blindIndexKey: CryptoKey;
+  envelope: typeof envelope;
+}> {
+  const opened =
+    suppliedKeys ??
+    (await unwrapSignInPasswordEnvelope(e2ee, password, envelope));
+  if (envelope.keyVersion >= 2) return { ...opened, envelope };
+  const next = await e2ee.migrateAccountKey(opened.accountKey);
+  const sealed = await e2ee.createPasswordEnvelope(
+    next,
+    opened.blindIndexKey,
+    password,
+  );
+  let keepLegacy = false;
+  assertCurrent(isCurrent);
+  await calendarApiService
+    .migrateAccountKeys(
+      {
+        expectedKdfSalt: envelope.kdfSalt,
+        expectedWrappedAccountKey: envelope.wrappedAccountKey,
+        passwordEnvelope: sealed,
+      },
+      { isCurrent },
+    )
+    .catch(async (error: unknown) => {
+      assertCurrent(isCurrent);
+      if (
+        typeof error === "object" &&
+        error !== null &&
+        "statusCode" in error &&
+        error.statusCode === 404
+      ) {
+        keepLegacy = true;
+        return;
+      }
+      const latest = await fetchE2eeBootstrap(apiBaseUrl);
+      assertCurrent(isCurrent);
+      if (isUnchangedLegacyEnvelope(envelope, latest?.passwordEnvelope)) {
+        keepLegacy = true;
+        return;
+      }
+      if (!latest?.passwordEnvelope || latest.passwordEnvelope.keyVersion < 2)
+        throw error;
     });
-    return null;
-  });
+  assertCurrent(isCurrent);
+  if (keepLegacy) return { ...opened, envelope };
+  const latest = await fetchE2eeBootstrap(apiBaseUrl);
+  if (!latest?.passwordEnvelope || latest.passwordEnvelope.keyVersion < 2) {
+    throw new Error("Encryption migration was not confirmed.");
+  }
+  assertCurrent(isCurrent);
+  const keys = await unwrapSignInPasswordEnvelope(
+    e2ee,
+    password,
+    latest.passwordEnvelope,
+  );
+  return { ...keys, envelope: latest.passwordEnvelope };
+}
+
+export async function putPasswordEnvelope({
+  e2ee,
+  session,
+  apiBaseUrl,
+  password,
+  isCurrent = () => true,
+  createOnly = true,
+  enrollmentEmail,
+}: {
+  e2ee: E2eeModule;
+  session: E2eeSession;
+  apiBaseUrl: string;
+  password: string;
+  isCurrent?: () => boolean;
+  createOnly?: boolean;
+  /** The address the sign-in password belongs to, so a first envelope proves it is wrapped with that password. */
+  enrollmentEmail?: string;
+}): Promise<{
+  accountKey: CryptoKey;
+  blindIndexKey: CryptoKey;
+  envelope: NonNullable<E2eeBootstrapResponse["passwordEnvelope"]>;
+}> {
+  await uploadPasswordEnvelope(
+    apiBaseUrl,
+    {
+      ...(await e2ee.createPasswordEnvelope(
+        session.accountKey,
+        session.blindIndexKey,
+        password,
+      )),
+      createOnly,
+      ...(createOnly && enrollmentEmail
+        ? { enrollmentAuthKey: await e2ee.deriveAuthKey(password, enrollmentEmail) }
+        : {}),
+    },
+    isCurrent,
+  );
+  const latest = await fetchE2eeBootstrap(apiBaseUrl);
+  assertCurrent(isCurrent);
+  if (!latest?.passwordEnvelope)
+    throw new Error("Encryption enrollment was not confirmed.");
+  const keys = await unwrapSignInPasswordEnvelope(
+    e2ee,
+    password,
+    latest.passwordEnvelope,
+  );
+  if (
+    !(await accountKeyRingCovers(e2ee, session.accountKey, keys.accountKey))
+  ) {
+    await rememberDeviceEnvelopeSalt(null, isCurrent);
+    throw new AccountKeyRecoveryError();
+  }
+  assertCurrent(isCurrent);
+  await rememberDeviceEnvelopeSalt(latest.passwordEnvelope.kdfSalt, isCurrent);
+  return { ...keys, envelope: latest.passwordEnvelope };
 }
 
 /** Stores an envelope already wrapped with the password, and remembers its salt as this device's. */
 export async function uploadPasswordEnvelope(
   apiBaseUrl: string,
   envelope: PasswordEnvelopeRequest,
+  isCurrent: () => boolean = () => true,
 ): Promise<void> {
+  assertCurrent(isCurrent);
   await withE2eeRequestTimeout(async (signal) => {
+    assertCurrent(isCurrent);
     // repo-rules-allow client-api-boundary: E2EE password-envelope endpoint; @workspace/calendar-client does not expose it.
     const response = await fetch(getE2eeApiUrl(apiBaseUrl, "/password"), {
       method: "PUT",
@@ -306,10 +522,16 @@ export async function uploadPasswordEnvelope(
     });
 
     if (!response.ok) {
-      throw new Error(`E2EE password registration returned ${response.status}.`);
+      throw new Error(
+        `E2EE password registration returned ${response.status}.`,
+      );
     }
   });
-  await rememberDeviceEnvelopeSalt(envelope.kdfSalt);
+  if (envelope.createOnly) return;
+  await withDeviceStorage(async () => {
+    assertCurrent(isCurrent);
+    await writeDeviceEnvelopeSalt(envelope.kdfSalt);
+  });
 }
 
 export function createNativeE2eeProvider({
@@ -345,7 +567,9 @@ export function createNativeE2eeProvider({
   };
 
   let boundUserId: Promise<string | null> | null = null;
-  const refusesUnboundContent = async (session: E2eeSession): Promise<boolean> => {
+  const refusesUnboundContent = async (
+    session: E2eeSession,
+  ): Promise<boolean> => {
     boundUserId ??= SecureStore.getItemAsync(
       SECURE_STORE_KEYS.E2EE_EVENT_CONTENT_BOUND,
     ).catch(() => null);
@@ -384,7 +608,8 @@ export function createNativeE2eeProvider({
     >(request: T): Promise<NameWireRequest<T>> {
       return encryptWith(
         "calendar",
-        (e2ee, session) => encryptNameRequest(e2ee, session, "calendar", request),
+        (e2ee, session) =>
+          encryptNameRequest(e2ee, session, "calendar", request),
         () => withoutPlaintextName(request),
       );
     },
@@ -394,7 +619,8 @@ export function createNativeE2eeProvider({
     >(request: T): Promise<NameWireRequest<T>> {
       return encryptWith(
         "category",
-        (e2ee, session) => encryptNameRequest(e2ee, session, "category", request),
+        (e2ee, session) =>
+          encryptNameRequest(e2ee, session, "category", request),
         () => withoutPlaintextName(request),
       );
     },
@@ -466,7 +692,9 @@ export function createNativeE2eeProvider({
       return encryptWith(
         "settings",
         async (e2ee, session) =>
-          JSON.stringify(await e2ee.encryptJsonPayload(session.accountKey, value, aad)),
+          JSON.stringify(
+            await e2ee.encryptJsonPayload(session.accountKey, value, aad),
+          ),
         () => {
           throw new Error("Encrypted data is not unlocked on this device.");
         },

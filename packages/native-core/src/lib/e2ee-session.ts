@@ -1,3 +1,5 @@
+import { setEncryptionAccountVersion } from "@workspace/calendar-core";
+import { getAccountKeyVersion } from "@workspace/e2ee";
 /** Module-level mirror of the E2EE session so non-React modules can seal data. */
 export interface ActiveE2eeSession {
   userId: string;
@@ -13,5 +15,8 @@ export function getActiveE2eeSession(): ActiveE2eeSession | null {
 }
 
 export function setActiveE2eeSession(session: ActiveE2eeSession | null): void {
+  setEncryptionAccountVersion(
+    session ? getAccountKeyVersion(session.accountKey) : 0,
+  );
   activeE2eeSession = session;
 }

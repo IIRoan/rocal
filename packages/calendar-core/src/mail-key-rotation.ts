@@ -1,0 +1,381 @@
+import type { Schema } from "@workspace/api-contracts";
+import type { MailVaultKdfParams } from "./mail-types";
+
+/** Vault version 2 holds a post-quantum current key and every earlier key, all under a fresh vault secret. */
+export const MAIL_PQ_VAULT_VERSION = 2;
+/** A version 2 vault secret is sealed under the version 2 account key, never the account key it replaced. */
+export const MAIL_PQ_VAULT_WRAP_ALGORITHM = "e2ee-account-key-v2";
+/** RFC 9980 ML-KEM-768+X25519, the same codepoint in every OpenPGP implementation. */
+export const ML_KEM_768_X25519 = 35;
+/** The vault secret is 256 random bits, so key stretching would only slow every unlock. */
+export const MAIL_VAULT_KEY_S2K_CONFIG = { s2kIterationCountByte: 0 } as const;
+/** RFC 9580 Ed25519, the signing-only primary of every generated mail key. */
+const ED25519 = 27;
+
+export type MailVaultPreviousKey = {
+  publicKeyFingerprint: string;
+  /** Protected by the vault's current secret, never by the secret it had before. */
+  privateKeyArmored: string;
+};
+
+export type RotatableMailVault = {
+  publicKeyArmored: string;
+  publicKeyFingerprint: string;
+  encryptedPrivateKeyArmored: string;
+  vaultVersion: number;
+  createdAt: string;
+  previousKeys?: MailVaultPreviousKey[];
+};
+
+export type SealedMailVault = {
+  encryptedVaultB64: string;
+  kdf: string;
+  kdfParams: MailVaultKdfParams;
+};
+
+export type StoredMailVault = SealedMailVault & {
+  vaultVersion: number;
+  wrappedSecret?: string | null;
+  wrapAlgorithm?: string | null;
+};
+
+export type OpenedMailVault<Vault> = {
+  vault: Vault;
+  passphrase: string;
+  stored: StoredMailVault;
+};
+
+export type MailKeyRotationRequest = Schema<"MailKeyRotationRequest">;
+
+type KeyWithAlgorithm = { keyPacket: { algorithm: number } };
+type MailKeyShape = {
+  keyPacket: { algorithm: number; version: number };
+  subkeys: KeyWithAlgorithm[];
+};
+
+type RekeyablePrivateKey = MailKeyShape & {
+  isDecrypted(): boolean;
+  getFingerprint(): string;
+  armor(): string;
+};
+
+export type RekeyedMailKeys = {
+  publicKeyArmored: string;
+  privateKeyArmored: string;
+  fingerprint: string;
+  previousKeys: MailVaultPreviousKey[];
+};
+
+/** Whether this OpenPGP build knows ML-KEM-768+X25519; without it a vault keeps its key instead of getting a classical one. */
+export function supportsPostQuantumMailKeys(provider: {
+  enums: { publicKey: object };
+}): boolean {
+  return Object.values(provider.enums.publicKey).includes(ML_KEM_768_X25519);
+}
+
+/** Exactly the generated shape, as the server checks it: a v4 Ed25519 primary and one ML-KEM-768+X25519 subkey. */
+export function isPostQuantumMailKey(key: MailKeyShape): boolean {
+  const [subkey, ...extra] = key.subkeys;
+  return (
+    key.keyPacket.version === 4 &&
+    key.keyPacket.algorithm === ED25519 &&
+    subkey?.keyPacket.algorithm === ML_KEM_768_X25519 &&
+    extra.length === 0
+  );
+}
+
+/** A version 2 vault's secret opens only under the current version 2 account key, never a retired one, whatever the wrapper claims. */
+export function canOpenMailVaultSecret(input: {
+  vaultVersion: number;
+  wrapperVersion: number;
+  accountKeyVersion: number;
+}): boolean {
+  return (
+    input.vaultVersion < MAIL_PQ_VAULT_VERSION ||
+    (input.wrapperVersion === 2 && input.accountKeyVersion === 2)
+  );
+}
+
+/** Mail resolved as this account's own also checks against its earlier keys, so what it signed before a rotation still verifies; every other sender keeps its one pinned key. */
+export function mailVerificationKeys<
+  Sender extends { getFingerprint(): string },
+  Public,
+>(
+  sender: Sender | undefined,
+  ownKeys: readonly { getFingerprint(): string; toPublic(): Public }[],
+  senderIsSelf: boolean,
+): Sender | Public[] | undefined {
+  const [current] = ownKeys;
+  return senderIsSelf &&
+    sender &&
+    current &&
+    sender.getFingerprint() === current.getFingerprint()
+    ? ownKeys.map((key) => key.toPublic())
+    : sender;
+}
+
+/** The stored record and the vault it decrypts to must agree on the generation, so a server cannot relabel one. */
+export function assertMailVaultGeneration(
+  recordVaultVersion: number,
+  vault: { vaultVersion: number },
+): void {
+  if (
+    recordVaultVersion >= MAIL_PQ_VAULT_VERSION !==
+    vault.vaultVersion >= MAIL_PQ_VAULT_VERSION
+  )
+    throw new Error("The stored mail vault does not match its version.");
+}
+
+/** What an opened vault still needs: a first rotation, finishing one the server did not complete, or nothing. */
+export function mailKeyRotationStep(input: {
+  vault: RotatableMailVault;
+  directoryFingerprint?: string | null;
+  accountKeyVersion: number;
+  canGenerate: boolean;
+}): "rotate" | "resume" | null {
+  if (input.accountKeyVersion < 2) return null;
+  if (input.vault.vaultVersion >= MAIL_PQ_VAULT_VERSION) {
+    return input.directoryFingerprint &&
+      input.directoryFingerprint.toUpperCase() !==
+        input.vault.publicKeyFingerprint.toUpperCase()
+      ? "resume"
+      : null;
+  }
+  return input.canGenerate ? "rotate" : null;
+}
+
+type MailKeyGenerator = {
+  enums: { publicKey: object };
+  generateKey: (
+    options: never,
+  ) => Promise<{ privateKey: string; publicKey: string }>;
+};
+
+/** An Ed25519 primary with one ML-KEM-768+X25519 encryption subkey, which OpenPGP.js calls "pqc" upstream and in its PQ releases. */
+const POST_QUANTUM_KEY_PROFILE = {
+  type: "curve25519",
+  subkeys: [{ type: "pqc" }],
+} as const;
+
+/** RFC 9980 §7.1: the key prefers AES-256 (9) with OCB (2) and advertises SEIPDv2, which mail sealed to it alone then uses. */
+const POST_QUANTUM_KEY_CONFIG = {
+  ...MAIL_VAULT_KEY_S2K_CONFIG,
+  aeadProtect: true,
+  preferredSymmetricAlgorithm: 9,
+  preferredAEADAlgorithm: 2,
+};
+
+export async function generatePostQuantumMailKey(
+  input: { userIDs: { name: string; email: string }[]; passphrase: string },
+  provider: MailKeyGenerator,
+): Promise<{ privateKey: string; publicKey: string }> {
+  if (!supportsPostQuantumMailKeys(provider))
+    throw new Error("This OpenPGP build cannot create post-quantum mail keys.");
+  const options = {
+    ...POST_QUANTUM_KEY_PROFILE,
+    userIDs: input.userIDs,
+    passphrase: input.passphrase,
+    config: POST_QUANTUM_KEY_CONFIG,
+    format: "armored",
+  };
+  // Typings of OpenPGP.js releases without ML-KEM lack the "pqc" type, and those builds stop above.
+  return provider.generateKey(options as never);
+}
+
+/** Opens every vault key with the old secret, makes the new key, and protects all of them with the new secret only. */
+export async function rekeyMailKeys<Key extends RekeyablePrivateKey>(
+  input: {
+    vault: RotatableMailVault;
+    passphrase: string;
+    newPassphrase: string;
+    userIDs: { name: string; email: string }[];
+  },
+  provider: MailKeyGenerator & {
+    readPrivateKey: (input: { armoredKey: string }) => Promise<Key>;
+    decryptKey: (input: {
+      privateKey: Key;
+      passphrase: string;
+    }) => Promise<Key>;
+    encryptKey: (input: {
+      privateKey: Key;
+      passphrase: string;
+      config: typeof MAIL_VAULT_KEY_S2K_CONFIG;
+    }) => Promise<Key>;
+  },
+): Promise<RekeyedMailKeys> {
+  if (!supportsPostQuantumMailKeys(provider))
+    throw new Error("This OpenPGP build cannot create post-quantum mail keys.");
+  const previousKeys: MailVaultPreviousKey[] = [];
+  for (const armoredKey of [
+    input.vault.encryptedPrivateKeyArmored,
+    ...(input.vault.previousKeys ?? []).map((key) => key.privateKeyArmored),
+  ]) {
+    let key = await provider.readPrivateKey({ armoredKey });
+    const fingerprint = key.getFingerprint().toUpperCase();
+    if (
+      previousKeys.some((known) => known.publicKeyFingerprint === fingerprint)
+    )
+      continue;
+    if (!key.isDecrypted())
+      key = await provider.decryptKey({
+        privateKey: key,
+        passphrase: input.passphrase,
+      });
+    const protectedKey = await provider.encryptKey({
+      privateKey: key,
+      passphrase: input.newPassphrase,
+      config: MAIL_VAULT_KEY_S2K_CONFIG,
+    });
+    previousKeys.push({
+      publicKeyFingerprint: fingerprint,
+      privateKeyArmored: protectedKey.armor(),
+    });
+  }
+  const generated = await generatePostQuantumMailKey(
+    { userIDs: input.userIDs, passphrase: input.newPassphrase },
+    provider,
+  );
+  const created = await provider.readPrivateKey({
+    armoredKey: generated.privateKey,
+  });
+  if (!isPostQuantumMailKey(created))
+    throw new Error("The new mail key is not post-quantum.");
+  return {
+    publicKeyArmored: generated.publicKey,
+    privateKeyArmored: generated.privateKey,
+    fingerprint: created.getFingerprint().toUpperCase(),
+    previousKeys,
+  };
+}
+
+export function mailKeyRotationRequest(
+  vault: RotatableMailVault,
+  stored: StoredMailVault,
+  expectedEncryptedVaultB64: string,
+): MailKeyRotationRequest {
+  if (!stored.wrappedSecret)
+    throw new Error("The rotated mail vault has no sealed secret.");
+  return {
+    publicKeyArmored: vault.publicKeyArmored,
+    fingerprint: vault.publicKeyFingerprint,
+    createdAt: vault.createdAt,
+    vaultVersion: vault.vaultVersion,
+    encryptedVaultB64: stored.encryptedVaultB64,
+    kdf: stored.kdf,
+    kdfParams: stored.kdfParams,
+    wrappedSecret: stored.wrappedSecret,
+    wrapAlgorithm: MAIL_PQ_VAULT_WRAP_ALGORITHM,
+    expectedEncryptedVaultB64,
+  };
+}
+
+/** Moves the vault to a new post-quantum key; the server stores the vault before it switches the mailbox, so a failed call resumes later. */
+export async function rotateMailVaultKey<
+  Vault extends RotatableMailVault,
+>(input: {
+  opened: OpenedMailVault<Vault>;
+  isCurrent: () => boolean;
+  generateSecret: () => string;
+  sealSecret: (secret: string) => Promise<string | null>;
+  rekey: (input: {
+    vault: Vault;
+    passphrase: string;
+    newPassphrase: string;
+  }) => Promise<RekeyedMailKeys>;
+  seal: (vault: Vault, passphrase: string) => Promise<SealedMailVault>;
+  submit: (request: MailKeyRotationRequest) => Promise<unknown>;
+}): Promise<OpenedMailVault<Vault>> {
+  const assertCurrent = () => {
+    if (!input.isCurrent()) throw new Error("Mail encryption session changed.");
+  };
+  const { opened } = input;
+  assertCurrent();
+  const secret = input.generateSecret();
+  const wrappedSecret = await input.sealSecret(secret);
+  assertCurrent();
+  if (!wrappedSecret)
+    throw new Error("Your account encryption key is not unlocked.");
+  const key = await input.rekey({
+    vault: opened.vault,
+    passphrase: opened.passphrase,
+    newPassphrase: secret,
+  });
+  assertCurrent();
+  const vault: Vault = {
+    ...opened.vault,
+    publicKeyArmored: key.publicKeyArmored,
+    publicKeyFingerprint: key.fingerprint,
+    encryptedPrivateKeyArmored: key.privateKeyArmored,
+    previousKeys: key.previousKeys,
+    vaultVersion: MAIL_PQ_VAULT_VERSION,
+    createdAt: new Date().toISOString(),
+  };
+  const sealed = await input.seal(vault, secret);
+  assertCurrent();
+  const stored: StoredMailVault = {
+    ...sealed,
+    vaultVersion: MAIL_PQ_VAULT_VERSION,
+    wrappedSecret,
+    wrapAlgorithm: MAIL_PQ_VAULT_WRAP_ALGORITHM,
+  };
+  await input.submit(
+    mailKeyRotationRequest(vault, stored, opened.stored.encryptedVaultB64),
+  );
+  assertCurrent();
+  return { vault, passphrase: secret, stored };
+}
+
+/** Finishes a rotation whose vault the server stored before it could switch the mailbox; it never makes another key. */
+export async function resumeMailKeyRotation(input: {
+  opened: OpenedMailVault<RotatableMailVault>;
+  isCurrent: () => boolean;
+  submit: (request: MailKeyRotationRequest) => Promise<unknown>;
+}): Promise<void> {
+  if (!input.isCurrent()) throw new Error("Mail encryption session changed.");
+  const { vault, stored } = input.opened;
+  await input.submit(
+    mailKeyRotationRequest(vault, stored, stored.encryptedVaultB64),
+  );
+  if (!input.isCurrent()) throw new Error("Mail encryption session changed.");
+}
+
+/** Writes a vault change over the vault it read; on a conflict it reopens the stored vault and applies the change again. */
+export async function updateMailVault<Vault extends RotatableMailVault>(input: {
+  opened: OpenedMailVault<Vault>;
+  update: (vault: Vault) => Vault;
+  seal: (vault: Vault, passphrase: string) => Promise<SealedMailVault>;
+  write: (
+    request: SealedMailVault & {
+      vaultVersion: number;
+      expectedEncryptedVaultB64: string;
+    },
+  ) => Promise<unknown>;
+  reopen: () => Promise<OpenedMailVault<Vault>>;
+  isConflict: (error: unknown) => boolean;
+  isCurrent: () => boolean;
+}): Promise<OpenedMailVault<Vault>> {
+  let base = input.opened;
+  for (let attempt = 0; ; attempt += 1) {
+    if (!input.isCurrent()) throw new Error("Mail encryption session changed.");
+    const vault = input.update(base.vault);
+    const sealed = await input.seal(vault, base.passphrase);
+    if (!input.isCurrent()) throw new Error("Mail encryption session changed.");
+    try {
+      await input.write({
+        ...sealed,
+        vaultVersion: vault.vaultVersion,
+        expectedEncryptedVaultB64: base.stored.encryptedVaultB64,
+      });
+      if (!input.isCurrent())
+        throw new Error("Mail encryption session changed.");
+      return {
+        vault,
+        passphrase: base.passphrase,
+        stored: { ...base.stored, ...sealed, vaultVersion: vault.vaultVersion },
+      };
+    } catch (error) {
+      if (attempt >= 2 || !input.isConflict(error)) throw error;
+      base = await input.reopen();
+    }
+  }
+}

@@ -412,7 +412,7 @@ mod tests {
 
     #[test]
     fn updated_mail_sends_strangers_to_support() {
-        let changed = password_updated("<Roan>", "https://solace.test/login");
+        let changed = password_updated("<Avery>", "https://solace.test/login");
         assert_eq!(changed.subject, "Your Solace password was updated");
         assert!(changed.text.contains("was changed") && changed.html.contains("Open Solace"));
         assert!(
@@ -420,11 +420,11 @@ mod tests {
                 .text
                 .contains("email support@solace.onl from another address")
         );
-        assert!(changed.html.contains("Hi &lt;Roan&gt;, the password"));
+        assert!(changed.html.contains("Hi &lt;Avery&gt;, the password"));
         assert!(
             changed
                 .text
-                .contains("Hi <Roan>,\n\nThe password for your Solace account")
+                .contains("Hi <Avery>,\n\nThe password for your Solace account")
         );
         assert!(!changed.html.contains("{{"), "every placeholder is filled");
     }
@@ -434,15 +434,15 @@ mod tests {
         let url = "https://solace.test/login";
         for (message, subject) in [
             (
-                recovery_kit_changed("Roan", true, url),
+                recovery_kit_changed("Avery", true, url),
                 "A new Solace recovery kit was created",
             ),
             (
-                recovery_kit_changed("Roan", false, url),
+                recovery_kit_changed("Avery", false, url),
                 "Your Solace recovery kit was removed",
             ),
             (
-                account_recovered("Roan", url),
+                account_recovered("Avery", url),
                 "Your Solace password was reset with your recovery kit",
             ),
         ] {
@@ -450,7 +450,7 @@ mod tests {
             assert!(message.text.contains("support@solace.onl"), "{subject}");
             assert!(!message.html.contains("{{"), "{subject}");
         }
-        assert!(account_recovered("Roan", url).text.contains("signed out"));
+        assert!(account_recovered("Avery", url).text.contains("signed out"));
         assert_eq!(greeting("  "), "there");
     }
 
@@ -477,16 +477,16 @@ mod tests {
     }
 
     fn required() -> Message {
-        invite("Roan", "https://solace.test/login", "abc")
+        invite("Avery", "https://solace.test/login", "abc")
     }
 
     #[tokio::test]
     async fn password_update_notices_are_best_effort() {
-        let message = password_updated("Roan", "https://solace.test/login");
+        let message = password_updated("Avery", "https://solace.test/login");
         let sent = send(
             &state(false, true),
             "password update notification",
-            "roan@solace.test",
+            "avery@solace.test",
             &message,
             Mode::BestEffort,
         )
@@ -499,7 +499,7 @@ mod tests {
         let sent = send(
             &state(false, false),
             "invite",
-            "roan@solace.test",
+            "avery@solace.test",
             &required(),
             Mode::Required,
         )
@@ -508,7 +508,7 @@ mod tests {
         let sent = send(
             &state(true, false),
             "invite",
-            "roan@solace.test",
+            "avery@solace.test",
             &required(),
             Mode::Required,
         )
@@ -521,7 +521,7 @@ mod tests {
         let sent = send(
             &state(false, true),
             "invite",
-            "roan@solace.test",
+            "avery@solace.test",
             &required(),
             Mode::Required,
         )
@@ -545,7 +545,7 @@ mod tests {
         };
         let message = event_invitation(
             " ",
-            "Roan",
+            "Avery",
             &event,
             "https://solace.test/calendar?eventId=e1",
         );
@@ -555,7 +555,7 @@ mod tests {
         );
         assert_eq!(
             message.text,
-            "Hi there,\n\nRoan invited you to \"Planning <Q4>\".\nWhen: Wed Oct 14, 2026 · 3:00 PM – 4:00 PM (UTC)\nLocation: Room 1\n\nAgenda\nItems\n\nOpen event: https://solace.test/calendar?eventId=e1\n\nAn ICS calendar invite is attached."
+            "Hi there,\n\nAvery invited you to \"Planning <Q4>\".\nWhen: Wed Oct 14, 2026 · 3:00 PM – 4:00 PM (UTC)\nLocation: Room 1\n\nAgenda\nItems\n\nOpen event: https://solace.test/calendar?eventId=e1\n\nAn ICS calendar invite is attached."
         );
         assert!(message.html.contains(">Planning &lt;Q4&gt;</h1>"));
         assert!(
@@ -570,7 +570,7 @@ mod tests {
             timezone: Some("Europe/Amsterdam"),
             ..event
         };
-        let message = event_invitation("Bee", "Roan", &amsterdam, "https://solace.test/x");
+        let message = event_invitation("Bee", "Avery", &amsterdam, "https://solace.test/x");
         assert!(
             message
                 .text
@@ -585,7 +585,7 @@ mod tests {
             description: None,
             ..amsterdam
         };
-        let message = event_invitation("Bee", "Roan", &all_day, "https://solace.test/x");
+        let message = event_invitation("Bee", "Avery", &all_day, "https://solace.test/x");
         assert!(
             message
                 .text

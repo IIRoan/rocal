@@ -66,7 +66,7 @@ describe("resolveOutgoingMessageBody", () => {
   it("submits external mail in plaintext and uploads a Sent copy sealed to the vault key", async () => {
     const result = await resolveOutgoingMessageBody({
       runtime: createRuntime(),
-      recipients: ["bob@solace.onl", "friend@gmail.com"],
+      recipients: ["bob@solace.onl", "friend@example.com"],
       plaintext: "Hello Gmail",
       html: "<p>Hello Gmail</p>",
       mimeAttachments: [attachment],

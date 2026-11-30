@@ -1,4 +1,11 @@
 import { describe, expect, it } from "@jest/globals";
+import * as SecureStore from "expo-secure-store";
+import {
+  clearNotificationExtensionSecrets,
+  resolveNotificationExtensionOptions,
+  writeNotificationExtensionReminderFormat,
+  writeNotificationExtensionKeyRing,
+} from "./notification-extension-store";
 
 jest.mock("react-native", () => ({ Platform: { OS: "ios" } }));
 
@@ -23,13 +30,6 @@ jest.mock("expo-secure-store", () => ({
   deleteItemAsync: jest.fn(async () => undefined),
 }));
 
-import * as SecureStore from "expo-secure-store";
-import {
-  clearNotificationExtensionSecrets,
-  resolveNotificationExtensionOptions,
-  writeNotificationExtensionReminderFormat,
-} from "./notification-extension-store";
-
 const extra = {
   notificationExtension: {
     appGroup: "group.onl.solace.calendar",
@@ -39,7 +39,9 @@ const extra = {
 
 describe("resolveNotificationExtensionOptions", () => {
   it("targets the App Group keychain with a lock-screen-safe accessibility", () => {
-    expect(resolveNotificationExtensionOptions({ platform: "ios", extra })).toEqual({
+    expect(
+      resolveNotificationExtensionOptions({ platform: "ios", extra }),
+    ).toEqual({
       accessGroup: "group.onl.solace.calendar",
       keychainService: "onl.solace.notification-extension",
       keychainAccessible: 2,
@@ -80,4 +82,48 @@ describe("writeNotificationExtensionReminderFormat", () => {
       jest.mocked(SecureStore.deleteItemAsync).mock.calls.map(([key]) => key),
     ).toContain("reminder_format");
   });
+});
+
+it("shares both reminder-key generations and clears them on sign-out", async () => {
+  await writeNotificationExtensionKeyRing([
+    "current-derived-key",
+    "retired-derived-key",
+  ]);
+  expect(SecureStore.setItemAsync).toHaveBeenCalledWith(
+    "notification_keys_v2",
+    JSON.stringify(["current-derived-key", "retired-derived-key"]),
+    expect.objectContaining({ accessGroup: "group.onl.solace.calendar" }),
+  );
+  await clearNotificationExtensionSecrets();
+  expect(SecureStore.deleteItemAsync).toHaveBeenCalledWith(
+    "notification_keys_v2",
+    expect.objectContaining({ accessGroup: "group.onl.solace.calendar" }),
+  );
+});
+
+it("clears a key write already in progress before sign-out finishes", async () => {
+  const operations: string[] = [];
+  let release: () => void = () => undefined;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const read = jest.mocked(SecureStore.getItemAsync);
+  const write = jest.mocked(SecureStore.setItemAsync);
+  const remove = jest.mocked(SecureStore.deleteItemAsync);
+  read.mockImplementationOnce(async () => {
+    await pending;
+    return null;
+  });
+  write.mockImplementationOnce(async () => {
+    operations.push("write");
+  });
+  remove.mockImplementation(async () => {
+    operations.push("delete");
+  });
+  const storing = writeNotificationExtensionKeyRing(["retired-key"]);
+  const clearing = clearNotificationExtensionSecrets();
+  release();
+  await Promise.all([storing, clearing]);
+  expect(operations).toEqual(["write", "delete", "delete", "delete", "delete"]);
+  jest.clearAllMocks();
 });

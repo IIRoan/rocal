@@ -29,11 +29,11 @@ describe("enrichSelfMailRecipient", () => {
     expect(
       enrichSelfMailRecipient(
         { email: "me+inbox@solace.onl" },
-        { email: "me@solace.onl", name: "Roan" },
+        { email: "me@solace.onl", name: "Avery" },
       ),
     ).toEqual({
       email: "me+inbox@solace.onl",
-      name: "Roan",
+      name: "Avery",
     });
   });
 
@@ -41,7 +41,7 @@ describe("enrichSelfMailRecipient", () => {
     expect(
       enrichSelfMailRecipient(
         { email: "me@solace.onl", name: "Work Alias" },
-        { email: "me@solace.onl", name: "Roan" },
+        { email: "me@solace.onl", name: "Avery" },
       ),
     ).toEqual({
       email: "me@solace.onl",

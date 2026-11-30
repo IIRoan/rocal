@@ -4,7 +4,7 @@ use reqwest::Method;
 use serde_json::{Value, json};
 use solace_api_tests::client::ApiResponse;
 
-use crate::helpers::{TestApp, TestUser, ok};
+use crate::helpers::{TestApp, TestUser, hex, ok};
 use crate::mail_support::{
     JMAP_MAIL, Mailbox, access_token, mailbox, method, set_bridge_password, unique_subject,
 };
@@ -15,6 +15,61 @@ const PROXY_ROUTES: [&str; 4] = [
     "/api/mail/jmap/jmap/",
     "/api/mail/jmap/jmap/session",
 ];
+
+#[tokio::test]
+async fn migrated_app_sessions_need_current_keys_even_with_a_cached_mail_bearer() {
+    let app = TestApp::spawn().await;
+    let mut owner = mailbox(&app).await;
+    let token = access_token(&mut owner.user).await.access_token;
+    let authorization = format!("Bearer {token}");
+    sqlx::query("INSERT INTO user_encryption_password (id, user_id, kdf_salt, wrapped_account_key, wrapped_search_key, key_version, updated_at) VALUES ($1, $2, 'synthetic-salt', 'synthetic-account', 'synthetic-search', 2, now())")
+        .bind(hex(12)).bind(&owner.user.id).execute(&app.db).await.unwrap();
+    let versions: [(&[(&str, &str)], u16); 3] = [
+        (&[], 409),
+        (
+            &[
+                ("x-solace-encryption-version", "2"),
+                ("x-solace-account-key-version", "1"),
+            ],
+            409,
+        ),
+        (
+            &[
+                ("x-solace-encryption-version", "2"),
+                ("x-solace-account-key-version", "2"),
+            ],
+            200,
+        ),
+    ];
+    for (version_headers, expected) in versions {
+        let token_response = send(
+            &mut owner.user,
+            Method::GET,
+            "/api/mail/oauth/access-token",
+            None,
+            version_headers,
+        )
+        .await;
+        ok(token_response.expect_status(expected));
+        let mut headers = version_headers.to_vec();
+        headers.push(("authorization", authorization.as_str()));
+        let reply = send(
+            &mut owner.user,
+            Method::POST,
+            "/api/mail/jmap/jmap",
+            Some(json!({
+                "using": ["urn:ietf:params:jmap:core"],
+                "methodCalls": [["Core/echo", {"synthetic": true}, "echo"]],
+            })),
+            &headers,
+        )
+        .await;
+        let reply = ok(reply.expect_status(expected));
+        if expected == 200 {
+            assert_eq!(ok(reply.value())["methodResponses"][0][0], "Core/echo");
+        }
+    }
+}
 
 async fn send(
     user: &mut TestUser,

@@ -114,3 +114,5 @@ export {
   inspectMailPublicKey,
   MAIL_PGP_KEY_GENERATION_PROFILE,
 } from "./mail-pgp-key-inspection";
+
+export { ENCRYPTION_PROTOCOL_VERSION, setEncryptionAccountVersion, encryptionProtocolHeaders } from "./encryption-protocol";

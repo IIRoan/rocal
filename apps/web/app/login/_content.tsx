@@ -717,8 +717,11 @@ export function LoginFormBody({ loginSearchParams }: LoginFormBodyProps) {
     return () => animation?.cancel();
   }, [authMode]);
 
-  async function finalizePasswordAuth(submittedPassword: string) {
-    storePendingAuthPassword(submittedPassword);
+  async function finalizePasswordAuth(
+    submittedPassword: string,
+    signInEmail: string,
+  ) {
+    storePendingAuthPassword(submittedPassword, signInEmail);
 
     // The credential response is authoritative. Auth status is a non-destructive follow-up used only to decide whether passkey step-up is required; a delayed or unavailable status endpoint must not undo login.
     const authStatus = await waitForSettledAuthStatusForLogin({
@@ -793,6 +796,7 @@ export function LoginFormBody({ loginSearchParams }: LoginFormBodyProps) {
     if (emailLoading) return;
     const normalizedEmail = normalizeFormValue(email);
     const trimmedName = name.trim();
+    let authEmail = normalizedEmail;
 
     if (!password) {
       failField("password", "Enter your password.");
@@ -828,7 +832,8 @@ export function LoginFormBody({ loginSearchParams }: LoginFormBodyProps) {
         return;
       }
 
-      storePendingAuthPassword(password);
+      authEmail = availability.normalizedEmail;
+      storePendingAuthPassword(password, authEmail);
       const signUpResult = await signUp.email({
         email: availability.normalizedEmail,
         password,
@@ -860,7 +865,7 @@ export function LoginFormBody({ loginSearchParams }: LoginFormBodyProps) {
 
       clearOrphanedClientAuthArtifacts();
 
-      storePendingAuthPassword(password);
+      storePendingAuthPassword(password, normalizedEmail);
       let signInResult: Awaited<ReturnType<typeof signIn.email>> | undefined;
       try {
         signInResult = await signIn.email({
@@ -903,7 +908,7 @@ export function LoginFormBody({ loginSearchParams }: LoginFormBodyProps) {
     }
 
     try {
-      await finalizePasswordAuth(password);
+      await finalizePasswordAuth(password, authEmail);
     } catch (err) {
       log.error("Email auth failed:", err);
       dispatchChrome({

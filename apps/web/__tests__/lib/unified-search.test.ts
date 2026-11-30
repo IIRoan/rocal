@@ -11,7 +11,7 @@ const messages: JmapEmailMessage[] = [
     id: "mail-1",
     subject: "Planning notes",
     from: [{ name: "Alice", email: "alice@example.com" }],
-    to: [{ email: "roan@example.com" }],
+    to: [{ email: "avery@example.com" }],
     receivedAt: "2026-05-27T10:00:00.000Z",
     bodyValues: {
       text: { value: "Calendar launch checklist and private search details" },

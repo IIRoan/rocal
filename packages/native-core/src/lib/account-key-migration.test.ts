@@ -1,0 +1,248 @@
+import { webcrypto } from "node:crypto";
+import { stubArgon2id } from "../../../e2ee/src/__tests__/envelope-fixtures";
+import { createE2eeModule, getAccountKeyVersion } from "@workspace/e2ee";
+import { createNativeCryptoProvider } from "./native-crypto-provider";
+import {
+  registerDeviceForSession,
+  migratePasswordAccountKeys,
+  unwrapStoredDeviceKeys,
+} from "./native-e2ee-provider";
+import {
+  readChunkedSecureValue,
+  writeChunkedSecureValue,
+} from "./secure-store-chunked";
+import { SECURE_STORE_KEYS } from "./constants";
+import * as SecureStore from "expo-secure-store";
+import { calendarApiService } from "./api";
+
+jest.mock("react-native", () => ({ Platform: { OS: "ios" } }));
+jest.mock("expo-crypto", () => {
+  const crypto =
+    jest.requireActual<typeof import("node:crypto")>("node:crypto");
+  return {
+    randomUUID: () => crypto.randomUUID(),
+    getRandomValues: (buffer: Uint8Array) =>
+      crypto.webcrypto.getRandomValues(buffer),
+  };
+});
+jest.mock("./api", () => ({
+  getAuthHeaders: () => ({}),
+  calendarApiService: { migrateAccountKeys: jest.fn() },
+}));
+jest.mock("expo-secure-store", () => ({
+  setItemAsync: jest.fn(async () => undefined),
+  getItemAsync: jest.fn(async () => null),
+  deleteItemAsync: jest.fn(async () => undefined),
+}));
+jest.mock("./secure-store-chunked", () => {
+  const values = new Map<string, string>();
+  return {
+    writeChunkedSecureValue: async (key: string, value: string) => {
+      values.set(key, value);
+    },
+    readChunkedSecureValue: async (key: string) => values.get(key) ?? null,
+    deleteChunkedSecureValue: async (key: string) => {
+      values.delete(key);
+    },
+  };
+});
+
+it("restores a migrated native device from secure local storage and ignores substituted server copies", async () => {
+  Object.defineProperty(globalThis, "crypto", {
+    configurable: true,
+    value: webcrypto,
+  });
+  const e2ee = createE2eeModule(createNativeCryptoProvider(), {
+    argon2id: stubArgon2id,
+  });
+  const old = await e2ee.generateAccountKey();
+  const account = await e2ee.migrateAccountKey(old);
+  const search = await e2ee.generateBlindIndexKey();
+  const originalFetch = globalThis.fetch;
+  const fetchMock = jest.fn(
+    async (_input: RequestInfo | URL, _init?: RequestInit) =>
+      new Response("{}", { status: 200 }),
+  );
+  globalThis.fetch = fetchMock;
+  try {
+    const session = await registerDeviceForSession({
+      e2ee,
+      userId: "user-test",
+      apiBaseUrl: "https://api.solace.test",
+      accountKey: account,
+      blindIndexKey: search,
+      envelopeSalt: "envelope-test",
+    });
+    const stored = await readChunkedSecureValue(
+      SECURE_STORE_KEYS.E2EE_PRIVATE_KEY,
+    );
+    expect(stored).not.toBeNull();
+    if (!stored) throw new Error("Missing secure device key.");
+    const restored = await unwrapStoredDeviceKeys(
+      e2ee,
+      stored,
+      session.deviceId,
+    );
+    if (!restored) throw new Error("Missing local device key.");
+    expect(getAccountKeyVersion(restored.accountKey)).toBe(2);
+    for (const key of [old, account]) {
+      const message = await e2ee.encryptJsonPayload(
+        key,
+        "still readable",
+        "test",
+      );
+      expect(
+        await e2ee.decryptJsonPayload(restored.accountKey, message, "test"),
+      ).toBe("still readable");
+    }
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({
+        body: expect.stringContaining('"publicKey":"local-device-key-v2"'),
+      }),
+    );
+    expect(JSON.stringify(fetchMock.mock.calls[0]?.[1]?.body)).not.toContain(
+      stored,
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+it("stops a late device registration before persisting keys after the account changes", async () => {
+  jest.clearAllMocks();
+  const e2ee = createE2eeModule(createNativeCryptoProvider(), {
+    argon2id: stubArgon2id,
+  });
+  const accountKey = await e2ee.migrateAccountKey(
+    await e2ee.generateAccountKey(),
+  );
+  const blindIndexKey = await e2ee.generateBlindIndexKey();
+  let current = true;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = jest.fn(async () => {
+    current = false;
+    return new Response("{}", { status: 200 });
+  });
+  try {
+    await expect(
+      registerDeviceForSession({
+        e2ee,
+        accountKey,
+        blindIndexKey,
+        userId: "previous-account",
+        apiBaseUrl: "https://api.solace.test",
+        envelopeSalt: "previous-envelope",
+        isCurrent: () => current,
+      }),
+    ).rejects.toThrow("Account session changed");
+    expect(SecureStore.setItemAsync).not.toHaveBeenCalled();
+    expect(SecureStore.deleteItemAsync).not.toHaveBeenCalled();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+it("keeps the active device snapshot when an older restore finishes after an account change", async () => {
+  const e2ee = createE2eeModule(createNativeCryptoProvider(), {
+    argon2id: stubArgon2id,
+  });
+  const wrappingKey = await e2ee.generateDeviceWrappingKey();
+  const accountKey = await e2ee.generateAccountKey();
+  const searchKey = await e2ee.generateBlindIndexKey();
+  const device = {
+    deviceId: "interrupted-legacy-restore",
+    wrappedAccountKey: await e2ee.wrapSymmetricKey(accountKey, wrappingKey),
+    wrappedSearchKey: await e2ee.wrapSymmetricKey(searchKey, wrappingKey),
+  };
+  const jwk = await createNativeCryptoProvider().subtle.exportKey(
+    "jwk",
+    wrappingKey,
+  );
+  await writeChunkedSecureValue(
+    SECURE_STORE_KEYS.E2EE_DEVICE_KEYS,
+    JSON.stringify(device),
+  );
+  const before = await readChunkedSecureValue(
+    SECURE_STORE_KEYS.E2EE_DEVICE_KEYS,
+  );
+  let current = true;
+  const unwrap = e2ee.unwrapBlindIndexKey.bind(e2ee);
+  jest
+    .spyOn(e2ee, "unwrapBlindIndexKey")
+    .mockImplementationOnce(async (...args) => {
+      const key = await unwrap(...args);
+      current = false;
+      return key;
+    });
+  await expect(
+    unwrapStoredDeviceKeys(
+      e2ee,
+      JSON.stringify(jwk),
+      device.deviceId,
+      () => current,
+    ),
+  ).rejects.toThrow("Account session changed");
+  expect(await readChunkedSecureValue(SECURE_STORE_KEYS.E2EE_DEVICE_KEYS)).toBe(
+    before,
+  );
+});
+
+it.each([false, true])(
+  "keeps native legacy keys after a transient migration failure only for the unchanged envelope: changed=%s",
+  async (changed) => {
+    const e2ee = createE2eeModule(createNativeCryptoProvider(), {
+      argon2id: stubArgon2id,
+    });
+    const accountKey = await e2ee.generateAccountKey();
+    const blindIndexKey = await e2ee.generateBlindIndexKey();
+    const envelope = await e2ee.createPasswordEnvelope(
+      accountKey,
+      blindIndexKey,
+      "existing-password",
+    );
+    jest
+      .mocked(calendarApiService.migrateAccountKeys)
+      .mockRejectedValueOnce({ statusCode: 503 });
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = jest.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            devices: [],
+            passwordEnvelope: changed
+              ? { ...envelope, wrappedAccountKey: "changed-elsewhere" }
+              : envelope,
+          }),
+          { status: 200 },
+        ),
+    );
+    const stored = {
+      ...envelope,
+      kdfMemoryKiB: envelope.kdfMemoryKiB ?? null,
+      kdfParallelism: envelope.kdfParallelism ?? null,
+      id: "envelope",
+      userId: "user-test",
+      createdAt: new Date("2026-11-30T00:00:00.000Z"),
+      updatedAt: new Date("2026-11-30T00:00:00.000Z"),
+    };
+    try {
+      const migration = migratePasswordAccountKeys(
+        e2ee,
+        "https://api.solace.test",
+        "existing-password",
+        stored,
+        { accountKey, blindIndexKey },
+      );
+      if (changed) await expect(migration).rejects.toEqual({ statusCode: 503 });
+      else
+        await expect(migration).resolves.toMatchObject({
+          accountKey,
+          blindIndexKey,
+          envelope: stored,
+        });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  },
+);

@@ -8,19 +8,29 @@ import React, {
 } from "react";
 import {
   createE2eeModule,
+  accountKeyRingCovers,
+  AccountKeyRecoveryError,
+  getAccountKeyVersion,
+  registerAccountKeyRing,
   lockWithoutDeviceKeys,
   resolveDeviceEnvelopeSalt,
   shouldUpgradePasswordEnvelope,
+  unwrapSignInPasswordEnvelope,
   type E2eeLock,
   type E2eeModule,
   type E2eeProvider as IE2eeProvider,
   type PasswordEnvelopeInput,
   type PasswordEnvelopePayload,
 } from "@workspace/e2ee";
-import { createNativeCryptoProvider, nativeArgon2id } from "../lib/native-crypto-provider";
+import {
+  createNativeCryptoProvider,
+  nativeArgon2id,
+} from "../lib/native-crypto-provider";
 import {
   createNativeE2eeProvider,
   fetchE2eeBootstrap,
+  migratePasswordAccountKeys,
+  putPasswordEnvelope,
   readStoredDevice,
   registerDeviceForSession,
   rememberDeviceEnvelopeSalt,
@@ -53,20 +63,29 @@ async function upgradePasswordEnvelope(input: {
   });
 }
 
-
 export interface E2eeContextValue {
   isReady: boolean;
   isEnabled: boolean;
   provider: IE2eeProvider;
   /** Resolves to a lock when this device cannot open the account key, else null. */
-  bootstrap: (userId: string, apiBaseUrl: string) => Promise<E2eeLock | null>;
+  bootstrap: (
+    userId: string,
+    apiBaseUrl: string,
+    email?: string,
+  ) => Promise<E2eeLock | null>;
   /** Wraps the active session's keys to a new sign-in password, once a startup unlock has finished; throws without an unlocked session. */
-  createPasswordEnvelope: (password: string) => Promise<PasswordEnvelopePayload>;
+  createPasswordEnvelope: (
+    password: string,
+  ) => Promise<PasswordEnvelopePayload>;
   /** Stores an envelope a password change could not, when the API predates storing it with the change. */
   uploadPasswordEnvelope: (envelope: PasswordEnvelopeRequest) => Promise<void>;
   clearSession: () => void;
   runWithAccountKey: <T>(
-    fn: (accountKey: CryptoKey, e2ee: E2eeModule, blindIndexKey: CryptoKey) => Promise<T>,
+    fn: (
+      accountKey: CryptoKey,
+      e2ee: E2eeModule,
+      blindIndexKey: CryptoKey,
+    ) => Promise<T>,
   ) => Promise<T | null>;
 }
 
@@ -121,31 +140,56 @@ export function E2eeProvider({
       session,
       password,
       isStale,
+      createOnly = true,
+      enrollmentEmail,
     }: {
       e2ee: E2eeModule;
       session: E2eeSession;
       password: string;
       isStale: () => boolean;
+      createOnly?: boolean;
+      enrollmentEmail?: string;
     }) => {
-      const envelope = await e2ee.createPasswordEnvelope(
-        session.accountKey,
-        session.blindIndexKey,
+      if (isStale() || sessionRef.current !== session) return;
+      const stored = await putPasswordEnvelope({
+        e2ee,
+        session,
+        apiBaseUrl: session.apiBaseUrl,
         password,
-      );
-      // An account switch during the slow wrap must not send this envelope with the next account's cookie.
-      if (isStale()) return;
-      await uploadPasswordEnvelopeToApi(session.apiBaseUrl, envelope);
+        createOnly,
+        enrollmentEmail,
+        isCurrent: () => sessionRef.current === session,
+      });
+      if (sessionRef.current !== session) return;
+      if (
+        getAccountKeyVersion(stored.accountKey) >
+        getAccountKeyVersion(session.accountKey)
+      ) {
+        const next = await registerDeviceForSession({
+          e2ee,
+          userId: session.userId,
+          apiBaseUrl: session.apiBaseUrl,
+          ...stored,
+          envelopeSalt: stored.envelope.kdfSalt,
+          isCurrent: () => sessionRef.current === session,
+        });
+        if (sessionRef.current !== session) return;
+        sessionRef.current = next;
+        setActiveE2eeSession(next);
+      }
 
       clearPendingAuthPassword();
-      log.info("Stored native E2EE password envelope for active session", {
-        userId: session.userId,
-      });
+      log.info("Stored native E2EE password envelope for active session");
     },
     [clearPendingAuthPassword],
   );
 
   const bootstrap = useCallback(
-    async (userId: string, apiBaseUrl: string): Promise<E2eeLock | null> => {
+    async (
+      userId: string,
+      apiBaseUrl: string,
+      email?: string,
+    ): Promise<E2eeLock | null> => {
       const generation = bootstrapGenerationRef.current + 1;
       bootstrapGenerationRef.current = generation;
       const isStale = () => bootstrapGenerationRef.current !== generation;
@@ -166,6 +210,7 @@ export function E2eeProvider({
         const bootstrapData = await fetchE2eeBootstrap(apiBaseUrl);
 
         if (!bootstrapData) {
+          await rememberDeviceEnvelopeSalt(null, () => !isStale());
           return isStale() ? null : "sign-in-again";
         }
 
@@ -175,12 +220,51 @@ export function E2eeProvider({
 
         setIsEnabled(true);
 
-        const { existingDevice, privateKeyJwk, envelopeSalt } =
-          await readStoredDevice(bootstrapData);
+        const { existingDevice, localDeviceKeys, privateKeyJwk, envelopeSalt } =
+          await readStoredDevice(bootstrapData, () => !isStale());
+        const deviceRecord = existingDevice ?? localDeviceKeys;
+        if (privateKeyJwk && !deviceRecord) {
+          await rememberDeviceEnvelopeSalt(null, () => !isStale());
+          return isStale() ? null : "recovery-needed";
+        }
+
+        let envelope = bootstrapData.passwordEnvelope;
+        const signInPassword = peekPendingAuthPassword();
+        const passwordKeys =
+          !existingDevice && !localDeviceKeys && envelope && signInPassword
+            ? await unwrapSignInPasswordEnvelope(
+                e2ee,
+                signInPassword,
+                envelope,
+              ).catch(() => null)
+            : null;
+        const migrated =
+          passwordKeys && envelope && signInPassword && envelope.keyVersion < 2
+            ? await migratePasswordAccountKeys(
+                e2ee,
+                apiBaseUrl,
+                signInPassword,
+                envelope,
+                passwordKeys,
+                () => !isStale(),
+              )
+            : null;
+        if (migrated) envelope = migrated.envelope;
 
         const deviceKeys =
-          existingDevice && privateKeyJwk
-            ? await unwrapStoredDeviceKeys(e2ee, privateKeyJwk, existingDevice.deviceId)
+          !migrated && deviceRecord && privateKeyJwk
+            ? await unwrapStoredDeviceKeys(
+                e2ee,
+                privateKeyJwk,
+                deviceRecord.deviceId,
+                () => !isStale(),
+              ).catch((error: unknown) => {
+                if (isStale()) return null;
+                log.warn("Stored E2EE device key no longer opens", {
+                  errorName: error instanceof Error ? error.name : typeof error,
+                });
+                return null;
+              })
             : null;
         // A stored key that no longer opens counts as no key; its server row goes only when the envelope is known to hold it.
         if (
@@ -190,10 +274,43 @@ export function E2eeProvider({
           envelopeSalt &&
           envelopeSalt === bootstrapData.passwordEnvelope?.kdfSalt
         ) {
-          calendarApiService.deleteE2eeDevice(existingDevice.deviceId).catch(() => undefined);
+          calendarApiService
+            .deleteE2eeDevice(existingDevice.deviceId)
+            .catch(() => undefined);
         }
 
-        if (existingDevice && deviceKeys) {
+        if (
+          deviceKeys &&
+          envelope &&
+          getAccountKeyVersion(deviceKeys.accountKey) !== envelope.keyVersion
+        ) {
+          await rememberDeviceEnvelopeSalt(null, () => !isStale());
+          if (isStale()) return null;
+        }
+
+        const retainsDeviceKeys = async (
+          remoteKey: CryptoKey,
+        ): Promise<boolean> => {
+          if (
+            !deviceKeys ||
+            (await accountKeyRingCovers(e2ee, deviceKeys.accountKey, remoteKey))
+          )
+            return true;
+          if (isStale()) return false;
+          await rememberDeviceEnvelopeSalt(null, () => !isStale());
+          if (!isStale()) {
+            sessionRef.current = null;
+            setActiveE2eeSession(null);
+          }
+          return false;
+        };
+
+        if (
+          existingDevice &&
+          deviceKeys &&
+          getAccountKeyVersion(deviceKeys.accountKey) >=
+            (envelope?.keyVersion ?? 1)
+        ) {
           const { accountKey, blindIndexKey } = deviceKeys;
 
           if (isStale()) {
@@ -209,35 +326,78 @@ export function E2eeProvider({
           };
           sessionRef.current = session;
           setActiveE2eeSession(session);
-          const pendingPassword = peekPendingAuthPassword();
+          const pendingPassword = signInPassword;
           // Keys minted while another key's envelope existed must survive sign-out, so a changed envelope is checked again.
-          const deviceEnvelopeSalt = await resolveDeviceEnvelopeSalt(e2ee, {
-            storedSalt: envelopeSalt,
+          const verifiedSalt = await resolveDeviceEnvelopeSalt(e2ee, {
+            storedSalt:
+              getAccountKeyVersion(accountKey) === envelope?.keyVersion
+                ? envelopeSalt
+                : null,
             envelope: bootstrapData.passwordEnvelope,
             password: pendingPassword,
             accountKey,
           })
             .then(async (salt) => {
-              if (salt !== envelopeSalt) await rememberDeviceEnvelopeSalt(salt);
+              if (salt !== envelopeSalt)
+                await rememberDeviceEnvelopeSalt(salt, () => !isStale());
               return salt;
             })
             .catch((error: unknown) => {
               log.warn("Failed to check the device key against the envelope", {
-                userId,
                 error,
               });
               return null;
             });
+          if (isStale()) return null;
+          if (
+            envelope?.keyVersion === 1 &&
+            pendingPassword &&
+            verifiedSalt === envelope.kdfSalt
+          ) {
+            const upgraded = await migratePasswordAccountKeys(
+              e2ee,
+              apiBaseUrl,
+              pendingPassword,
+              envelope,
+              undefined,
+              () => !isStale(),
+            );
+            if (!(await retainsDeviceKeys(upgraded.accountKey)))
+              return isStale() ? null : "recovery-needed";
+            if (
+              getAccountKeyVersion(upgraded.accountKey) >
+              getAccountKeyVersion(accountKey)
+            ) {
+              const upgradedSession = await registerDeviceForSession({
+                isCurrent: () => !isStale(),
+                e2ee,
+                userId,
+                apiBaseUrl,
+                accountKey: upgraded.accountKey,
+                blindIndexKey: upgraded.blindIndexKey,
+                envelopeSalt: upgraded.envelope.kdfSalt,
+              });
+              if (isStale()) return null;
+              sessionRef.current = upgradedSession;
+              setActiveE2eeSession(upgradedSession);
+            }
+          }
           if (isStale()) {
             return null;
           }
           await upgradePasswordEnvelope({
             envelope: bootstrapData.passwordEnvelope,
-            deviceEnvelopeSalt,
+            deviceEnvelopeSalt: verifiedSalt,
             password: pendingPassword,
             userId,
             store: (password) =>
-              storePasswordEnvelopeForActiveSession({ e2ee, session, password, isStale }),
+              storePasswordEnvelopeForActiveSession({
+                e2ee,
+                session,
+                password,
+                isStale,
+                createOnly: false,
+              }),
           });
           // An account whose first envelope write failed gets another try whenever the sign-in password is at hand.
           if (!bootstrapData.passwordEnvelope && pendingPassword) {
@@ -246,9 +406,10 @@ export function E2eeProvider({
               session,
               password: pendingPassword,
               isStale,
+              enrollmentEmail: email,
             }).catch((error: unknown) => {
+              if (error instanceof AccountKeyRecoveryError) throw error;
               log.warn("Failed to store the missing E2EE password envelope", {
-                userId,
                 error,
               });
             });
@@ -257,27 +418,30 @@ export function E2eeProvider({
             return null;
           }
           clearPendingAuthPassword();
-          log.info("Restored native E2EE session from existing device", {
-            userId,
-            deviceId: existingDevice.deviceId,
-          });
+          log.info("Restored native E2EE session from existing device");
           return null;
         }
 
-        const pendingPassword = peekPendingAuthPassword();
+        const pendingPassword = signInPassword;
 
         if (isStale()) {
           return null;
         }
 
         // The envelope holds the real account key and only the sign-in password opens it, so nothing here mints keys.
-        const envelope = bootstrapData.passwordEnvelope;
-        const keys =
-          envelope && pendingPassword
-            ? await e2ee
-                .unwrapPasswordEnvelope(pendingPassword, envelope)
-                .catch(() => null)
-            : null;
+        let keys =
+          migrated ??
+          passwordKeys ??
+          (envelope && pendingPassword
+            ? await unwrapSignInPasswordEnvelope(
+                e2ee,
+                pendingPassword,
+                envelope,
+              ).catch(() => null)
+            : null);
+        // Without usable keys here, a recovery kit holding the account's keys is the way back; no device may mint replacements first.
+        if (bootstrapData.recoveryKitRequired)
+          return isStale() ? null : "recovery-needed";
         const lock = lockWithoutDeviceKeys({
           hasEnvelope: Boolean(envelope),
           hasOtherDevices: bootstrapData.devices.length > 0,
@@ -285,12 +449,29 @@ export function E2eeProvider({
           opened: Boolean(keys),
         });
         if (lock) {
-          log.warn("This device cannot open the account key", { userId, lock });
+          log.warn("This device cannot open the account key", { lock });
           return isStale() ? null : lock;
         }
 
         if (envelope && keys) {
+          if (!(await retainsDeviceKeys(keys.accountKey)))
+            return isStale() ? null : "recovery-needed";
+          if (envelope.keyVersion < 2 && pendingPassword) {
+            const upgraded = await migratePasswordAccountKeys(
+              e2ee,
+              apiBaseUrl,
+              pendingPassword,
+              envelope,
+              keys,
+              () => !isStale(),
+            );
+            if (!(await retainsDeviceKeys(upgraded.accountKey)))
+              return isStale() ? null : "recovery-needed";
+            keys = upgraded;
+            envelope = upgraded.envelope;
+          }
           const nextSession = await registerDeviceForSession({
+            isCurrent: () => !isStale(),
             e2ee,
             userId,
             apiBaseUrl,
@@ -313,6 +494,7 @@ export function E2eeProvider({
               storePasswordEnvelopeForActiveSession({
                 e2ee,
                 session: nextSession,
+                createOnly: false,
                 password,
                 isStale,
               }),
@@ -321,15 +503,18 @@ export function E2eeProvider({
             return null;
           }
           clearPendingAuthPassword();
-          log.info("Unlocked native E2EE with pending auth password", {
-            userId,
-            deviceId: nextSession.deviceId,
-          });
+          log.info("Unlocked native E2EE with pending auth password");
           return null;
         }
 
-        const accountKey = await e2ee.generateAccountKey();
-        const blindIndexKey = await e2ee.generateBlindIndexKey();
+        if (deviceKeys) {
+          if (isStale()) return null;
+          await rememberDeviceEnvelopeSalt(null, () => !isStale());
+          return isStale() ? null : "recovery-needed";
+        }
+        let accountKey = await e2ee.generateAccountKey();
+        let blindIndexKey = await e2ee.generateBlindIndexKey();
+        registerAccountKeyRing(accountKey, []);
         // The envelope goes up before the first device, so an interrupted start never leaves keys no sign-in can open.
         const firstEnvelope = pendingPassword
           ? await e2ee.createPasswordEnvelope(
@@ -338,19 +523,48 @@ export function E2eeProvider({
               pendingPassword,
             )
           : null;
+        let enrollmentSalt: string | null = null;
         if (firstEnvelope) {
-          if (isStale()) {
-            return null;
-          }
-          await uploadPasswordEnvelopeToApi(apiBaseUrl, firstEnvelope);
+          await uploadPasswordEnvelopeToApi(
+            apiBaseUrl,
+            {
+              ...firstEnvelope,
+              createOnly: true,
+              ...(email && pendingPassword
+                ? {
+                    enrollmentAuthKey: await e2ee.deriveAuthKey(
+                      pendingPassword,
+                      email,
+                    ),
+                  }
+                : {}),
+            },
+            () => !isStale(),
+          );
+          const committed = await fetchE2eeBootstrap(apiBaseUrl);
+          if (isStale()) return null;
+          if (!committed?.passwordEnvelope || !pendingPassword)
+            throw new Error("Encryption enrollment was not confirmed.");
+          const committedKeys = await migratePasswordAccountKeys(
+            e2ee,
+            apiBaseUrl,
+            pendingPassword,
+            committed.passwordEnvelope,
+            undefined,
+            () => !isStale(),
+          );
+          accountKey = committedKeys.accountKey;
+          blindIndexKey = committedKeys.blindIndexKey;
+          enrollmentSalt = committedKeys.envelope.kdfSalt;
         }
         const nextSession = await registerDeviceForSession({
+          isCurrent: () => !isStale(),
           e2ee,
           userId,
           apiBaseUrl,
           accountKey,
           blindIndexKey,
-          envelopeSalt: firstEnvelope?.kdfSalt ?? null,
+          envelopeSalt: enrollmentSalt,
         });
 
         if (isStale()) {
@@ -361,6 +575,12 @@ export function E2eeProvider({
         setActiveE2eeSession(nextSession);
         clearPendingAuthPassword();
         return null;
+      } catch (error: unknown) {
+        if (isStale()) return null;
+        if (!(error instanceof AccountKeyRecoveryError)) throw error;
+        sessionRef.current = null;
+        setActiveE2eeSession(null);
+        return "recovery-needed";
       } finally {
         if (!isStale()) {
           finishPendingBootstrap();
@@ -430,7 +650,11 @@ export function E2eeProvider({
 
   const runWithAccountKey = useCallback(
     async <T,>(
-      fn: (accountKey: CryptoKey, e2ee: E2eeModule, blindIndexKey: CryptoKey) => Promise<T>,
+      fn: (
+        accountKey: CryptoKey,
+        e2ee: E2eeModule,
+        blindIndexKey: CryptoKey,
+      ) => Promise<T>,
     ): Promise<T | null> => {
       if (pendingBootstrapRef.current) {
         await pendingBootstrapRef.current;
@@ -469,11 +693,7 @@ export function E2eeProvider({
     ],
   );
 
-  return (
-    <E2eeContext.Provider value={value}>
-      {children}
-    </E2eeContext.Provider>
-  );
+  return <E2eeContext.Provider value={value}>{children}</E2eeContext.Provider>;
 }
 
 export function useE2ee(): E2eeContextValue {

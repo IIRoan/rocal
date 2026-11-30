@@ -27,6 +27,16 @@ pub struct EncryptionUpgrades {
     pub subscriptions_with_readable_urls: Vec<SubscriptionId>,
 }
 
+/// Migration progress derived from committed key generations and activated mailbox encryption.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EncryptionMigrationStatus {
+    pub account_key_version: i32,
+    pub mail_key_version: i32,
+    pub mail_required: bool,
+    pub migrated: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct E2eeBootstrap {
@@ -36,6 +46,9 @@ pub struct E2eeBootstrap {
     pub devices: Vec<EncryptionDevice>,
     #[schema(required = true)]
     pub password_envelope: Option<PasswordEnvelope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub recovery_kit_required: Option<bool>,
     pub calendars: Vec<EncryptionCalendar>,
 }
 
@@ -204,6 +217,13 @@ pub struct RegisterDeviceRequest {
 pub struct PasswordEnvelopeRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
+    pub create_only: Option<bool>,
+    /// The derived ak1 auth key for the exact first-envelope password; never persisted or returned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub enrollment_auth_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
     pub kdf_algorithm: Option<String>,
     pub kdf_salt: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -238,6 +258,9 @@ pub struct RecoveryKitStatus {
     pub exists: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
+    pub requires_renewal: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
     pub created_at: Option<Timestamp>,
 }
 
@@ -254,4 +277,13 @@ pub struct RecoveryKitRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub key_version: Option<i32>,
+}
+
+/// An unlocked client replaces a legacy root only over the password envelope it actually opened.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MigrateAccountKeysRequest {
+    pub expected_kdf_salt: String,
+    pub expected_wrapped_account_key: String,
+    pub password_envelope: PasswordEnvelopeRequest,
 }

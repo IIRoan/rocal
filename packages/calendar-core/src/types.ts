@@ -259,10 +259,7 @@ export function invitationByExternalIdQueryKey(externalId: string) {
 export function isAttendeeImportedInvitationEvent(
   event: Pick<CalendarEvent, "externalId" | "participants" | "userId">,
 ): boolean {
-  return (
-    Boolean(event.externalId?.trim()) &&
-    !canCurrentUserEditEvent(event)
-  );
+  return Boolean(event.externalId?.trim()) && !canCurrentUserEditEvent(event);
 }
 
 export function isCancelledCalendarEvent(
@@ -501,7 +498,9 @@ export interface NotificationTestRequest {
 }
 
 export type CalendarSubscription = CalendarSubscriptionSummary &
-  Partial<Pick<Schema<"CalendarSubscription">, "nameRevision" | "encryptedUrl">>;
+  Partial<
+    Pick<Schema<"CalendarSubscription">, "nameRevision" | "encryptedUrl">
+  >;
 export type CreateSubscriptionRequest = CreateCalendarSubscriptionRequest;
 /** `url` never leaves the device readable: the client sends it sealed as `encryptedUrl`. */
 export type UpdateSubscriptionRequest = UpdateCalendarSubscriptionRequest &
@@ -561,6 +560,7 @@ export interface E2eeBootstrapCalendar {
 }
 
 export interface E2eeBootstrapResponse {
+  recoveryKitRequired?: boolean;
   algorithms: {
     content: "AES-GCM-256";
     blindIndex: "HMAC-SHA-256";
@@ -583,14 +583,4 @@ export interface UpsertE2eeDeviceRequest {
   keyVersion?: number;
 }
 
-export interface UpsertE2eePasswordRequest {
-  kdfAlgorithm?: string;
-  kdfSalt: string;
-  kdfIterations?: number;
-  kdfMemoryKiB?: number;
-  kdfParallelism?: number;
-  wrappedAccountKey: string;
-  wrappedSearchKey: string;
-  wrapAlgorithm?: string;
-  keyVersion?: number;
-}
+export type UpsertE2eePasswordRequest = Schema<"PasswordEnvelopeRequest">;

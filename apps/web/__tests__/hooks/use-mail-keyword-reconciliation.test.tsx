@@ -65,6 +65,7 @@ function mailboxFor(
     selectedMailboxId: null,
     accountEncryptedAtRest: false,
     mailServerPolicy: resolveMailServerPolicy({}),
+    storedVault: { vaultVersion: 1, encryptedVaultB64: "synthetic", kdf: "argon2id", kdfParams: { saltB64: "synthetic", memoryKiB: 8, iterations: 1, parallelism: 1 } },
     unlockedVault: {
       userId: "opaque-user",
       email: "owner@solace.test",

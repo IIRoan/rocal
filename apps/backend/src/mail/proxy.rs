@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use thiserror::Error;
 use utoipa_axum::router::OpenApiRouter;
 
-use crate::auth::guard::{optional_session, step_up};
+use crate::auth::guard::{encryption_protocol, optional_session, step_up};
 use crate::error::AppError;
 use crate::http::BODY_LIMIT_BYTES;
 use crate::http::client_ip::client_ip;
@@ -253,6 +253,20 @@ async fn relay(state: &AppState, upstream_path: String, request: Request) -> Res
             "Mailbox authorization must use a Bearer token.",
         );
     }
+    let cookies = parts.extensions.get::<ResponseCookies>();
+    if !parts.method.is_safe()
+        && let Ok(Some(active)) = optional_session(state, &parts.headers, cookies).await
+        && let Err(error) = encryption_protocol(
+            state,
+            &parts.headers,
+            &active.user.id,
+            true,
+            parts.uri.path(),
+        )
+        .await
+    {
+        return error.into_response();
+    }
     let Some(mut outgoing) = outgoing_body(&parts.method, &parts.headers, body).await else {
         return proxy_error(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -260,7 +274,6 @@ async fn relay(state: &AppState, upstream_path: String, request: Request) -> Res
             "Request body is too large.",
         );
     };
-    let cookies = parts.extensions.get::<ResponseCookies>();
     let attempt = Attempt {
         state,
         headers: &parts.headers,

@@ -18,7 +18,18 @@ import {
   type ParsedMailContent,
 } from "@workspace/calendar-core/mail-mime-parser";
 import { createLogger } from "@workspace/logger";
-import { mailFetch, upsertAccountVaultBackup } from "./mail-api";
+import {
+  MailApiError,
+  mailFetch,
+  upsertAccountVaultBackup,
+} from "./mail-api";
+import { getActiveE2eeSession } from "@workspace/native-core/lib/e2ee-session";
+import { subscribeMailKeyMigration } from "@workspace/native-core/lib/account-mail-migration";
+import {
+  assertMailVaultGeneration,
+  mailVerificationKeys,
+  updateMailVault,
+} from "@workspace/calendar-core/mail-key-rotation";
 import { API_BASE_URL } from "@workspace/native-core/lib/constants";
 import {
   createEncryptedMailVault,
@@ -96,14 +107,27 @@ type UnlockedVault = {
   passphrase: string;
   /** The decrypted PGP private key, ready for message decryption. */
   privateKey: openpgp.PrivateKey;
+  /** The current key first, then the keys mail was sealed to before the last rotation. */
+  decryptionKeys: openpgp.PrivateKey[];
+  /** The stored ciphertext the vault was opened from, which a vault write must replace. */
+  stored: MailVaultBackup;
 };
 
 let cachedVault: UnlockedVault | null = null;
 let vaultScope: SessionDataScope | null = null;
 let vaultGeneration = 0;
+let vaultRevision = 0;
 let vaultLoadingPromise: Promise<UnlockedVault> | null = null;
 let unlockGate: Promise<void> | null = null;
 let openUnlockGate: (() => void) | null = null;
+
+subscribeMailKeyMigration((userId) => {
+  if (getActiveE2eeSession()?.userId !== userId) return;
+  vaultRevision += 1;
+  cachedVault = null;
+  vaultLoadingPromise = null;
+  vaultScope = null;
+});
 
 export function isMailVaultCurrent(vault: UnlockedVault): boolean {
   return cachedVault === vault;
@@ -139,15 +163,12 @@ export function clearVaultCache(): void {
 
 async function fetchVaultBackup(): Promise<MailVaultBackup> {
   const url = `${API_BASE_URL.replace(/\/+$/, "")}/api/mail/account/vault-backup`;
-  log.debug("[mail-crypto] fetchVaultBackup: GET %s", url);
+  log.debug("[mail-crypto] fetchVaultBackup: GET");
 
   const response = await mailFetch(url, { method: "GET" });
   if (!response.ok) {
-    const body = await response.text().catch(() => "");
-    log.debug("[mail-crypto] fetchVaultBackup: HTTP %d — %s", response.status, body);
-    throw new Error(
-      `Failed to fetch mail vault backup (HTTP ${response.status}): ${body}`,
-    );
+    log.debug("[mail-crypto] fetchVaultBackup: HTTP %d", response.status);
+    throw new Error(`Failed to fetch mail vault backup (HTTP ${response.status}).`);
   }
 
   const payload: unknown = await response.json();
@@ -155,7 +176,7 @@ async function fetchVaultBackup(): Promise<MailVaultBackup> {
     throw new Error("Invalid mail vault backup response");
   }
   const record = payload;
-  log.debug("[mail-crypto] fetchVaultBackup: received backup for email=%s kdf=%s", record.email, record.kdf);
+  log.debug("[mail-crypto] fetchVaultBackup: received backup kdf=%s", record.kdf);
   return record;
 }
 
@@ -169,8 +190,7 @@ async function decryptVaultPrivateKey(
   passphrase: string,
   scope: SessionDataScope | null,
 ): Promise<openpgp.PrivateKey> {
-  log.debug("[mail-crypto] decryptVaultPrivateKey: reading private key (fingerprint=%s)",
-    vault.publicKeyFingerprint);
+  log.debug("[mail-crypto] decryptVaultPrivateKey: reading private key");
 
   let privateKey: openpgp.PrivateKey;
   try {
@@ -227,11 +247,8 @@ async function loadCachedPrivateKeyForVault(
       "[mail-crypto] loadCachedPrivateKeyForVault: cached key fingerprint mismatch or not decrypted",
     );
     return null;
-  } catch (error) {
-    log.warn(
-      "[mail-crypto] loadCachedPrivateKeyForVault: cached key unreadable: %s",
-      error instanceof Error ? error.message : String(error),
-    );
+  } catch {
+    log.warn("[mail-crypto] loadCachedPrivateKeyForVault: cached key unreadable");
     return null;
   }
 }
@@ -246,6 +263,7 @@ export async function ensureVaultLoaded(
 ): Promise<UnlockedVault> {
   const scope = captureSessionDataScope();
   const generation = vaultGeneration;
+  const revision = vaultRevision;
   const current = () =>
     isSessionDataScopeCurrent(scope) && generation === vaultGeneration;
   if (!current()) throw new Error("The mail session ended.");
@@ -257,6 +275,7 @@ export async function ensureVaultLoaded(
   vaultScope = scope;
   const load = doLoadVault(runtime, scope).then((vault) => {
     if (!current()) throw new Error("The mail session ended.");
+    if (revision !== vaultRevision) return ensureVaultLoaded(runtime);
     cachedVault = vault;
     return vault;
   });
@@ -305,7 +324,10 @@ async function doLoadVault(
       "This mail vault is not sealed to your encryption key and cannot be opened.",
     );
   }
-  const sealedSecret = await unwrapVaultSecret(backup.wrappedSecret);
+  const sealedSecret = await unwrapVaultSecret(
+    backup.wrappedSecret,
+    backup.vaultVersion,
+  );
   if (!sealedSecret) {
     throw new Error(
       "Mail vault could not be unlocked on this device. Make sure you are signed in so your encryption keys are available, then try again.",
@@ -313,22 +335,41 @@ async function doLoadVault(
   }
 
   try {
-    const unlockedVault = await unlockEncryptedMailVault(
-      backup.encryptedVaultB64,
-      sealedSecret,
-      backup.kdfParams,
-    );
-    const privateKey =
-      (await loadCachedPrivateKeyForVault(unlockedVault)) ??
-      (await decryptVaultPrivateKey(unlockedVault, sealedSecret, scope));
+    const opened = {
+      vault: await unlockEncryptedMailVault(
+        backup.encryptedVaultB64,
+        sealedSecret,
+        backup.kdfParams,
+      ),
+      passphrase: sealedSecret,
+      stored: backup,
+    };
+    const { vault, passphrase } = opened;
+    assertMailVaultGeneration(backup.vaultVersion, vault);
+    const [privateKey, previousKeys] = await Promise.all([
+      loadCachedPrivateKeyForVault(vault).then(
+        (cached) => cached ?? decryptVaultPrivateKey(vault, passphrase, scope),
+      ),
+      Promise.all(
+        (vault.previousKeys ?? []).map(async (key) =>
+          openpgp.decryptKey({
+            privateKey: await openpgp.readPrivateKey({ armoredKey: key.privateKeyArmored }),
+            passphrase,
+          }),
+        ),
+      ),
+    ]);
 
     log.debug("[mail-crypto] doLoadVault: SUCCESS via sealed vault secret");
-    return { vault: unlockedVault, passphrase: sealedSecret, privateKey };
+    return {
+      vault,
+      passphrase,
+      privateKey,
+      decryptionKeys: [privateKey, ...previousKeys],
+      stored: { ...opened.stored, email: backup.email },
+    };
   } catch (err) {
-    log.warn(
-      "[mail-crypto] doLoadVault: sealed-secret unlock failed: %s",
-      err instanceof Error ? err.message : String(err),
-    );
+    log.warn("[mail-crypto] doLoadVault: sealed-secret unlock failed");
     throw err;
   }
 }
@@ -364,9 +405,10 @@ export async function decryptMailMessage(
   senderPublicKeyArmored?: string,
   limits?: MailTextLimits,
   senderEmail?: string,
+  senderIsSelf = false,
 ): Promise<MailDecryptResult> {
   log.debug("[mail-crypto] decryptMailMessage: start id=%s armoredLength=%d", messageId, armoredMessage.length);
-  const result = await decryptArmoredMessage(runtime, messageId, armoredMessage, senderPublicKeyArmored, senderEmail);
+  const result = await decryptArmoredMessage(runtime, messageId, armoredMessage, senderPublicKeyArmored, senderEmail, senderIsSelf);
   if (!looksLikeMimeMessage(result.plaintext)) {
     log.debug(
       "[mail-crypto] decryptMailMessage: SUCCESS id=%s plaintext=%db sigState=%s",
@@ -429,6 +471,7 @@ export async function decryptPgpMimeMessage(
   senderPublicKeyArmored?: string,
   limits?: MailTextLimits,
   senderEmail?: string,
+  senderIsSelf = false,
 ): Promise<MailDecryptResult> {
   log.debug("[mail-crypto] decryptPgpMimeMessage: start id=%s", messageId);
 
@@ -458,7 +501,7 @@ export async function decryptPgpMimeMessage(
   }
 
   // Steps 3–4: decrypt PGP + check signatures (shared with inline path)
-  const pgpResult = await decryptArmoredMessage(runtime, messageId, armoredMessage, senderPublicKeyArmored, senderEmail);
+  const pgpResult = await decryptArmoredMessage(runtime, messageId, armoredMessage, senderPublicKeyArmored, senderEmail, senderIsSelf);
 
   // Step 5: parse decrypted MIME body with the native MIME parser
   log.debug(
@@ -504,6 +547,8 @@ async function decryptArmoredMessage(
   armoredMessage: string,
   senderPublicKeyArmored?: string,
   senderEmail?: string,
+  /** Set only when the sender resolved as this account, which alone may verify with its earlier keys. */
+  senderIsSelf = false,
 ): Promise<MailDecryptResult> {
   let unlockedVault: UnlockedVault;
   try {
@@ -513,10 +558,10 @@ async function decryptArmoredMessage(
     throw err;
   }
 
-  let verificationKeys: openpgp.Key | undefined;
+  let senderKey: openpgp.Key | undefined;
   if (senderPublicKeyArmored) {
     try {
-      verificationKeys = await openpgp.readKey({ armoredKey: senderPublicKeyArmored });
+      senderKey = await openpgp.readKey({ armoredKey: senderPublicKeyArmored });
     } catch (err) {
       log.warn(
         "[mail-crypto] decryptArmoredMessage: could not parse sender public key id=%s: %s",
@@ -526,6 +571,8 @@ async function decryptArmoredMessage(
     }
   }
 
+  const verificationKeys = mailVerificationKeys(senderKey, unlockedVault.decryptionKeys, senderIsSelf);
+
   if (!isMailVaultCurrent(unlockedVault)) throw new Error("Mail encryption session changed.");
   const result = await decryptPgpMessageLayers({
     armoredMessage,
@@ -533,7 +580,7 @@ async function decryptArmoredMessage(
     decryptLayer: async (currentArmored) => {
       const decrypted = await openpgp.decrypt({
         message: await openpgp.readMessage({ armoredMessage: currentArmored, config: { maxDecompressedMessageSize: MAX_PGP_DECRYPT_BYTES } }),
-        decryptionKeys: unlockedVault.privateKey,
+        decryptionKeys: unlockedVault.decryptionKeys,
         verificationKeys,
         config: { maxDecompressedMessageSize: MAX_PGP_DECRYPT_BYTES },
       });
@@ -545,7 +592,12 @@ async function decryptArmoredMessage(
     },
   });
   const signed = await resolveSignedMailContent<openpgp.Key, openpgp.Message<Uint8Array>, openpgp.Signature>(
-    { ...result, senderEmail, senderPublicKeyArmored: verificationKeys ? senderPublicKeyArmored : undefined },
+    {
+      ...result,
+      senderEmail,
+      senderPublicKeyArmored: verificationKeys ? senderPublicKeyArmored : undefined,
+      ownKeys: Array.isArray(verificationKeys) ? verificationKeys : undefined,
+    },
     openpgp,
   );
   if (!isMailVaultCurrent(unlockedVault)) throw new Error("Mail encryption session changed.");
@@ -567,39 +619,46 @@ export function getVaultLabels(): LabelDef[] {
   return cachedVault?.vault.labels ?? [];
 }
 
-/** Persists label definitions into the encrypted vault backup so web and native stay in sync. */
-export async function saveVaultLabels(labels: LabelDef[]): Promise<void> {
-  if (!cachedVault) {
+/** Saves label definitions over the vault this device read; a conflict reopens the stored vault so its keys and history are kept. */
+export async function saveVaultLabels(
+  change: (labels: LabelDef[]) => LabelDef[],
+): Promise<LabelDef[]> {
+  const current = cachedVault;
+  if (!current) {
     throw new Error("Mail vault is not loaded");
   }
-
-  const updatedVault: UserKeyVault = {
-    ...cachedVault.vault,
-    labels,
-  };
-
-  const { kdfParams } = cachedVault.vault;
-  const encrypted = await createEncryptedMailVault(
-    updatedVault,
-    cachedVault.passphrase,
-    kdfParams
-      ? {
-        saltB64: kdfParams.saltB64,
-        memoryKiB: kdfParams.memoryKiB,
-        iterations: kdfParams.iterations,
-        parallelism: kdfParams.parallelism,
-      }
-      : KEY_MATERIAL_KDF,
-  );
-
-  cachedVault = { ...cachedVault, vault: updatedVault };
-
-  await upsertAccountVaultBackup({
-    vaultVersion: updatedVault.vaultVersion,
-    encryptedVaultB64: encrypted.encryptedVaultB64,
-    kdf: encrypted.kdf,
-    kdfParams: encrypted.kdfParams,
+  const saved = await updateMailVault({
+    opened: { vault: current.vault, passphrase: current.passphrase, stored: current.stored },
+    update: (vault) => ({ ...vault, labels: change(vault.labels ?? []) }),
+    seal: (vault, passphrase) =>
+      createEncryptedMailVault(
+        vault,
+        passphrase,
+        vault.kdfParams ? { ...vault.kdfParams } : KEY_MATERIAL_KDF,
+      ),
+    write: (request) => upsertAccountVaultBackup(request),
+    reopen: async () => {
+      const backup = await fetchVaultBackup();
+      const secret = backup.wrappedSecret
+        ? await unwrapVaultSecret(backup.wrappedSecret, backup.vaultVersion)
+        : null;
+      if (!secret) throw new Error("Mail vault could not be reopened.");
+      const vault = await unlockEncryptedMailVault(backup.encryptedVaultB64, secret, backup.kdfParams);
+      assertMailVaultGeneration(backup.vaultVersion, vault);
+      if (vault.publicKeyFingerprint !== current.vault.publicKeyFingerprint)
+        throw new Error("Your mail keys changed on another device. Reopen Mail and try again.");
+      return { vault, passphrase: secret, stored: backup };
+    },
+    isConflict: (error) => error instanceof MailApiError && error.statusCode === 409,
+    isCurrent: () => cachedVault === current,
   });
+  cachedVault = {
+    ...current,
+    vault: saved.vault,
+    passphrase: saved.passphrase,
+    stored: { ...saved.stored, email: current.stored.email },
+  };
+  return saved.vault.labels ?? [];
 }
 
 subscribeSessionDataScope(() => {

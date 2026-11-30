@@ -37,7 +37,7 @@ The old project is still `@astralgrove/solace`, UUID `1047b680-b99f-4671-9824-23
 - [ ] Install it over an existing current Calendar installation and verify login, encrypted data access, notifications, canonical deep links, legacy development links and update checks.
 - [x] Confirm repository/CI configuration on the default branch points to the new project (PR #108 merged).
 - [x] After PR #108 merged, back up and remove obsolete project-scoped `EXPO_PUBLIC_API_URL` variables from the two current projects. Live readback confirms shared `SOLACE_*` inheritance; the legacy Calendar project is untouched.
-- [x] Save source/destination metadata, signing references, version counters, update-record IDs and a working-tree rollback patch in `/var/home/roan/Backups/solace/expo-project-migration/20261028T094712Z`.
+- [x] Save source/destination metadata, signing references, version counters, update-record IDs and a working-tree rollback patch in `<operator backups>/solace/expo-project-migration/20261028T094712Z`.
 - [ ] Archive the required old build/update artifacts for recovery before deleting the source project.
 - [ ] After replacement installations are confirmed, delete only the old project UUID `1047b680-b99f-4671-9824-23b9a0487125` and verify remote completion without revoking shared signing material or changing Mail.
 
@@ -129,7 +129,7 @@ Existing development/preview profiles use `distribution: internal`; their QR/ad-
 ## 8. Listings, review and launch
 
 - [x] Prepare separate names, subtitles, descriptions, keywords and configured support/privacy URLs as EAS Metadata drafts from shared identity/listing/product files.
-- [ ] Confirm publisher/copyright, primary/secondary categories, age ratings and launch territories; capture the required iPhone screenshots with synthetic data. Mail (2026-11-01): copyright `2026 Roan Van Westerop`, Productivity/Business, 4+ (only Messaging and Chat), free, 174 territories without France, manual release, build 9 attached. Screenshots come from `.github/workflows/app-store-screenshots.yml` (real production app on a 6.9" simulator, Maestro flow in `apps/native-mail/.maestro/`).
+- [ ] Confirm publisher/copyright, primary/secondary categories, age ratings and launch territories; capture the required iPhone screenshots with synthetic data. Mail (2026-11-01): copyright `2026 <publisher legal name>`, Productivity/Business, 4+ (only Messaging and Chat), free, 174 territories without France, manual release, build 9 attached. Screenshots come from `.github/workflows/app-store-screenshots.yml` (real production app on a 6.9" simulator, Maestro flow in `apps/native-mail/.maestro/`).
 - [x] Generate reviewable `store.config.draft.json` files in the store workflow without pushing metadata or defaulting legal/age-rating answers.
 - [ ] Review the generated metadata and publish approved listing fields through EAS Metadata or App Store Connect; finish unsupported fields/screenshots in App Store Connect.
 - [ ] Select the exact tested builds, complete declarations and reviewer instructions, and submit both apps for App Review.

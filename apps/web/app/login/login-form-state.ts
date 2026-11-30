@@ -1,6 +1,7 @@
 import {
   SIGN_IN_TO_UNLOCK_NOTICE,
   UNLOCK_FAILED_NOTICE,
+  KEY_RECOVERY_NOTICE,
 } from "@workspace/calendar-core/product-info";
 import type { E2eeLock } from "@workspace/e2ee";
 
@@ -19,11 +20,7 @@ export type LoginFormFieldsState = {
 
 /** The id of the input an error belongs to. */
 export type LoginField =
-  | "name"
-  | "desired-email"
-  | "invite-token"
-  | "email"
-  | "password";
+  "name" | "desired-email" | "invite-token" | "email" | "password";
 
 export type LoginFormChromeState = {
   passkeyLoading: boolean;
@@ -34,9 +31,7 @@ export type LoginFormChromeState = {
 };
 
 export type EmailAvailabilityValue =
-  | null
-  | { available: true }
-  | { available: false; message: string };
+  null | { available: true } | { available: false; message: string };
 
 export type EmailAvailabilityUiState = {
   availability: EmailAvailabilityValue;
@@ -82,7 +77,12 @@ export function createInitialLoginFormChrome(
 ): LoginFormChromeState {
   return {
     ...initialLoginFormChrome,
-    error: e2eeLock === "cannot-open" ? UNLOCK_FAILED_NOTICE : null,
+    error:
+      e2eeLock === "recovery-needed"
+        ? KEY_RECOVERY_NOTICE
+        : e2eeLock === "cannot-open"
+          ? UNLOCK_FAILED_NOTICE
+          : null,
     notice: e2eeLock === "sign-in-again" ? SIGN_IN_TO_UNLOCK_NOTICE : null,
   };
 }
@@ -166,7 +166,11 @@ export function loginFormChromeReducer(
     case "set-email-loading":
       return { ...state, emailLoading: action.value };
     case "set-error":
-      return { ...state, error: action.error, errorField: action.field ?? null };
+      return {
+        ...state,
+        error: action.error,
+        errorField: action.field ?? null,
+      };
     case "set-notice":
       return { ...state, notice: action.notice };
     case "clear-messages":

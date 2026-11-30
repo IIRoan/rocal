@@ -34,9 +34,9 @@ describe("hasComposeUserContent", () => {
   const empty = { to: "", cc: "", bcc: "", subject: "", body: "" };
 
   it("ignores untouched seeds and whitespace-only edits", () => {
-    const seed = { ...empty, body: "\n-- \nRoan" };
+    const seed = { ...empty, body: "\n-- \nAvery" };
     expect(hasComposeUserContent(seed, seed)).toBe(false);
-    expect(hasComposeUserContent({ ...seed, body: "  \n-- \n Roan \n" }, seed)).toBe(false);
+    expect(hasComposeUserContent({ ...seed, body: "  \n-- \n Avery \n" }, seed)).toBe(false);
     expect(hasComposeUserContent(empty, empty)).toBe(false);
   });
 

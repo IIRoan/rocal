@@ -6,8 +6,12 @@ export { NoopE2eeProvider } from "./provider";
 export { createE2eeModule } from "./e2ee-module";
 export {
   lockWithoutDeviceKeys,
+  accountKeyRingCovers,
+  AccountKeyRecoveryError,
+  isUnchangedLegacyEnvelope,
   resolveDeviceEnvelopeSalt,
   shouldUpgradePasswordEnvelope,
+  unwrapSignInPasswordEnvelope,
   type E2eeLock,
   type UnlockPassword,
 } from "./device-key";
@@ -72,3 +76,11 @@ export type {
   E2eeSessionKeys,
   EncryptedNameRecord,
 } from "./payloads";
+
+export {
+  getAccountKeyVersion,
+  getLegacyAccountKeys,
+  registerAccountKeyRing,
+  LOCAL_DEVICE_WRAP_ALGORITHM,
+  LOCAL_DEVICE_PUBLIC_KEY,
+} from "./account-key-ring";

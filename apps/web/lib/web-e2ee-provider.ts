@@ -20,8 +20,14 @@ import {
   encryptJsonPayload,
   parseEncryptedJsonPayload,
 } from "./e2ee-crypto";
-import { encryptReminderLead, encryptReminderTitle } from "./e2ee-notification-title";
-import { getStoredE2eeDevice, markStoredEventContentBound } from "./e2ee-storage";
+import {
+  encryptReminderLead,
+  encryptReminderTitle,
+} from "./e2ee-notification-title";
+import {
+  getStoredE2eeDevice,
+  markStoredEventContentBound,
+} from "./e2ee-storage";
 import {
   attachCalendarEncryptionShadow,
   attachCategoryEncryptionShadow,
@@ -92,7 +98,8 @@ export class WebE2eeProvider implements E2eeProvider {
 
   async markEventContentBound(): Promise<void> {
     const session = await getE2eeSession();
-    if (!session || (await this.refusesUnboundContentFor(session.userId))) return;
+    if (!session || (await this.refusesUnboundContentFor(session.userId)))
+      return;
     this.boundUsers.set(session.userId, Promise.resolve(true));
     await markStoredEventContentBound(session.userId);
   }
@@ -133,7 +140,9 @@ export class WebE2eeProvider implements E2eeProvider {
     if (!session) {
       throw new Error("Encrypted data is not unlocked on this device.");
     }
-    return JSON.stringify(await encryptJsonPayload(session.accountKey, value, aad));
+    return JSON.stringify(
+      await encryptJsonPayload(session.accountKey, value, aad),
+    );
   }
 
   async decryptJson(encrypted: string, aad: string): Promise<unknown> {
@@ -159,5 +168,4 @@ export class WebE2eeProvider implements E2eeProvider {
   ): Promise<string | undefined> {
     return (await encryptReminderTitle(eventId, title)) ?? undefined;
   }
-
 }

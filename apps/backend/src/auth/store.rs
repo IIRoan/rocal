@@ -46,20 +46,44 @@ pub async fn set_password<C: ConnectionTrait>(
     updated.update(db).await.map(|_| ())
 }
 
+pub enum PasswordChange {
+    Changed,
+    InvalidCredential,
+    EnvelopeRequired,
+    RecoveryRequired,
+}
+
 /// The new hash and, when the client sent one, the envelope wrapped with the new password, both or neither.
 pub async fn change_password(
     db: &DatabaseConnection,
     credential: account::Model,
     hash: String,
     envelope: Option<PasswordKeys>,
-) -> Result<(), sea_orm::DbErr> {
+) -> Result<PasswordChange, sea_orm::DbErr> {
     let user_id = credential.user_id.clone();
     let transaction = db.begin().await?;
+    e2ee::migration::lock_account(&transaction, &user_id).await?;
+    if credential_account(&transaction, &user_id)
+        .await?
+        .and_then(|current| current.password)
+        != credential.password
+    {
+        return Ok(PasswordChange::InvalidCredential);
+    }
+    if envelope.is_none() && e2ee::service::has_password_envelope(&transaction, &user_id).await? {
+        return Ok(PasswordChange::EnvelopeRequired);
+    }
+    if let Some(keys) = &envelope
+        && e2ee::service::requires_key_recovery(&transaction, &user_id, keys.key_version).await?
+    {
+        return Ok(PasswordChange::RecoveryRequired);
+    }
     set_password(&transaction, credential, hash).await?;
     if let Some(keys) = envelope {
         e2ee::service::store_password_keys(&transaction, &user_id, keys).await?;
     }
-    transaction.commit().await
+    transaction.commit().await?;
+    Ok(PasswordChange::Changed)
 }
 
 /// Replaces `legacy` only while it is still stored, so a password changed since it was read is never undone.

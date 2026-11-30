@@ -88,8 +88,8 @@ EXPO_PUBLIC_APP_URL=https://app.example.com
 APP_VARIANT=development
 ```
 
-For local native development, `bun run dev` forces the app through
-`https://cloudflared.roan.dev` by:
+For local native development, `bun run dev` forces the app through the tunnel
+URL you set in `CLOUDFLARED_PUBLIC_URL` (required) by:
 
 - setting `APP_VARIANT=development` and starting the Expo **dev client**
 - exporting `EXPO_PUBLIC_API_URL`, `EXPO_PUBLIC_APP_URL`, and `PASSKEY_ORIGIN`
@@ -97,10 +97,10 @@ For local native development, `bun run dev` forces the app through
 - auto-starting `cloudflared tunnel run rocal` using `~/.cloudflared/config.yml`
   by default
 
-Optional overrides:
+Required, plus optional overrides:
 
 ```env
-CLOUDFLARED_PUBLIC_URL=https://cloudflared.roan.dev
+CLOUDFLARED_PUBLIC_URL=https://tunnel.example.com
 CLOUDFLARED_TUNNEL_NAME=rocal
 # CLOUDFLARED_CONFIG=/absolute/path/to/config.yml
 # CLOUDFLARED_TUNNEL_TOKEN=your-cloudflare-tunnel-token

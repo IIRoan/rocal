@@ -5040,7 +5040,6 @@ dependencies = [
  "anyhow",
  "axum",
  "base64 0.23.1",
- "cookie",
  "cuid",
  "flate2",
  "hex",

@@ -443,3 +443,35 @@ it("treats a key attached by an outside sender as unconfirmed, and only for the 
   expect((await decrypt("dave@outside.test")).signatureVerificationState).toBe("unverified");
   expect(mockLookup).not.toHaveBeenCalled();
 });
+
+it("verifies own mail signed before a rotation with the earlier key, and never lends it to another sender pinned to the current key", async () => {
+  const sender = fixtures.keyFor("sender");
+  const current = (await actualPgp.generateKey({
+    type: "curve25519",
+    userIDs: [{ email: sender.email }],
+    passphrase: "SYNTHETIC",
+    format: "armored",
+  } as never)) as { privateKey: string; publicKey: string };
+  const previous = await actualPgp.encryptKey({
+    privateKey: await actualPgp.readPrivateKey({
+      armoredKey: sender.privateKeyArmored,
+    }),
+    passphrase: "SYNTHETIC",
+  });
+  await mockClient.loadVault({
+    publicKeyArmored: current.publicKey,
+    privateKeyArmored: current.privateKey,
+    privateKeyPassphrase: "SYNTHETIC",
+    previousPrivateKeysArmored: [previous.armor()],
+    ownAddresses: [sender.email],
+  });
+
+  const own = await decrypt(sender.email);
+  expect(own.signatureVerificationState).toBe("verified");
+  expect(mockLookup).not.toHaveBeenCalled();
+
+  mockLookup.mockResolvedValue({ publicKeyArmored: current.publicKey });
+  const pinnedToOurKey = await decrypt(fixtures.keyFor("unrelated").email);
+  expect(mockLookup).toHaveBeenCalledTimes(1);
+  expect(pinnedToOurKey.signatureVerificationState).toBe("failed");
+});

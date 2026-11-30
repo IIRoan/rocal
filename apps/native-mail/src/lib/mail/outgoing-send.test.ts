@@ -6,7 +6,7 @@ import {
 describe("native outgoing send policy", () => {
   it("identifies external gmail recipients as non-encryptable", () => {
     const domain = resolveEncryptionInternalDomain("solace.onl");
-    expect(shouldEncryptOutgoingMail(["friend@gmail.com"], domain)).toBe(false);
+    expect(shouldEncryptOutgoingMail(["friend@example.com"], domain)).toBe(false);
   });
 
   it("requires all recipients on the configured domain before encrypting", () => {
@@ -19,7 +19,7 @@ describe("native outgoing send policy", () => {
     ).toBe(true);
     expect(
       shouldEncryptOutgoingMail(
-        ["alice@solace.onl", "friend@gmail.com"],
+        ["alice@solace.onl", "friend@example.com"],
         domain,
       ),
     ).toBe(false);

@@ -201,7 +201,9 @@ async fn cors_reflects_only_trusted_origins() {
     );
     assert_eq!(
         value("access-control-allow-headers").as_deref(),
-        Some("Content-Type, Authorization, Cookie, X-Requested-With, Accept, Origin")
+        Some(
+            "Content-Type, Authorization, Cookie, X-Requested-With, Accept, Origin, X-Solace-Encryption-Version, X-Solace-Account-Key-Version"
+        )
     );
     assert_eq!(value("access-control-max-age").as_deref(), Some("86400"));
 }

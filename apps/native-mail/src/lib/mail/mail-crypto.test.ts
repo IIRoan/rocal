@@ -2,6 +2,7 @@ import {
   activateSessionData,
   closeSessionData,
 } from "@workspace/native-core/lib/session-data-lifecycle";
+import { subscribeMailKeyMigration } from "@workspace/native-core/lib/account-mail-migration";
 /**
  * Tests for mail-crypto.ts
  *
@@ -39,6 +40,14 @@ jest.mock("@workspace/logger", () => ({
     info: jest.fn(),
   }),
 }));
+
+jest.mock("@workspace/native-core/lib/account-mail-migration", () => ({
+  subscribeMailKeyMigration: jest.fn(),
+}));
+jest.mock("@workspace/native-core/lib/e2ee-session", () => ({
+  getActiveE2eeSession: () => ({ userId: "u1" }),
+}));
+const onMigration = jest.mocked(subscribeMailKeyMigration).mock.calls[0]?.[0];
 
 const mockMailFetch = jest.fn();
 const mockUpsertAccountVaultBackup = jest.fn();
@@ -198,12 +207,13 @@ function buildRuntime(overrides?: Partial<MailRuntime["config"]>): MailRuntime {
   };
 }
 
-function mockSuccessfulVaultLoad() {
+function mockSuccessfulVaultLoad(vaultVersion = 1) {
   // Backend: a vault sealed to the owner's account key.
   mockMailFetch.mockResolvedValueOnce({
     ok: true,
     json: async () => ({
       ...MOCK_VAULT_BACKUP,
+      vaultVersion,
       wrappedSecret: "wrapped:sealed-secret",
       wrapAlgorithm: "e2ee-account-key-v1",
     }),
@@ -258,6 +268,31 @@ describe("mail-crypto", () => {
   // ── ensureVaultLoaded ──────────────────────────────────────────────────────
 
   describe("ensureVaultLoaded", () => {
+    it("reopens the activated vault when background migration finishes during an older load", async () => {
+      let finish: (vault: typeof MOCK_VAULT) => void = () => undefined;
+      let entered: () => void = () => undefined;
+      const loading = new Promise<void>((resolve) => { entered = resolve; });
+      mockSuccessfulVaultLoad();
+      mockUnlockVault.mockReset().mockImplementationOnce(() => {
+        entered();
+        return new Promise<typeof MOCK_VAULT>((resolve) => { finish = resolve; });
+      });
+      const runtime = buildRuntime();
+      const pending = ensureVaultLoaded(runtime);
+      await loading;
+      if (!onMigration) throw new Error("Migration listener was not registered.");
+      onMigration("u1");
+      mockSuccessfulVaultLoad(2);
+      const upgraded = { ...MOCK_VAULT, vaultVersion: 2, publicKeyFingerprint: "1122334455" };
+      mockUnlockVault.mockReset().mockResolvedValueOnce(upgraded);
+      finish(MOCK_VAULT);
+
+      const opened = await pending;
+      expect(opened.vault.publicKeyFingerprint).toBe(upgraded.publicKeyFingerprint);
+      expect(await ensureVaultLoaded(runtime)).toBe(opened);
+      expect(mockMailFetch).toHaveBeenCalledTimes(2);
+    });
+
     it("opens a sealed vault with the unwrapped secret", async () => {
       mockSuccessfulVaultLoad();
 
@@ -509,7 +544,7 @@ describe("mail-crypto", () => {
     });
 
     it("reports verified signature when sender key is provided and verification passes", async () => {
-      const senderKey = {};
+      const senderKey = { getFingerprint: () => "other-sender" };
       mockReadMessage.mockResolvedValueOnce({});
       mockReadKey.mockResolvedValueOnce(senderKey);
       mockDecrypt.mockResolvedValueOnce({
@@ -529,7 +564,7 @@ describe("mail-crypto", () => {
     });
 
     it("reports failed signature when verification throws", async () => {
-      const senderKey = {};
+      const senderKey = { getFingerprint: () => "other-sender" };
       mockReadMessage.mockResolvedValueOnce({});
       mockReadKey.mockResolvedValueOnce(senderKey);
       mockDecrypt.mockResolvedValueOnce({
@@ -553,7 +588,7 @@ describe("mail-crypto", () => {
         "inner-ciphertext",
         "-----END PGP MESSAGE-----",
       ].join("\n");
-      const senderKey = {};
+      const senderKey = { getFingerprint: () => "other-sender" };
 
       mockReadMessage
         .mockResolvedValueOnce({})

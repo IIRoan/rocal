@@ -58,23 +58,27 @@ final class NotificationService: UNNotificationServiceExtension {
   }
 
   private func resolveEventReminder(userInfo: [AnyHashable: Any]) {
-    guard
-      let eventId = userInfo["eventId"] as? String,
-      let keyString = SharedKeychain.read(SharedKeychain.notificationKey),
-      let keyData = Base64URL.decode(keyString),
-      keyData.count == 32
-    else {
+    guard let eventId = userInfo["eventId"] as? String else {
       complete(nil)
       return
     }
-    let key = SymmetricKey(data: keyData)
+    let rawKeys = SharedKeychain.read(SharedKeychain.notificationKeys)
+      .flatMap { $0.data(using: .utf8) }
+      .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String] }
+    let strings = rawKeys ?? SharedKeychain.read(SharedKeychain.notificationKey).map { [$0] } ?? []
+    let keys = strings.prefix(2).compactMap { Base64URL.decode($0) }
+      .filter { $0.count == 32 }.map { SymmetricKey(data: $0) }
+    guard !keys.isEmpty else {
+      complete(nil)
+      return
+    }
     let title = (userInfo["enc"] as? String).flatMap {
-      try? NotificationTitleCipher.open($0, aad: "notification-title:v1:\(eventId)", key: key)
+      NotificationTitleCipher.openWithKeys($0, aad: "notification-title:v1:\(eventId)", keys: keys)
     }
     if title == nil && userInfo["enc"] != nil {
       os_log("reminder title could not be decrypted", log: log, type: .error)
     }
-    let startsAt = Self.startText(userInfo: userInfo, eventId: eventId, key: key)
+    let startsAt = Self.startText(userInfo: userInfo, eventId: eventId, keys: keys)
     complete { content in
       if let title = title {
         content.title = title
@@ -87,13 +91,13 @@ final class NotificationService: UNNotificationServiceExtension {
 
   /// The start time from the reminder's due instant plus the sealed lead, so the visible push never carries it.
   private static func startText(
-    userInfo: [AnyHashable: Any], eventId: String, key: SymmetricKey
+    userInfo: [AnyHashable: Any], eventId: String, keys: [SymmetricKey]
   ) -> String? {
     guard
       let wire = userInfo["encl"] as? String,
       let due = (userInfo["due"] as? NSNumber)?.doubleValue,
-      let plain = try? NotificationTitleCipher.open(
-        wire, aad: "notification-lead:v1:\(eventId)", key: key),
+      let plain = NotificationTitleCipher.openWithKeys(
+        wire, aad: "notification-lead:v1:\(eventId)", keys: keys),
       let minutes = Int(plain), minutes >= 0
     else {
       return nil
@@ -179,6 +183,13 @@ enum NotificationTitleCipher {
     case malformed
   }
 
+  static func openWithKeys(_ wire: String, aad: String, keys: [SymmetricKey]) -> String? {
+    for key in keys {
+      if let value = try? open(wire, aad: aad, key: key) { return value }
+    }
+    return nil
+  }
+
   static func open(_ wire: String, aad: String, key: SymmetricKey) throws -> String {
     let parts = wire.split(separator: ".", omittingEmptySubsequences: false)
     guard
@@ -216,6 +227,7 @@ enum Base64URL {
 
 enum SharedKeychain {
   static let notificationKey = "notification_key"
+  static let notificationKeys = "notification_keys_v2"
   static let mailAuth = "mail_auth"
   static let reminderFormat = "reminder_format"
 
@@ -320,6 +332,8 @@ struct MailAuth {
     request.setValue("application/json", forHTTPHeaderField: "Accept")
     request.setValue(cookie, forHTTPHeaderField: "Cookie")
     request.setValue("true", forHTTPHeaderField: "x-skip-oauth-proxy")
+    request.setValue("2", forHTTPHeaderField: "x-solace-encryption-version")
+    request.setValue("2", forHTTPHeaderField: "x-solace-account-key-version")
     if let origin = origin, !origin.isEmpty {
       request.setValue(origin, forHTTPHeaderField: "expo-origin")
     }

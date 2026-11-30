@@ -10,7 +10,6 @@
   "notificationExtensionBundleSuffix": "NotificationService",
   "notificationKeychainService": "onl.solace.notification-extension",
   "developmentApiUrl": "http://localhost:4001",
-  "developmentTunnelUrl": "https://cloudflared.roan.dev",
   "apps": {
     "calendar": {
       "name": "Solace Calendar",

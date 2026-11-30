@@ -32,9 +32,21 @@ jest.mock("../../lib/mail/vault-storage", () => ({
 jest.mock("../../lib/mail/worker-client", () => ({
   mailCryptoWorkerClient: {
     generateKeyPair: jest.fn(),
+    supportsPostQuantumMailKeys: jest.fn(async () => true),
   },
 }));
 
+type FakeSession = { userId: string; accountKey: CryptoKey };
+let mockEncryptionSession: FakeSession | null = null;
+let mockActiveSession: () => FakeSession | null = () => mockEncryptionSession;
+jest.mock("../../lib/e2ee-payloads", () => ({
+  getEncryptionSession: async () => mockEncryptionSession,
+}));
+jest.mock("../../lib/e2ee-session", () => ({
+  getActiveE2eeSession: () => mockActiveSession(),
+}));
+
+import { registerAccountKeyRing } from "@workspace/e2ee";
 import { authClient } from "../../lib/auth-client";
 import { bootstrapMailboxForAccount } from "../../lib/mail/account-bootstrap";
 import { mailDemoApiService } from "../../lib/mail/api-service";
@@ -48,15 +60,19 @@ const mockBootstrapAccountMailbox = jest.mocked(
 const mockGetSession = jest.mocked<(...args: Parameters<typeof authClient.getSession>) => Promise<unknown>>(authClient.getSession);
 
 describe("bootstrapMailboxForAccount", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     jest.clearAllMocks();
     mockGetSession.mockResolvedValue(null as any);
+    mockEncryptionSession = {
+      userId: "user-1",
+      accountKey: await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt"]),
+    };
+    mockActiveSession = () => mockEncryptionSession;
 
     jest.mocked(mailCryptoWorkerClient.generateKeyPair).mockResolvedValue({
       publicKeyArmored: "public-key-armored",
       privateKeyArmored: "private-key-armored",
       fingerprint: "ABCD1234EF567890",
-      revocationCertificate: "revocation-certificate",
     });
     jest.mocked(createEncryptedMailVault).mockResolvedValue({
       encryptedVaultB64: "encrypted-vault-b64",
@@ -90,6 +106,7 @@ describe("bootstrapMailboxForAccount", () => {
       name: "Alice Example",
       email: "alice@solace.onl",
       privateKeyPassphrase: "sealed-secret",
+      postQuantum: false,
     });
     expect(createEncryptedMailVault).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -180,6 +197,7 @@ describe("bootstrapMailboxForAccount", () => {
   });
 
   it("uses the authenticated Solace session when a user id is not supplied", async () => {
+    if (mockEncryptionSession) mockEncryptionSession.userId = "user-2";
     mockGetSession.mockResolvedValueOnce({
       data: {
         user: {
@@ -209,6 +227,7 @@ describe("bootstrapMailboxForAccount", () => {
       name: "Bob Example",
       email: "bob@solace.onl",
       privateKeyPassphrase: "sealed-secret",
+      postQuantum: false,
     });
   });
 
@@ -305,5 +324,56 @@ describe("bootstrapMailboxForAccount", () => {
     expect(mockGetSession).toHaveBeenCalledTimes(5);
     expect(mockBootstrapAccountMailbox).not.toHaveBeenCalled();
     expect(putStoredMailVault).not.toHaveBeenCalled();
+  });
+
+  it("creates a post-quantum mailbox only under a version 2 account key", async () => {
+    if (!mockEncryptionSession) throw new Error("No session");
+    registerAccountKeyRing(mockEncryptionSession.accountKey, []);
+
+    await bootstrapMailboxForAccount({
+      userId: "user-1",
+      email: "alice@solace.onl",
+      displayName: "Alice Example",
+    });
+
+    expect(mailCryptoWorkerClient.generateKeyPair).toHaveBeenCalledWith(
+      expect.objectContaining({ postQuantum: true }),
+    );
+    expect(createEncryptedMailVault).toHaveBeenCalledWith(
+      expect.objectContaining({ vaultVersion: 2 }),
+      "sealed-secret",
+    );
+    expect(mockBootstrapAccountMailbox).toHaveBeenCalledWith(
+      expect.objectContaining({
+        vaultVersion: 2,
+        wrapAlgorithm: "e2ee-account-key-v2",
+      }),
+    );
+  });
+
+  it("never provisions with a secret sealed under another account's key", async () => {
+    if (mockEncryptionSession) mockEncryptionSession.userId = "someone-else";
+    await expect(
+      bootstrapMailboxForAccount({ userId: "user-1", email: "alice@solace.onl" }),
+    ).rejects.toThrow("Mailbox setup needs your encryption keys unlocked");
+    expect(mockWrapVaultSecret).not.toHaveBeenCalled();
+
+    mockEncryptionSession = {
+      userId: "user-1",
+      accountKey: await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt"]),
+    };
+    const started = mockEncryptionSession;
+    jest.mocked(createEncryptedMailVault).mockImplementationOnce(async () => {
+      mockActiveSession = () => ({ ...started, userId: "user-2" });
+      return {
+        encryptedVaultB64: "encrypted-vault-b64",
+        kdf: "argon2id",
+        kdfParams: { saltB64: "salt-b64", memoryKiB: 65536, iterations: 3, parallelism: 4 },
+      };
+    });
+    await expect(
+      bootstrapMailboxForAccount({ userId: "user-1", email: "alice@solace.onl" }),
+    ).rejects.toThrow("Your account changed during mailbox setup.");
+    expect(mockBootstrapAccountMailbox).not.toHaveBeenCalled();
   });
 });

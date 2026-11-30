@@ -1,5 +1,5 @@
 import type { Schema } from "@workspace/api-contracts";
-import { HttpClient, type ApiResponse } from "./http-client";
+import { HttpClient, type ApiResponse, type RequestOptions } from "./http-client";
 import {
   NoopE2eeProvider,
   hydrateEncryptedNameWithoutSession,
@@ -1217,6 +1217,14 @@ export class CalendarApiService {
   }
 
   /** Removes this device's E2EE row once sign-out has deleted its private key. */
+  async migrateAccountKeys(request: Schema<"MigrateAccountKeysRequest">, options?: RequestOptions): Promise<ApiResponse<"PasswordEnvelope">> {
+    return this.client.put<ApiResponse<"PasswordEnvelope">>("/api/e2ee/migrate", request, options);
+  }
+
+  async getEncryptionMigrationStatus(options?: RequestOptions): Promise<Schema<"EncryptionMigrationStatus">> {
+    return this.client.get<Schema<"EncryptionMigrationStatus">>("/api/e2ee/migration", options);
+  }
+
   async deleteE2eeDevice(
     deviceId: string,
     headers?: Record<string, string>,

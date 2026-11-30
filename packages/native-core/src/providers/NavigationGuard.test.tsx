@@ -6,6 +6,7 @@ import { AppState } from "react-native";
 import {
   SIGN_IN_TO_UNLOCK_NOTICE,
   UNLOCK_FAILED_NOTICE,
+  KEY_RECOVERY_NOTICE,
 } from "@workspace/calendar-core/product-info";
 import { NavigationGuard } from "./NavigationGuard";
 import { QUERY_KEYS } from "../lib/query-keys";
@@ -14,11 +15,14 @@ import type { AuthenticatedSessionInput } from "../lib/startup-crypto";
 const mockQueryClient = { invalidateQueries: jest.fn(async () => undefined) };
 const mockSignOut = jest.fn(async (_notice?: string) => undefined);
 const mockUpgradeStoredEncryption = jest.fn(async () => true);
+const mockMigrateMailAccount = jest.fn<Promise<void>, []>();
 const mockPrepareSession = jest.fn(
   async (_input: AuthenticatedSessionInput) => undefined,
 );
 const mockRestoreSession = jest.fn(
-  async ({ userId }: Pick<AuthenticatedSessionInput, "userId" | "isCancelled">) =>
+  async ({
+    userId,
+  }: Pick<AuthenticatedSessionInput, "userId" | "isCancelled">) =>
     userId === "restored",
 );
 let mockBootstrap = jest.fn(() => new Promise<string | null>(() => undefined));
@@ -70,7 +74,9 @@ jest.mock("./AuthProvider", () => ({ useAuth: () => mockAuth }));
 
 jest.mock("./E2eeProvider", () => {
   const e2ee = {
-    get isReady() { return mockE2eeReady; },
+    get isReady() {
+      return mockE2eeReady;
+    },
     bootstrap: (...args: unknown[]) => mockBootstrap(...(args as [])),
     clearSession: () => undefined,
     provider: null,
@@ -102,6 +108,9 @@ jest.mock("../lib/api", () => ({
     setE2eeProvider: () => undefined,
     ensureDefaultCalendars: () => Promise.resolve(false),
   },
+}));
+jest.mock("../lib/account-mail-migration", () => ({
+  migrateMailAccountInBackground: () => mockMigrateMailAccount(),
 }));
 jest.mock("../lib/session-query-reset", () => ({
   resetPreSessionQueries: () => Promise.resolve(),
@@ -158,6 +167,7 @@ const renderGuard = async () => {
 beforeEach(() => {
   mockSignOut.mockClear();
   mockUpgradeStoredEncryption.mockClear();
+  mockMigrateMailAccount.mockReset().mockResolvedValue(undefined);
   mockPrepareSession.mockReset().mockResolvedValue(undefined);
   mockRestoreSession.mockClear();
   jest.mocked(AppState.addEventListener).mockClear();
@@ -176,10 +186,12 @@ afterEach(() => {
   container.remove();
 });
 
-it.each(["ios", "android"] as const)("hides workspace actions from accessibility while preparing encryption on %s", async (platform) => {
-  mockPlatform = platform;
-  signIn("fresh");
-  await renderGuard();
+it.each(["ios", "android"] as const)(
+  "hides workspace actions from accessibility while preparing encryption on %s",
+  async (platform) => {
+    mockPlatform = platform;
+    signIn("fresh");
+    await renderGuard();
 
     expect(
       container.querySelector('[data-testid="workspace-action"]'),
@@ -217,6 +229,44 @@ it("exposes workspace actions after encryption startup completes", async () => {
   ).toBeNull();
 });
 
+it("keeps the workspace available while mail migration is pending", async () => {
+  mockE2eeReady = true;
+  mockBootstrap = jest.fn(() => Promise.resolve(null));
+  mockMigrateMailAccount.mockImplementationOnce(
+    () => new Promise<void>(() => undefined),
+  );
+  signIn("background");
+  await renderGuard();
+
+  expect(mockMigrateMailAccount).toHaveBeenCalledTimes(1);
+  expect(mockPrepareSession).toHaveBeenCalledTimes(1);
+  expect(container.querySelector('[role="status"]')).toBeNull();
+  expect(
+    container
+      .querySelector('[data-testid="workspace-action"]')
+      ?.closest('[aria-hidden="true"]'),
+  ).toBeNull();
+});
+
+it("cancels background migration retries when the user signs out", async () => {
+  jest.useFakeTimers();
+  mockE2eeReady = true;
+  mockBootstrap = jest.fn(() => Promise.resolve(null));
+  mockMigrateMailAccount.mockRejectedValue(
+    new Error("Synthetic offline failure"),
+  );
+  signIn("background");
+  await renderGuard();
+  expect(mockMigrateMailAccount).toHaveBeenCalledTimes(1);
+
+  mockAuth = { ...mockAuth, isAuthenticated: false, user: null };
+  await renderGuard();
+  await act(async () => {
+    jest.advanceTimersByTime(60_000);
+  });
+  expect(mockMigrateMailAccount).toHaveBeenCalledTimes(1);
+});
+
 it("drops the previous user's restored workspace when another user signs in", async () => {
   signIn("restored");
   await renderGuard();
@@ -232,13 +282,16 @@ it("drops the previous user's restored workspace when another user signs in", as
 it.each([
   ["sign-in-again", SIGN_IN_TO_UNLOCK_NOTICE],
   ["cannot-open", UNLOCK_FAILED_NOTICE],
-])("ends a session that cannot open the account key (%s) instead of asking for a password", async (lock, notice) => {
-  mockBootstrap = jest.fn(() => Promise.resolve(lock));
-  signIn("locked");
-  await renderGuard();
-  await act(async () => {
-    await Promise.resolve();
-  });
+  ["recovery-needed", KEY_RECOVERY_NOTICE],
+])(
+  "ends a session that cannot open the account key (%s) instead of asking for a password",
+  async (lock, notice) => {
+    mockBootstrap = jest.fn(() => Promise.resolve(lock));
+    signIn("locked");
+    await renderGuard();
+    await act(async () => {
+      await Promise.resolve();
+    });
 
     expect(mockSignOut).toHaveBeenCalledWith(notice);
     expect(mockUpgradeStoredEncryption).not.toHaveBeenCalled();
@@ -298,9 +351,14 @@ it.each(["offline", "503"])(
 
 /** Holds a restore that, like restoreMailSession, applies its snapshot only if it is still not cancelled when it finishes. */
 const holdRestore = () => {
-  const held: { applied: boolean | null; finish: (failure?: Error) => void } = { applied: null, finish: () => undefined };
+  const held: { applied: boolean | null; finish: (failure?: Error) => void } = {
+    applied: null,
+    finish: () => undefined,
+  };
   mockRestoreSession.mockImplementationOnce(
-    ({ isCancelled }: Pick<AuthenticatedSessionInput, "userId" | "isCancelled">) =>
+    ({
+      isCancelled,
+    }: Pick<AuthenticatedSessionInput, "userId" | "isCancelled">) =>
       new Promise<boolean>((resolve, reject) => {
         held.finish = (failure) => {
           if (failure) {
@@ -351,9 +409,12 @@ it("never applies a late snapshot once live mail preparation has begun", async (
   mockE2eeReady = true;
   mockBootstrap = jest.fn(() => Promise.resolve(null));
   let finishPrepare: () => void = () => undefined;
-  mockPrepareSession.mockImplementationOnce(() => new Promise<undefined>((resolve) => {
-    finishPrepare = () => resolve(undefined);
-  }));
+  mockPrepareSession.mockImplementationOnce(
+    () =>
+      new Promise<undefined>((resolve) => {
+        finishPrepare = () => resolve(undefined);
+      }),
+  );
   const restore = holdRestore();
   signIn("restored");
   await renderGuard();
@@ -378,7 +439,9 @@ it("never applies a late snapshot once live mail preparation has begun", async (
 it("never applies a late snapshot while an authoritative lock's sign-out is still pending", async () => {
   jest.useFakeTimers();
   mockBootstrap = jest.fn(() => Promise.resolve("cannot-open"));
-  mockSignOut.mockImplementationOnce(() => new Promise<undefined>(() => undefined));
+  mockSignOut.mockImplementationOnce(
+    () => new Promise<undefined>(() => undefined),
+  );
   const restore = holdRestore();
   signIn("restored");
   await renderGuard();
@@ -401,7 +464,12 @@ it("never applies a late snapshot while an authoritative lock's sign-out is stil
 
 it.each([
   ["another account signs in", () => signIn("fresh")],
-  ["the user signs out", () => { mockAuth = { ...mockAuth, isAuthenticated: false, user: null }; }],
+  [
+    "the user signs out",
+    () => {
+      mockAuth = { ...mockAuth, isAuthenticated: false, user: null };
+    },
+  ],
 ])("never applies a late snapshot after %s", async (_case, change) => {
   jest.useFakeTimers();
   mockBootstrap = jest.fn(() => Promise.reject(new Error("offline")));
@@ -459,7 +527,9 @@ it("keeps the workspace covered when a late restore fails", async () => {
   });
 
   expect(mockRestoreSession).toHaveBeenCalledTimes(1);
-  expect(container.querySelector('[role="status"]')?.textContent).toBe("Waiting to reconnect…");
+  expect(container.querySelector('[role="status"]')?.textContent).toBe(
+    "Waiting to reconnect…",
+  );
   expect(isWorkspaceHidden()).toBe(true);
 });
 
@@ -547,15 +617,24 @@ it("cancels pending retries when the user signs out", async () => {
 
 it("waits for foreground return before retrying a backgrounded session", async () => {
   jest.useFakeTimers();
-  mockBootstrap = jest.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue(null);
+  mockBootstrap = jest
+    .fn()
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValue(null);
   signIn("restored");
   await renderGuard();
   AppState.currentState = "background";
-  await act(async () => { jest.advanceTimersByTime(60_000); });
+  await act(async () => {
+    jest.advanceTimersByTime(60_000);
+  });
   expect(mockBootstrap).toHaveBeenCalledTimes(1);
-  const listener = jest.mocked(AppState.addEventListener).mock.calls.at(-1)?.[1];
+  const listener = jest
+    .mocked(AppState.addEventListener)
+    .mock.calls.at(-1)?.[1];
   AppState.currentState = "active";
-  await act(async () => { listener?.("active"); });
+  await act(async () => {
+    listener?.("active");
+  });
 
   expect(mockBootstrap).toHaveBeenCalledTimes(2);
   expect(mockPrepareSession).toHaveBeenCalledTimes(1);
@@ -563,14 +642,22 @@ it("waits for foreground return before retrying a backgrounded session", async (
 
 it("ignores an old account's late lock after another account starts", async () => {
   let finishOldBootstrap: ((lock: string | null) => void) | undefined;
-  mockBootstrap = jest.fn().mockImplementationOnce(() => new Promise<string | null>((resolve) => {
-    finishOldBootstrap = resolve;
-  })).mockResolvedValue(null);
+  mockBootstrap = jest
+    .fn()
+    .mockImplementationOnce(
+      () =>
+        new Promise<string | null>((resolve) => {
+          finishOldBootstrap = resolve;
+        }),
+    )
+    .mockResolvedValue(null);
   signIn("restored");
   await renderGuard();
   signIn("fresh");
   await renderGuard();
-  await act(async () => { finishOldBootstrap?.("cannot-open"); });
+  await act(async () => {
+    finishOldBootstrap?.("cannot-open");
+  });
 
   expect(mockSignOut).not.toHaveBeenCalled();
   expect(mockPrepareSession).toHaveBeenCalledTimes(1);

@@ -1,3 +1,4 @@
+import { getAccountKeyVersion } from "./account-key-ring";
 import {
   BOUND_EVENT_CONTENT_VERSION,
   CONTENT_ENCRYPTION_KEY_VERSION,
@@ -134,14 +135,13 @@ export async function encryptEventContentRequest<
   const invitesAttendees = (request.participants ?? []).some(
     (participant) => participant.role !== "organizer",
   );
-  const invitationContent: EventInvitationContent | undefined =
-    invitesAttendees
-      ? {
-          title,
-          ...(description ? { description } : {}),
-          ...(location ? { location } : {}),
-        }
-      : undefined;
+  const invitationContent: EventInvitationContent | undefined = invitesAttendees
+    ? {
+        title,
+        ...(description ? { description } : {}),
+        ...(location ? { location } : {}),
+      }
+    : undefined;
 
   return {
     ...wire,
@@ -156,7 +156,10 @@ export async function encryptEventContentRequest<
 export async function decryptEventContent(
   e2ee: ContentDecrypter,
   keys: Pick<E2eeSessionKeys, "accountKey">,
-  event: Pick<CalendarEvent, "id" | "encryptedContent" | "encryptionKeyVersion">,
+  event: Pick<
+    CalendarEvent,
+    "id" | "encryptedContent" | "encryptionKeyVersion"
+  >,
   refuseUnbound: boolean,
 ): Promise<DecryptedEventContent | null> {
   const version = event.encryptionKeyVersion ?? CONTENT_ENCRYPTION_KEY_VERSION;
@@ -186,7 +189,9 @@ export async function openEncryptedEvent(
     return event;
   }
   const content =
-    e2ee && keys ? await decryptEventContent(e2ee, keys, event, refuseUnbound) : null;
+    e2ee && keys
+      ? await decryptEventContent(e2ee, keys, event, refuseUnbound)
+      : null;
   return content
     ? withDecryptedEventContent(event, content)
     : hydrateEncryptedEventWithoutSession(event);
@@ -198,7 +203,7 @@ export async function encryptNameRequest<T extends NameRequest>(
   keys: E2eeSessionKeys,
   kind: EncryptedNameKind,
   request: T,
-  keyVersion: number = CONTENT_ENCRYPTION_KEY_VERSION,
+  keyVersion: number = getAccountKeyVersion(keys.accountKey),
 ): Promise<NameWireRequest<T>> {
   const name = hasOwn(request, "name") ? trimToNull(request.name) : null;
 
@@ -223,7 +228,9 @@ export async function encryptNameRequest<T extends NameRequest>(
 }
 
 /** Wire shape of an encrypted name envelope; anything else is undecryptable. */
-export function isEncryptedJsonPayload(value: unknown): value is EncryptedJsonPayload {
+export function isEncryptedJsonPayload(
+  value: unknown,
+): value is EncryptedJsonPayload {
   if (typeof value !== "object" || value === null) {
     return false;
   }
@@ -237,7 +244,9 @@ export function isEncryptedJsonPayload(value: unknown): value is EncryptedJsonPa
 }
 
 /** Corrupt persisted envelopes remain undecryptable so callers can use their fallback. */
-export function parseEncryptedJsonPayload(raw: string): EncryptedJsonPayload | null {
+export function parseEncryptedJsonPayload(
+  raw: string,
+): EncryptedJsonPayload | null {
   try {
     const parsed: unknown = JSON.parse(raw);
     return isEncryptedJsonPayload(parsed) ? parsed : null;
@@ -302,7 +311,8 @@ export async function hydrateEncryptedName<T extends EncryptedNameRecord>(
     return record;
   }
 
-  const name = e2ee && keys ? await decryptEntityName(e2ee, keys, kind, record) : null;
+  const name =
+    e2ee && keys ? await decryptEntityName(e2ee, keys, kind, record) : null;
 
   return name
     ? { ...record, name }

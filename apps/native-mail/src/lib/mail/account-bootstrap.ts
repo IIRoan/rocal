@@ -1,4 +1,12 @@
 import { MAIL_PGP_KEY_GENERATION_PROFILE } from "@workspace/calendar-core";
+import {
+  generatePostQuantumMailKey,
+  MAIL_PQ_VAULT_VERSION,
+  MAIL_PQ_VAULT_WRAP_ALGORITHM,
+  supportsPostQuantumMailKeys,
+} from "@workspace/calendar-core/mail-key-rotation";
+import { getAccountKeyVersion } from "@workspace/e2ee";
+import { getActiveE2eeSession } from "@workspace/native-core/lib/e2ee-session";
 import * as openpgp from "openpgp";
 import {
   bootstrapAccountMailbox,
@@ -29,18 +37,20 @@ async function generateMailboxKeyPair(input: {
   email: string;
   displayName?: string | null;
   passphrase: string;
+  postQuantum: boolean;
 }) {
-  const { privateKey, publicKey } = await openpgp.generateKey({
-    type: MAIL_PGP_KEY_GENERATION_PROFILE.type,
-    curve: MAIL_PGP_KEY_GENERATION_PROFILE.curve as never,
-    userIDs: [
-      {
-        name: input.displayName || input.email,
-        email: input.email,
-      },
-    ],
-    passphrase: input.passphrase,
-  });
+  const userIDs = [{ name: input.displayName || input.email, email: input.email }];
+  const { privateKey, publicKey } = input.postQuantum
+    ? await generatePostQuantumMailKey(
+        { userIDs, passphrase: input.passphrase },
+        openpgp,
+      )
+    : await openpgp.generateKey({
+        type: MAIL_PGP_KEY_GENERATION_PROFILE.type,
+        curve: MAIL_PGP_KEY_GENERATION_PROFILE.curve as never,
+        userIDs,
+        passphrase: input.passphrase,
+      });
 
   const fingerprint = (await openpgp.readKey({ armoredKey: publicKey }))
     .getFingerprint()
@@ -73,6 +83,22 @@ export async function bootstrapMailboxForAccount(input: {
     throw new Error("Mailbox setup is not enabled for this environment.");
   }
 
+  const session = getActiveE2eeSession();
+  if (session?.userId !== input.userId) {
+    throw new Error(
+      "Mailbox setup needs your encryption keys unlocked on this device. Sign in again, then retry.",
+    );
+  }
+  // A new mailbox is never created for another account than the one whose key sealed its secret.
+  const assertCurrent = () => {
+    if (getActiveE2eeSession() !== session)
+      throw new Error("Your account changed during mailbox setup. Try again.");
+  };
+  // Only a version 2 account key may seal a post-quantum vault; older accounts upgrade after their next sign-in.
+  const postQuantum =
+    getAccountKeyVersion(session.accountKey) >= 2 &&
+    supportsPostQuantumMailKeys(openpgp);
+  const vaultVersion = postQuantum ? MAIL_PQ_VAULT_VERSION : 1;
   const vaultSecret = generateVaultSecret();
   const wrappedSecret = await wrapVaultSecret(vaultSecret);
   if (!wrappedSecret) {
@@ -86,6 +112,7 @@ export async function bootstrapMailboxForAccount(input: {
     email,
     displayName,
     passphrase: vaultSecret,
+    postQuantum,
   });
 
   const vault: UserKeyVault = {
@@ -101,22 +128,23 @@ export async function bootstrapMailboxForAccount(input: {
       iterations: 3,
       parallelism: 4,
     },
-    vaultVersion: 1,
+    vaultVersion,
     createdAt,
   };
 
   const encryptedVault = await createEncryptedMailVault(vault, vaultSecret);
+  assertCurrent();
 
   return bootstrapAccountMailbox({
     publicKeyArmored: generated.publicKeyArmored,
     fingerprint: generated.fingerprint,
     algorithm: "openpgp",
     createdAt,
-    vaultVersion: 1,
+    vaultVersion,
     encryptedVaultB64: encryptedVault.encryptedVaultB64,
     kdf: encryptedVault.kdf,
     kdfParams: encryptedVault.kdfParams,
     wrappedSecret,
-    wrapAlgorithm: VAULT_WRAP_ALGORITHM,
+    wrapAlgorithm: postQuantum ? MAIL_PQ_VAULT_WRAP_ALGORITHM : VAULT_WRAP_ALGORITHM,
   });
 }

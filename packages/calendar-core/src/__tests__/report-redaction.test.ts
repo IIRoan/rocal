@@ -37,9 +37,9 @@ describe("redactPII / sanitizeRequestUrl", () => {
   it("redacts email path params in URLs, including percent-encoded forms", () => {
     expect(
       sanitizeRequestUrl(
-        "http://cloudflared.roan.dev/api/mail/keys/testingproduction16%40solace.onl",
+        "http://tunnel.example.com/api/mail/keys/someone%40solace.test",
       ),
-    ).toBe("http://cloudflared.roan.dev/api/mail/keys/[email]");
+    ).toBe("http://tunnel.example.com/api/mail/keys/[email]");
     expect(
       sanitizeRequestUrl("https://api.solace.onl/api/mail/keys/bob@solace.onl"),
     ).toBe("https://api.solace.onl/api/mail/keys/[email]");

@@ -6,6 +6,7 @@ import type {
   MailSignupResponse,
   MailVaultKdfParams,
 } from "./types";
+import type { MailVaultBackup } from "@workspace/calendar-core";
 import { API_BASE_URL } from "@workspace/native-core/lib/constants";
 import { getAuthHeaders } from "@workspace/native-core/lib/api";
 import { persistRenewedSessionCookie } from "@workspace/native-core/lib/session-cookie";
@@ -90,12 +91,22 @@ export async function bootstrapAccountMailbox(
   return parseJson<MailSignupResponse>(response);
 }
 
+/** Turns off Stalwart's encrypt-on-append under the key-rotation lock, keeping the mailbox's current key. */
+export async function disableAppendEncryption(): Promise<ApiResponse<"SuccessMessage">> {
+  const response = await mailFetch(
+    `${backendBaseUrl}/api/mail/account/append-encryption/disable`,
+    { method: "POST" },
+  );
+  return parseJson<ApiResponse<"SuccessMessage">>(response);
+}
+
 export async function upsertAccountVaultBackup(request: {
   vaultVersion: number;
   encryptedVaultB64: string;
   kdf: string;
   kdfParams: MailVaultKdfParams;
-}) {
+  expectedEncryptedVaultB64?: string;
+}): Promise<MailVaultBackup> {
   const response = await mailFetch(`${backendBaseUrl}/api/mail/account/vault-backup`, {
     method: "PUT",
     headers: {
@@ -103,7 +114,7 @@ export async function upsertAccountVaultBackup(request: {
     },
     body: JSON.stringify(request),
   });
-  return parseJson(response);
+  return parseJson<MailVaultBackup>(response);
 }
 
 export type MailDirectoryKey = ApiResponse<"MailDirectoryKey">;

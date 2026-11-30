@@ -95,7 +95,7 @@
         "postQuantumOnly"
       ],
       "expiresAt": null,
-      "usable": false,
+      "usable": true,
       "nearExpiry": false
     },
     {

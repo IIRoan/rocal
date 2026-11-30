@@ -26,14 +26,9 @@ import { decryptMessageForCompose } from "@/lib/mail/decrypt-message-for-compose
 import { getEncryptionSession } from "@/lib/e2ee-payloads";
 import { getActiveE2eeSession } from "@/lib/e2ee-session";
 import {
-  getStoredDerivedVaultKey,
-  putStoredDerivedVaultKey,
-} from "@/lib/mail/derived-vault-key-storage";
-import { unwrapVaultSecret } from "@/lib/mail/vault-secret";
-import {
-  unlockEncryptedMailVault,
-  unlockEncryptedMailVaultWithDerivedKey,
-} from "@/lib/mail/vault-crypto";
+  openMailVaultBackup,
+  previousPrivateKeysArmored,
+} from "@/lib/mail/mail-vault-session";
 import { getStoredMailVault } from "@/lib/mail/vault-storage";
 import { mailCryptoWorkerClient } from "@/lib/mail/worker-client";
 import {
@@ -146,34 +141,16 @@ async function loadMailVault(accountId: string, client: StalwartJmapClient, sess
   if (encryptionSession?.userId !== accountId) {
     throw new Error("Account encryption key is unavailable.");
   }
-  const [remoteBackup, cachedKey] = await Promise.all([
-    mailDemoApiService.getAccountVaultBackup().catch(() => null),
-    getStoredDerivedVaultKey(accountId).catch(() => null),
-  ]);
+  const remoteBackup = await mailDemoApiService
+    .getAccountVaultBackup()
+    .catch(() => null);
   const backup =
     remoteBackup ??
     (await getStoredMailVault(
       (await mailDemoApiService.getAccountStatus()).email,
     ));
   if (!backup?.wrappedSecret) throw new Error("Mail vault is unavailable.");
-  const secret = await unwrapVaultSecret(backup.wrappedSecret);
-  if (!secret) throw new Error("Mail vault is locked.");
-  let vault = cachedKey
-    ? await unlockEncryptedMailVaultWithDerivedKey(
-        backup.encryptedVaultB64,
-        cachedKey,
-      ).catch(() => null)
-    : null;
-  if (!vault) {
-    vault = await unlockEncryptedMailVault(
-      backup.encryptedVaultB64,
-      secret,
-      backup.kdfParams,
-      (key) => {
-        void putStoredDerivedVaultKey(accountId, key).catch(() => undefined);
-      },
-    );
-  }
+  const { vault, passphrase } = await openMailVaultBackup(backup, accountId);
   if (getActiveE2eeSession() !== encryptionSession) {
     throw new Error("Account encryption session changed.");
   }
@@ -183,8 +160,9 @@ async function loadMailVault(accountId: string, client: StalwartJmapClient, sess
     ownerUserId: accountId,
     ownAddresses: collectOwnMailAddresses([vault.email, session.username, ...identities.map((identity) => identity.email)]),
     privateKeyArmored: vault.encryptedPrivateKeyArmored,
-    privateKeyPassphrase: secret,
+    privateKeyPassphrase: passphrase,
     publicKeyArmored: vault.publicKeyArmored,
+    previousPrivateKeysArmored: previousPrivateKeysArmored(vault),
   });
 }
 

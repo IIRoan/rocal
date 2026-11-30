@@ -7,6 +7,7 @@ import { upgradeStoredEncryption } from "@workspace/calendar-client";
 import {
   SIGN_IN_TO_UNLOCK_NOTICE,
   UNLOCK_FAILED_NOTICE,
+  KEY_RECOVERY_NOTICE,
 } from "@workspace/calendar-core/product-info";
 import { useAuth } from "./AuthProvider";
 import { useE2ee } from "./E2eeProvider";
@@ -187,6 +188,7 @@ export function NavigationGuard({
     let restoreAttempted = false;
     let encryptionReady = false;
     let restoreRetired = false;
+    let stopMigration: (() => void) | null = null;
 
     const initializeSession = async () => {
       dispatchStartup({ type: "started" });
@@ -205,7 +207,11 @@ export function NavigationGuard({
           void restore.settled
             .then((late) => {
               if (late && !cancelled && !restoreRetired) {
-                dispatchStartup({ type: "restored", userId: user.id, restored: true });
+                dispatchStartup({
+                  type: "restored",
+                  userId: user.id,
+                  restored: true,
+                });
               }
             })
             .catch(() => undefined);
@@ -213,19 +219,33 @@ export function NavigationGuard({
       }
 
       if (!encryptionReady) {
-        const lock = await bootstrap(user.id, API_BASE_URL);
+        const lock = await bootstrap(user.id, API_BASE_URL, user.email);
         if (cancelled) return;
         // An authoritative lock ends the session; an unavailable API keeps the password for the next attempt.
         if (lock) {
           restoreRetired = true;
           await signOut(
-            lock === "cannot-open"
-              ? UNLOCK_FAILED_NOTICE
-              : SIGN_IN_TO_UNLOCK_NOTICE,
+            lock === "recovery-needed"
+              ? KEY_RECOVERY_NOTICE
+              : lock === "cannot-open"
+                ? UNLOCK_FAILED_NOTICE
+                : SIGN_IN_TO_UNLOCK_NOTICE,
           );
           return;
         }
         encryptionReady = true;
+      }
+
+      if (!stopMigration) {
+        stopMigration = retrySessionStartup(
+          () =>
+            import("../lib/account-mail-migration").then((migration) =>
+              cancelled
+                ? undefined
+                : migration.migrateMailAccountInBackground(),
+            ),
+          () => undefined,
+        );
       }
 
       restoreRetired = true;
@@ -281,6 +301,7 @@ export function NavigationGuard({
     return () => {
       cancelled = true;
       stopRetry();
+      stopMigration?.();
     };
   }, [
     isAuthenticated,

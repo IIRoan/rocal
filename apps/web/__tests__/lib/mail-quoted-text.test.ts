@@ -17,9 +17,9 @@ describe("splitPlaintextQuote", () => {
   });
 
   it("splits app-generated separator: \\n\\n---\\nOn <date>, <email> wrote:", () => {
-    const body = "hiii :))";
+    const body = "synthetic reply";
     const quote =
-      "On 19/05/2026, 19:23:11, vanwesteropbroan@gmail.com wrote:\n1351356";
+      "On 01/06/2026, 10:00:00, sender@example.com wrote:\nsynthetic quoted line";
     const text = `${body}\n\n---\n${quote}`;
     const result = splitPlaintextQuote(text);
     expect(result.body).toBe(body);
@@ -27,9 +27,9 @@ describe("splitPlaintextQuote", () => {
   });
 
   it("splits Gmail ISO-date style: On DD/MM/YYYY, HH:MM:SS, email wrote:", () => {
-    const body = "Nice to meet you!";
+    const body = "Synthetic opening line";
     const text =
-      `${body}\n\nOn 19/05/2026, 17:27:45, vanwesteropbroan@gmail.com wrote:\nsee files attached`;
+      `${body}\n\nOn 01/06/2026, 09:00:00, sender@example.com wrote:\nsynthetic attachment note`;
     const result = splitPlaintextQuote(text);
     expect(result.body).toBe(body);
     expect(result.quote).not.toBeNull();
@@ -38,7 +38,7 @@ describe("splitPlaintextQuote", () => {
   it("splits Gmail weekday format: On Mon, 1 Jan 2026 at 12:00, Name <email> wrote:", () => {
     const body = "Thanks for the reply!";
     const text =
-      `${body}\n\nOn Tue, 19 May 2026 at 19:59, <testingproduction15@solace.onl> wrote:\nhiii :))`;
+      `${body}\n\nOn Mon, 1 Jun 2026 at 10:30, <owner@solace.test> wrote:\nsynthetic reply`;
     const result = splitPlaintextQuote(text);
     expect(result.body).toBe(body);
     expect(result.quote).not.toBeNull();
@@ -90,7 +90,7 @@ describe("splitPlaintextQuote", () => {
   it("handles single newline before --- separator (Pattern 4 fallback)", () => {
     // When only one blank line before ---, Pattern 4 catches it
     const body = "hi";
-    const text = `${body}\n---\nOn 19/05/2026, 20:00:34, vanwesteropbroan@gmail.com wrote:\njaja`;
+    const text = `${body}\n---\nOn 01/06/2026, 11:00:00, sender@example.com wrote:\nsynthetic answer`;
     const result = splitPlaintextQuote(text);
     expect(result.body).toBe(body);
     expect(result.quote).not.toBeNull();
@@ -102,16 +102,16 @@ describe("splitPlaintextQuote", () => {
       "hi",
       "",
       "---",
-      "On 19/05/2026, 20:00:34, vanwesteropbroan@gmail.com wrote:",
-      "jaja",
+      "On 01/06/2026, 11:00:00, sender@example.com wrote:",
+      "synthetic answer",
       "",
-      "On Tue, 19 May 2026 at 19:59, <testingproduction15@solace.onl> wrote:",
-      "> hiii :))",
+      "On Mon, 1 Jun 2026 at 10:30, <owner@solace.test> wrote:",
+      "> synthetic reply",
       ">",
       ">",
       "> ---",
-      "> On 19/05/2026, 19:23:11, vanwesteropbroan@gmail.com wrote:",
-      "> 1351356",
+      "> On 01/06/2026, 10:00:00, sender@example.com wrote:",
+      "> synthetic quoted line",
     ].join("\n");
     const result = splitPlaintextQuote(text);
     // Only the top-level user text should be body
@@ -128,19 +128,19 @@ describe("splitPlaintextQuote", () => {
 
   it("handles nested quoted chain correctly (real Gmail example)", () => {
     const text = [
-      "hiii :))",
+      "synthetic reply",
       "",
       "",
       "---",
-      "On 19/05/2026, 19:23:11, vanwesteropbroan@gmail.com wrote:",
-      "1351356",
+      "On 01/06/2026, 10:00:00, sender@example.com wrote:",
+      "synthetic quoted line",
       "",
-      "On Tue, 19 May 2026 at 17:52, <testingproduction15@solace.onl> wrote:",
-      "> hello!",
+      "On Mon, 1 Jun 2026 at 08:30, <owner@solace.test> wrote:",
+      "> synthetic greeting",
     ].join("\n");
 
     const result = splitPlaintextQuote(text);
-    expect(result.body.trim()).toBe("hiii :))");
+    expect(result.body.trim()).toBe("synthetic reply");
     expect(result.quote).not.toBeNull();
   });
 });

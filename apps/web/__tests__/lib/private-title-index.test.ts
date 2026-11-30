@@ -182,6 +182,7 @@ describe("web private body index", () => {
       privateKeyArmored: "private",
       publicKeyArmored: "public",
       privateKeyPassphrase: "secret",
+      previousPrivateKeysArmored: [],
       ownAddresses: expect.any(Array),
       ownerUserId: "u1",
     });

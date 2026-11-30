@@ -12,6 +12,7 @@ use solace_api_types::e2ee::PasswordEnvelopeRequest;
 
 use super::api::{ApiError, codes, json, validate};
 use super::email_password::{check_auth_key_email, check_new_password};
+use super::guard;
 use super::hooks::{self, Reply};
 use super::password::{self, Verdict};
 use super::pipeline::AuthBody;
@@ -21,6 +22,7 @@ use super::store;
 use crate::db::entities::user;
 use crate::e2ee;
 use crate::email;
+use crate::error::AppError;
 use crate::http::extract::RequestSchema;
 use crate::http::zod::{self, Schema};
 use crate::state::AppState;
@@ -85,10 +87,22 @@ pub async fn change_password(
     let outcome = async {
         let body: ChangePasswordBody = validate(&CHANGE_PASSWORD, body.as_ref(), "body")?;
         let active = require_session(&state, &headers, &mut cookies).await?;
+        guard::encryption_protocol(
+            &state,
+            &headers,
+            &active.user.id,
+            true,
+            "/api/auth/change-password",
+        )
+        .await
+        .map_err(|error| match error {
+            AppError::Conflict(message) => ApiError::message(StatusCode::CONFLICT, &message),
+            _ => ApiError::internal(),
+        })?;
         // A new envelope decides which keys new devices open, so it needs the same passkey step-up as `PUT /api/e2ee/password`.
         if body.password_envelope.is_some() {
             require_step_up(&state, &headers, &active).await?;
-        } else if e2ee::service::has_password_envelope(&state, &active.user.id).await? {
+        } else if e2ee::service::has_password_envelope(&state.db, &active.user.id).await? {
             // Without the rewrapped envelope the new password could no longer open the keys on a new device.
             return Err(codes::password_envelope_required());
         }
@@ -109,6 +123,15 @@ pub async fn change_password(
             .map_err(|_| {
                 ApiError::message(StatusCode::BAD_REQUEST, "Invalid encryption envelope")
             })?;
+        if let Some(keys) = &envelope {
+            let version = e2ee::service::account_key_version(&state.db, &active.user.id).await?;
+            if keys.key_version < version {
+                return Err(ApiError::message(
+                    StatusCode::CONFLICT,
+                    "Sign in again to update this device's encryption keys.",
+                ));
+            }
+        }
         let credential = store::credential_account(&state.db, &active.user.id).await?;
         let Some((credential, stored)) =
             credential.and_then(|a| a.password.clone().map(|p| (a, p)))
@@ -125,7 +148,19 @@ pub async fn change_password(
             .await
             .map_err(|_| ApiError::internal())?;
         let envelope_stored = envelope.is_some();
-        store::change_password(&state.db, credential, new_hash, envelope).await?;
+        match store::change_password(&state.db, credential, new_hash, envelope).await? {
+            store::PasswordChange::Changed => {}
+            store::PasswordChange::InvalidCredential => return Err(codes::invalid_password()),
+            store::PasswordChange::EnvelopeRequired => {
+                return Err(codes::password_envelope_required());
+            }
+            store::PasswordChange::RecoveryRequired => {
+                return Err(ApiError::message(
+                    StatusCode::CONFLICT,
+                    e2ee::service::KEY_RECOVERY_REQUIRED,
+                ));
+            }
+        }
         let mut token = None;
         if body.revoke_other_sessions == Some(true) {
             // Native fallback auth and the notification extension keep this session's cookie.

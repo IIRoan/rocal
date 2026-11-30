@@ -19,6 +19,9 @@ pub struct MailAccountStatus {
     pub display_name: Option<String>,
     pub provisioned: bool,
     pub mailbox_approved: bool,
+    /// The directory key's fingerprint, which a client compares with its vault to finish an interrupted key rotation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<String>,
 }
 
 /// Argon2id parameters of the encrypted private-key vault.
@@ -86,6 +89,27 @@ pub struct MailVaultBackupRequest {
     )]
     #[schema(value_type = Option<String>)]
     pub wrap_algorithm: Option<Option<String>>,
+    /// The stored vault this write replaces; required once the stored vault is version 2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub expected_encrypted_vault_b64: Option<String>,
+}
+
+/// `POST /api/mail/account/key-rotation`: the replacement key and the vault that already holds it with the earlier keys.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MailKeyRotationRequest {
+    pub public_key_armored: String,
+    pub fingerprint: String,
+    pub created_at: String,
+    pub vault_version: u32,
+    pub encrypted_vault_b64: String,
+    pub kdf: String,
+    pub kdf_params: MailVaultKdfParams,
+    pub wrapped_secret: String,
+    pub wrap_algorithm: String,
+    /// The stored vault this rotation replaces; a retry may send the vault it already stored.
+    pub expected_encrypted_vault_b64: String,
 }
 
 /// `GET /api/mail/account/vault-backup` and the answer of its `PUT`.

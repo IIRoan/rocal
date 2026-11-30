@@ -59,8 +59,9 @@ async function withStore<T>(
     const store = transaction.objectStore(STORE_NAME);
     const request = callback(store);
 
+    let result: T | null = null;
     request.onsuccess = () => {
-      resolve((request.result as T | undefined) ?? null);
+      result = (request.result as T | undefined) ?? null;
     };
 
     request.onerror = () => {
@@ -69,11 +70,15 @@ async function withStore<T>(
 
     transaction.oncomplete = () => {
       database.close();
+      resolve(result);
     };
 
-    transaction.onerror = () => {
+    const failed = () => {
+      database.close();
       reject(transaction.error ?? new Error("IndexedDB transaction failed"));
     };
+    transaction.onerror = failed;
+    transaction.onabort = failed;
   });
 }
 
@@ -88,7 +93,15 @@ export async function getStoredE2eeDevice(
 export async function putStoredE2eeDevice(
   record: StoredE2eeDeviceRecord,
 ): Promise<void> {
-  await withStore("readwrite", (store) => store.put(record));
+  await readWriteStore((store) => {
+    const request = store.get(record.userId);
+    request.onsuccess = () => {
+      const current = request.result as StoredE2eeDeviceRecord | undefined;
+      store.put(current?.userId === record.userId && current.eventContentBound === true
+        ? { ...record, eventContentBound: true }
+        : record);
+    };
+  });
 }
 
 export async function deleteStoredE2eeDevice(userId: string): Promise<void> {
@@ -107,12 +120,12 @@ async function readWriteStore(run: (store: IDBObjectStore) => void): Promise<voi
       database.close();
       resolve();
     };
-    transaction.onerror = () => {
+    const failed = () => {
+      database.close();
       reject(transaction.error ?? new Error("IndexedDB transaction failed"));
     };
-    transaction.onabort = () => {
-      reject(transaction.error ?? new Error("IndexedDB transaction aborted"));
-    };
+    transaction.onerror = failed;
+    transaction.onabort = failed;
   });
 }
 
@@ -149,9 +162,12 @@ export async function markStoredEventContentBound(userId: string): Promise<void>
 }
 
 /** Sign-out keeps a device key no password envelope is known to hold, since it may be the only copy of the account key. */
-export async function listRecoverableE2eeDevices(): Promise<StoredE2eeDeviceRecord[]> {
-  const records = await withStore<StoredE2eeDeviceRecord[]>("readonly", (store) =>
-    store.getAll(),
+export async function listRecoverableE2eeDevices(): Promise<
+  StoredE2eeDeviceRecord[]
+> {
+  const records = await withStore<StoredE2eeDeviceRecord[]>(
+    "readonly",
+    (store) => store.getAll(),
   );
   return (records ?? []).filter((record) => record.envelopeSalt);
 }

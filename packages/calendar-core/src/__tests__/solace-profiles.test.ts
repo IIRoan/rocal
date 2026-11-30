@@ -33,9 +33,9 @@ describe("resolveSolaceProfileAvatarUrl", () => {
     expect(
       resolveSolaceProfileAvatarUrl(
         "/api/profiles/avatars/abc",
-        "https://cloudflared.roan.dev",
+        "https://tunnel.example.com",
       ),
-    ).toBe("https://cloudflared.roan.dev/api/profiles/avatars/abc");
+    ).toBe("https://tunnel.example.com/api/profiles/avatars/abc");
   });
 
   it("requests the smallest stored variant that covers the display size", () => {

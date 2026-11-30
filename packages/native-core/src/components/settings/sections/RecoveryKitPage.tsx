@@ -1,8 +1,19 @@
 import React, { useMemo, useState } from "react";
-import { Alert, Share, StyleSheet, Text, View, type TextStyle, type ViewStyle } from "react-native";
+import {
+  Alert,
+  Share,
+  StyleSheet,
+  Text,
+  View,
+  type TextStyle,
+  type ViewStyle,
+} from "react-native";
 import * as Clipboard from "expo-clipboard";
 import { getErrorMessage } from "@workspace/calendar-core";
-import { RECOVERY_KIT_NOTICE } from "@workspace/calendar-core/product-info";
+import {
+  RECOVERY_KIT_NOTICE,
+  RECOVERY_KIT_RENEWAL_NOTICE,
+} from "@workspace/calendar-core/product-info";
 import type { ThemeTokens } from "@workspace/design-tokens";
 import { useRecoveryKit } from "../../../hooks/use-recovery-kit";
 import { useTheme } from "../../../providers/ThemeProvider";
@@ -51,7 +62,10 @@ export function RecoveryKitPage({ onClose }: { onClose: () => void }) {
                 onClose();
               },
               onError: (error) =>
-                toast(getErrorMessage(error, "Failed to remove the recovery kit"), "error"),
+                toast(
+                  getErrorMessage(error, "Failed to remove the recovery kit"),
+                  "error",
+                ),
             }),
         },
       ],
@@ -63,7 +77,11 @@ export function RecoveryKitPage({ onClose }: { onClose: () => void }) {
       <View style={styles.form}>
         <SheetSection title="Your recovery key" footer={RECOVERY_KIT_NOTICE}>
           <SheetGroup>
-            <Text style={styles.key} selectable accessibilityLabel={`Recovery key ${recoveryKey}`}>
+            <Text
+              style={styles.key}
+              selectable
+              accessibilityLabel={`Recovery key ${recoveryKey}`}
+            >
               {recoveryKey}
             </Text>
           </SheetGroup>
@@ -84,7 +102,9 @@ export function RecoveryKitPage({ onClose }: { onClose: () => void }) {
             icon="share"
             variant="secondary"
             onPress={() => {
-              Share.share({ message: `Solace recovery key: ${recoveryKey}` }).catch(() => undefined);
+              Share.share({
+                message: `Solace recovery key: ${recoveryKey}`,
+              }).catch(() => undefined);
             }}
           />
           <SheetButton label="I saved it" onPress={close} />
@@ -98,9 +118,11 @@ export function RecoveryKitPage({ onClose }: { onClose: () => void }) {
       <SheetSection
         title={exists ? "Replace recovery kit" : "Create recovery kit"}
         footer={
-          exists
-            ? "A new kit replaces the old one, which stops working. Enter your password to continue."
-            : "A recovery kit resets a forgotten password and keeps your encrypted data. Enter your password to continue."
+          statusQuery.data?.requiresRenewal
+            ? RECOVERY_KIT_RENEWAL_NOTICE
+            : exists
+              ? "A new kit replaces the old one, which stops working. Enter your password to continue."
+              : "A recovery kit resets a forgotten password and keeps your encrypted data. Enter your password to continue."
         }
       >
         <SheetGroup>
@@ -119,7 +141,10 @@ export function RecoveryKitPage({ onClose }: { onClose: () => void }) {
         {createMutation.error ? (
           <SheetMessage
             tone="destructive"
-            text={getErrorMessage(createMutation.error, "Failed to create the recovery kit")}
+            text={getErrorMessage(
+              createMutation.error,
+              "Failed to create the recovery kit",
+            )}
           />
         ) : null}
       </SheetSection>

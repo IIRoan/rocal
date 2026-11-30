@@ -6,15 +6,7 @@ use solace_api_tests::client::ResponseResult;
 use crate::helpers::{TestApp, header, ok};
 
 async fn app() -> TestApp {
-    let app = TestApp::spawn_with_config(|_| {}).await;
-    let url = app
-        .env
-        .database_url_for(app.db.connect_options().get_database().unwrap())
-        .unwrap();
-    let db = solace_server::db::connect(&url, 2).await.unwrap();
-    solace_server::db::migrate(&db).await.unwrap();
-    db.close().await.unwrap();
-    app
+    TestApp::spawn_with_config(|_| {}).await
 }
 
 #[tokio::test]

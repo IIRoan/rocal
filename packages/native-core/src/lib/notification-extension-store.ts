@@ -7,6 +7,7 @@ import type { TimeFormat } from "@workspace/calendar-core";
 /** Must match `SharedKeychain` in plugins/notification-service-extension. */
 export const NOTIFICATION_EXTENSION_ITEMS = {
   notificationKey: "notification_key",
+  notificationKeys: "notification_keys_v2",
   mailAuth: "mail_auth",
   reminderFormat: "reminder_format",
 } as const;
@@ -17,17 +18,31 @@ export type NotificationExtensionMailAuth = {
   origin: string | null;
 };
 
+let storageQueue = Promise.resolve();
+
+function withStorage<T>(run: () => Promise<T>): Promise<T> {
+  const operation = storageQueue.then(run);
+  storageQueue = operation.then(
+    () => undefined,
+    () => undefined,
+  );
+  return operation;
+}
+
 export function resolveNotificationExtensionOptions(input: {
   platform: string;
   extra: unknown;
 }): SecureStore.SecureStoreOptions | null {
-  if (input.platform !== "ios" || !input.extra || typeof input.extra !== "object") {
+  if (
+    input.platform !== "ios" ||
+    !input.extra ||
+    typeof input.extra !== "object"
+  ) {
     return null;
   }
   const config = (input.extra as { notificationExtension?: unknown })
     .notificationExtension as
-    | { appGroup?: unknown; keychainService?: unknown }
-    | undefined;
+    { appGroup?: unknown; keychainService?: unknown } | undefined;
   if (
     typeof config?.appGroup !== "string" ||
     !config.appGroup ||
@@ -55,17 +70,32 @@ async function writeItem(key: string, value: string): Promise<void> {
   if (!options) {
     return;
   }
-  const current = await SecureStore.getItemAsync(key, options);
-  if (current !== value) {
-    await SecureStore.setItemAsync(key, value, options);
-  }
+  await withStorage(async () => {
+    const current = await SecureStore.getItemAsync(key, options);
+    if (current !== value) {
+      await SecureStore.setItemAsync(key, value, options);
+    }
+  });
 }
 
 /** Raw 32-byte notification key (base64url), never the account key. */
 export async function writeNotificationExtensionKey(
   notificationKey: string,
 ): Promise<void> {
-  await writeItem(NOTIFICATION_EXTENSION_ITEMS.notificationKey, notificationKey);
+  await writeItem(
+    NOTIFICATION_EXTENSION_ITEMS.notificationKey,
+    notificationKey,
+  );
+}
+
+/** Only derived notification keys reach the extension, including one retired generation for pending reminders. */
+export async function writeNotificationExtensionKeyRing(
+  keys: string[],
+): Promise<void> {
+  await writeItem(
+    NOTIFICATION_EXTENSION_ITEMS.notificationKeys,
+    JSON.stringify(keys),
+  );
 }
 
 /** The account's zone and 12/24-hour choice, so a reminder's start reads as it does in the app. */
@@ -90,9 +120,11 @@ export async function clearNotificationExtensionSecrets(): Promise<void> {
   if (!options) {
     return;
   }
-  await Promise.all(
-    Object.values(NOTIFICATION_EXTENSION_ITEMS).map((key) =>
-      SecureStore.deleteItemAsync(key, options).catch(() => undefined),
-    ),
-  );
+  await withStorage(async () => {
+    await Promise.all(
+      Object.values(NOTIFICATION_EXTENSION_ITEMS).map((key) =>
+        SecureStore.deleteItemAsync(key, options).catch(() => undefined),
+      ),
+    );
+  });
 }

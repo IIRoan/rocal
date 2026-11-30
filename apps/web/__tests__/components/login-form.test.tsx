@@ -272,18 +272,18 @@ describe("LoginForm", () => {
     mockValidateInviteToken.mockResolvedValue({
       valid: true,
       inviteId: "invite-1",
-      email: "roan@example.com",
-      inviterName: "Roan",
+      email: "avery@example.com",
+      inviterName: "Avery",
     });
     mockClaimInviteToken.mockResolvedValue({
       success: true,
       inviteId: "invite-1",
     });
     mockCheckEmailAvailability.mockResolvedValue({
-      email: "roan",
-      localPart: "roan",
+      email: "avery",
+      localPart: "avery",
       domain: "solace.onl",
-      normalizedEmail: "roan@solace.onl",
+      normalizedEmail: "avery@solace.onl",
       available: true,
       code: "available",
       message: "That email address is available.",
@@ -420,18 +420,19 @@ describe("LoginForm", () => {
     );
 
     await act(async () => {
-      setInputValue(emailInput as HTMLInputElement, "roan@solace.onl");
+      setInputValue(emailInput as HTMLInputElement, "avery@solace.onl");
       setInputValue(passwordInput as HTMLInputElement, "secret-password");
       submitButton?.click();
       await Promise.resolve();
     });
 
     expect(mockEmailSignIn).toHaveBeenCalledWith({
-      email: "roan@solace.onl",
+      email: "avery@solace.onl",
       password: "secret-password",
     });
     expect(mockStorePendingAuthPassword).toHaveBeenCalledWith(
       "secret-password",
+      "avery@solace.onl",
     );
     expect(
       mockStorePendingAuthPassword.mock.invocationCallOrder[0],
@@ -450,7 +451,7 @@ describe("LoginForm", () => {
     );
 
     await act(async () => {
-      setInputValue(emailInput as HTMLInputElement, "roan@solace.onl");
+      setInputValue(emailInput as HTMLInputElement, "avery@solace.onl");
       setInputValue(passwordInput as HTMLInputElement, "secret-password");
       submitButton?.click();
       await Promise.resolve();
@@ -481,7 +482,7 @@ describe("LoginForm", () => {
     );
 
     await act(async () => {
-      setInputValue(emailInput as HTMLInputElement, "roan@solace.onl");
+      setInputValue(emailInput as HTMLInputElement, "avery@solace.onl");
       setInputValue(passwordInput as HTMLInputElement, "secret-password");
       submitButton?.click();
       await Promise.resolve();
@@ -524,34 +525,37 @@ describe("LoginForm", () => {
     );
 
     await act(async () => {
-      setInputValue(nameInput as HTMLInputElement, "Roan");
-      setInputValue(desiredEmailInput as HTMLInputElement, "RoAn");
+      setInputValue(nameInput as HTMLInputElement, "Avery");
+      setInputValue(desiredEmailInput as HTMLInputElement, "Avery");
       setInputValue(inviteTokenInput as HTMLInputElement, "valid-invite-token");
       setInputValue(passwordInput as HTMLInputElement, "Secret123!");
       submitButton?.click();
       await Promise.resolve();
     });
 
-    expect(mockCheckEmailAvailability).toHaveBeenCalledWith("roan");
+    expect(mockCheckEmailAvailability).toHaveBeenCalledWith("avery");
     expect(mockClaimInviteToken).toHaveBeenCalledWith(
       "valid-invite-token",
-      "roan@solace.onl",
+      "avery@solace.onl",
     );
     expect(mockEmailSignUp).toHaveBeenCalledWith({
-      email: "roan@solace.onl",
+      email: "avery@solace.onl",
       password: "Secret123!",
-      name: "Roan",
+      name: "Avery",
     });
-    expect(mockStorePendingAuthPassword).toHaveBeenCalledWith("Secret123!");
+    expect(mockStorePendingAuthPassword).toHaveBeenCalledWith(
+      "Secret123!",
+      expect.any(String),
+    );
     expect(document.cookie).not.toContain("solace_enc_pw");
   });
 
   it("shows the availability error and skips sign-up when the Solace email is taken", async () => {
     mockCheckEmailAvailability.mockResolvedValueOnce({
-      email: "roan",
-      localPart: "roan",
+      email: "avery",
+      localPart: "avery",
       domain: "solace.onl",
-      normalizedEmail: "roan@solace.onl",
+      normalizedEmail: "avery@solace.onl",
       available: false,
       code: "already_in_use",
       message: "That Solace email is already in use.",
@@ -582,8 +586,8 @@ describe("LoginForm", () => {
     );
 
     await act(async () => {
-      setInputValue(nameInput as HTMLInputElement, "Roan");
-      setInputValue(desiredEmailInput as HTMLInputElement, "RoAn");
+      setInputValue(nameInput as HTMLInputElement, "Avery");
+      setInputValue(desiredEmailInput as HTMLInputElement, "Avery");
       setInputValue(passwordInput as HTMLInputElement, "Secret123!");
       submitButton?.click();
       await Promise.resolve();
@@ -640,8 +644,8 @@ describe("LoginForm", () => {
     );
 
     await act(async () => {
-      setInputValue(nameInput as HTMLInputElement, "Roan");
-      setInputValue(desiredEmailInput as HTMLInputElement, "RoAn");
+      setInputValue(nameInput as HTMLInputElement, "Avery");
+      setInputValue(desiredEmailInput as HTMLInputElement, "Avery");
       setInputValue(inviteTokenInput as HTMLInputElement, "invite-token");
       setInputValue(passwordInput as HTMLInputElement, "Secret123!");
       submitButton?.click();
@@ -672,7 +676,7 @@ describe("LoginForm", () => {
     );
 
     await act(async () => {
-      setInputValue(emailInput as HTMLInputElement, "roan@solace.onl");
+      setInputValue(emailInput as HTMLInputElement, "avery@solace.onl");
       setInputValue(passwordInput as HTMLInputElement, "secret-password");
       submitButton?.click();
       await Promise.resolve();
@@ -681,6 +685,7 @@ describe("LoginForm", () => {
     expect(container.textContent).toContain("Authentication failed hard.");
     expect(mockStorePendingAuthPassword).toHaveBeenCalledWith(
       "secret-password",
+      expect.any(String),
     );
     expect(mockClearPendingAuthPassword).toHaveBeenCalled();
     expect(mockUnlockWithSignInPassword).not.toHaveBeenCalled();
@@ -693,7 +698,7 @@ describe("LoginForm", () => {
       data: {
         user: {
           id: "user-1",
-          email: "roan@solace.onl",
+          email: "avery@solace.onl",
         },
       },
       error: null,
@@ -712,7 +717,7 @@ describe("LoginForm", () => {
     );
 
     await act(async () => {
-      setInputValue(emailInput as HTMLInputElement, "roan@solace.onl");
+      setInputValue(emailInput as HTMLInputElement, "avery@solace.onl");
       setInputValue(passwordInput as HTMLInputElement, "Secret123!");
       submitButton?.click();
       await Promise.resolve();
@@ -722,7 +727,10 @@ describe("LoginForm", () => {
     expect(mockGetSession).toHaveBeenCalledWith({
       query: { disableCookieCache: true },
     });
-    expect(mockStorePendingAuthPassword).toHaveBeenCalledWith("Secret123!");
+    expect(mockStorePendingAuthPassword).toHaveBeenCalledWith(
+      "Secret123!",
+      expect.any(String),
+    );
     expect(mockCompleteAuthNavigation).toHaveBeenCalled();
   });
 
@@ -756,7 +764,7 @@ describe("LoginForm", () => {
     );
 
     await act(async () => {
-      setInputValue(emailInput as HTMLInputElement, "roan@solace.onl");
+      setInputValue(emailInput as HTMLInputElement, "avery@solace.onl");
       setInputValue(passwordInput as HTMLInputElement, "secret-password");
       submitButton?.click();
       await Promise.resolve();
@@ -794,7 +802,7 @@ describe("LoginForm", () => {
     );
 
     await act(async () => {
-      setInputValue(emailInput as HTMLInputElement, "roan@solace.onl");
+      setInputValue(emailInput as HTMLInputElement, "avery@solace.onl");
       setInputValue(passwordInput as HTMLInputElement, "secret-password");
       submitButton?.click();
       await Promise.resolve();
@@ -837,7 +845,7 @@ describe("LoginForm", () => {
     );
 
     await act(async () => {
-      setInputValue(emailInput as HTMLInputElement, "roan@solace.onl");
+      setInputValue(emailInput as HTMLInputElement, "avery@solace.onl");
       setInputValue(passwordInput as HTMLInputElement, "secret-password");
       submitButton?.click();
       await Promise.resolve();
@@ -965,7 +973,7 @@ describe("LoginForm", () => {
     );
 
     await act(async () => {
-      setInputValue(emailInput as HTMLInputElement, "roan@solace.onl");
+      setInputValue(emailInput as HTMLInputElement, "avery@solace.onl");
       setInputValue(passwordInput as HTMLInputElement, "secret-password");
       submitButton?.click();
       await Promise.resolve();
@@ -1001,7 +1009,7 @@ describe("LoginForm", () => {
     );
 
     await act(async () => {
-      setInputValue(emailInput as HTMLInputElement, "roan@solace.onl");
+      setInputValue(emailInput as HTMLInputElement, "avery@solace.onl");
       setInputValue(passwordInput as HTMLInputElement, "Secret123!");
       submitButton?.click();
       await Promise.resolve();
@@ -1012,7 +1020,10 @@ describe("LoginForm", () => {
       await Promise.resolve();
     });
 
-    expect(mockStorePendingAuthPassword).toHaveBeenCalledWith("Secret123!");
+    expect(mockStorePendingAuthPassword).toHaveBeenCalledWith(
+      "Secret123!",
+      expect.any(String),
+    );
     expect(document.cookie).not.toContain("solace_enc_pw");
     expect(mockCompleteAuthNavigation).toHaveBeenCalled();
   });
@@ -1038,7 +1049,7 @@ describe("LoginForm", () => {
     );
 
     await act(async () => {
-      setInputValue(emailInput as HTMLInputElement, "roan@solace.onl");
+      setInputValue(emailInput as HTMLInputElement, "avery@solace.onl");
       setInputValue(passwordInput as HTMLInputElement, "Secret123!");
       submitButton?.click();
       await Promise.resolve();
@@ -1049,7 +1060,10 @@ describe("LoginForm", () => {
       await Promise.resolve();
     });
 
-    expect(mockStorePendingAuthPassword).toHaveBeenCalledWith("Secret123!");
+    expect(mockStorePendingAuthPassword).toHaveBeenCalledWith(
+      "Secret123!",
+      expect.any(String),
+    );
     expect(document.cookie).not.toContain("solace_enc_pw");
     expect(container.textContent).not.toContain(
       "Local browser state was reset",
@@ -1074,7 +1088,7 @@ describe("LoginForm", () => {
     );
 
     await act(async () => {
-      setInputValue(emailInput as HTMLInputElement, "roan@solace.onl");
+      setInputValue(emailInput as HTMLInputElement, "avery@solace.onl");
       setInputValue(passwordInput as HTMLInputElement, "Secret123!");
       submitButton?.click();
       await Promise.resolve();

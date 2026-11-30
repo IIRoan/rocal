@@ -6,9 +6,12 @@ import {
   clearAuthPasswords,
   clearLegacyRememberedPassword,
   clearPendingAuthPassword,
+  peekPendingAuthEmail,
   peekPendingAuthPassword,
   storePendingAuthPassword,
 } from "../../lib/e2ee-password-cache";
+
+const EMAIL = "owner@solace.test";
 
 describe("e2ee auth password cache", () => {
   afterEach(() => {
@@ -18,26 +21,36 @@ describe("e2ee auth password cache", () => {
   });
 
   it("keeps the sign-in password in memory only", () => {
-    storePendingAuthPassword("StrongMailboxPassword!42");
+    storePendingAuthPassword("StrongMailboxPassword!42", EMAIL);
 
     expect(peekPendingAuthPassword()).toBe("StrongMailboxPassword!42");
+    expect(peekPendingAuthEmail()).toBe(EMAIL);
     expect(document.cookie).toBe("");
     expect(localStorage.length).toBe(0);
     expect(sessionStorage.length).toBe(0);
   });
 
   it("forgets the password once cleared", () => {
-    storePendingAuthPassword("StrongMailboxPassword!42");
+    storePendingAuthPassword("StrongMailboxPassword!42", EMAIL);
 
     clearPendingAuthPassword();
 
     expect(peekPendingAuthPassword()).toBeNull();
+    expect(peekPendingAuthEmail()).toBeNull();
   });
 
-  it("trims passwords before storing them", () => {
-    storePendingAuthPassword("  StrongMailboxPassword!42  ");
+  it("keeps no address without a password to pair it with", () => {
+    storePendingAuthPassword("", EMAIL);
 
-    expect(peekPendingAuthPassword()).toBe("StrongMailboxPassword!42");
+    expect(peekPendingAuthPassword()).toBeNull();
+    expect(peekPendingAuthEmail()).toBeNull();
+  });
+
+  it("keeps the exact password the server accepted, whitespace included", () => {
+    storePendingAuthPassword("  StrongMailboxPassword!42  ", EMAIL);
+
+    expect(peekPendingAuthPassword()).toBe("  StrongMailboxPassword!42  ");
+    expect(peekPendingAuthEmail()).toBe(EMAIL);
   });
 
   it("removes the 30-day password cookie and its key that earlier builds stored", () => {
@@ -54,7 +67,7 @@ describe("e2ee auth password cache", () => {
 
   it("clears the legacy copy whenever all passwords are cleared", () => {
     document.cookie = "solace_enc_pw=ciphertext; path=/";
-    storePendingAuthPassword("StrongMailboxPassword!42");
+    storePendingAuthPassword("StrongMailboxPassword!42", EMAIL);
 
     clearAuthPasswords();
 

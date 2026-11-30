@@ -1,3 +1,5 @@
+import { setEncryptionAccountVersion } from "@workspace/calendar-core";
+import { getAccountKeyVersion } from "@workspace/e2ee";
 import { bindMailSendOwner } from "@workspace/calendar-core";
 
 export interface ActiveE2eeSession {
@@ -24,12 +26,16 @@ export function getActiveE2eeSession(): ActiveE2eeSession | null {
 
 export function setActiveE2eeSession(session: ActiveE2eeSession): void {
   bindMailSendOwner(session.userId);
+  setEncryptionAccountVersion(
+    session ? getAccountKeyVersion(session.accountKey) : 0,
+  );
   activeE2eeSession = session;
   for (const listener of listeners) listener();
 }
 
 export function clearActiveE2eeSession(): void {
   bindMailSendOwner(null);
+  setEncryptionAccountVersion(0);
   activeE2eeSession = null;
   for (const listener of listeners) listener();
 }

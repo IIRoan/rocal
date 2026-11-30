@@ -1,5 +1,6 @@
 /** Better Auth's fetch with every password swapped for its auth key, so the API never receives a password. */
 
+import { encryptionProtocolHeaders } from "@workspace/calendar-core";
 import { FORGOT_PASSWORD_NOTICE } from "@workspace/calendar-core/product-info";
 
 type DeriveAuthKey = (password: string, email: string) => Promise<string>;
@@ -43,7 +44,9 @@ function parseBody(
   if (typeof body !== "string") return null;
   try {
     const parsed: unknown = JSON.parse(body);
-    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+    return typeof parsed === "object" &&
+      parsed !== null &&
+      !Array.isArray(parsed)
       ? { ...parsed }
       : null;
   } catch {
@@ -90,6 +93,15 @@ export function createAuthKeyFetch(
   fetchImpl: Fetch = (input, init) => fetch(input, init),
 ): Fetch {
   return async (input, init) => {
+    const headers = new Headers(
+      input instanceof Request ? input.headers : undefined,
+    );
+    for (const [name, value] of Object.entries(encryptionProtocolHeaders()))
+      headers.set(name, value);
+    new Headers(init?.headers).forEach((value, name) =>
+      headers.set(name, value),
+    );
+    init = { ...init, headers };
     const route = routeFor(input);
     const body = route ? parseBody(init?.body) : null;
     if (!route || !body) return fetchImpl(input, init);

@@ -52,10 +52,25 @@ async fn kit<C: ConnectionTrait>(
     user_recovery_kit::Entity::find_by_id(user_id).one(db).await
 }
 
-fn status_of(kit: Option<&user_recovery_kit::Model>) -> RecoveryKitStatus {
+pub(super) async fn has_legacy_kit<C: ConnectionTrait>(
+    db: &C,
+    user_id: &str,
+) -> Result<bool, sea_orm::DbErr> {
+    Ok(kit(db, user_id).await?.is_some_and(|kit| {
+        kit.key_version == 1
+            && !kit.wrapped_account_key.is_empty()
+            && !kit.wrapped_search_key.is_empty()
+    }))
+}
+
+fn status_of(kit: Option<&user_recovery_kit::Model>, generation: i32) -> RecoveryKitStatus {
+    let requires_renewal = kit.is_some_and(|kit| kit.key_version != generation);
     RecoveryKitStatus {
-        exists: kit.is_some(),
-        created_at: kit.map(|kit| instant::iso(kit.created_at)),
+        exists: kit.is_some() && !requires_renewal,
+        requires_renewal: requires_renewal.then_some(true),
+        created_at: kit
+            .filter(|_| !requires_renewal)
+            .map(|kit| instant::iso(kit.created_at)),
     }
 }
 
@@ -71,7 +86,27 @@ async fn notify(state: &AppState, to: &str, message: email::Message) {
 }
 
 pub async fn status(state: &AppState, user: &RouteUser) -> Result<RecoveryKitStatus, AppError> {
-    Ok(status_of(kit(&state.db, &user.id).await?.as_ref()))
+    Ok(status_of(
+        kit(&state.db, &user.id).await?.as_ref(),
+        service::account_key_version(&state.db, &user.id).await?,
+    ))
+}
+
+/// A fresh root cannot be recovered by any earlier kit; retain only its generation to request a replacement.
+pub(super) async fn retire<C: ConnectionTrait>(
+    db: &C,
+    user_id: &str,
+    generation: i32,
+) -> Result<(), sea_orm::DbErr> {
+    if let Some(kit) = kit(db, user_id).await? {
+        let mut retired = kit.into_active_model();
+        retired.auth_key_hash = Set("0".repeat(64));
+        retired.wrapped_account_key = Set(String::new());
+        retired.wrapped_search_key = Set(String::new());
+        retired.key_version = Set(generation);
+        retired.update(db).await?;
+    }
+    Ok(())
 }
 
 /// Replaces any earlier kit, which stops opening; the current password proves the caller is the owner, not just a session.
@@ -94,8 +129,8 @@ pub async fn store(
     let stored = store::credential_account(&state.db, &user.id)
         .await?
         .and_then(|account| account.password);
-    let verdict = match stored {
-        Some(stored) => password::verify(&stored, &request.current_password, &user.email)
+    let verdict = match stored.as_deref() {
+        Some(stored) => password::verify(stored, &request.current_password, &user.email)
             .await
             .map_err(AppError::internal)?,
         None => Verdict::Mismatch,
@@ -112,7 +147,22 @@ pub async fn store(
             ));
         }
     }
-    let kit = upsert(&state.db, &user.id, &request.recovery_auth_key, wrapped).await?;
+    let transaction = state.db.begin().await?;
+    super::migration::lock_account(&transaction, &user.id).await?;
+    let current = store::credential_account(&transaction, &user.id)
+        .await?
+        .and_then(|account| account.password);
+    if current != stored {
+        return Err(AppError::field("Incorrect password", "currentPassword"));
+    }
+    let generation = service::account_key_version(&transaction, &user.id).await?;
+    if wrapped.2 != generation {
+        return Err(AppError::Conflict(
+            "Sign in again before creating a recovery kit.".into(),
+        ));
+    }
+    let kit = upsert(&transaction, &user.id, &request.recovery_auth_key, wrapped).await?;
+    transaction.commit().await?;
     tracing::info!("Recovery kit stored");
     notify(
         state,
@@ -124,11 +174,11 @@ pub async fn store(
         ),
     )
     .await;
-    Ok(status_of(Some(&kit)))
+    Ok(status_of(Some(&kit), generation))
 }
 
-async fn upsert(
-    db: &DatabaseConnection,
+async fn upsert<C: ConnectionTrait>(
+    db: &C,
     user_id: &str,
     recovery_auth_key: &str,
     (wrapped_account_key, wrapped_search_key, key_version): (String, String, i32),
@@ -158,13 +208,16 @@ async fn upsert(
 }
 
 pub async fn remove(state: &AppState, user: &RouteUser) -> Result<SuccessMessage, AppError> {
+    let transaction = state.db.begin().await?;
+    super::migration::lock_account(&transaction, &user.id).await?;
     let deleted = user_recovery_kit::Entity::delete_by_id(&user.id)
-        .exec(&state.db)
+        .exec(&transaction)
         .await?
         .rows_affected;
     if deleted == 0 {
         return Err(AppError::NotFound("Recovery kit not found".into()));
     }
+    transaction.commit().await?;
     tracing::info!("Recovery kit removed");
     notify(
         state,
@@ -190,7 +243,14 @@ async fn verified<C: ConnectionTrait>(
     lock: bool,
 ) -> Result<Option<(user::Model, user_recovery_kit::Model)>, sea_orm::DbErr> {
     let presented = auth_key_hash(recovery_auth_key);
-    let user = store::find_user_by_email(db, &email.trim().to_lowercase()).await?;
+    let lookup = user::Entity::find().filter(user::Column::Email.eq(email.trim().to_lowercase()));
+    let user = if lock {
+        lookup.lock_exclusive()
+    } else {
+        lookup
+    }
+    .one(db)
+    .await?;
     // An unknown email still runs the kit lookup, so the response time says nothing about who has an account.
     let lookup = user_recovery_kit::Entity::find_by_id(user.as_ref().map_or("", |user| &user.id));
     let kit = if lock {
@@ -200,7 +260,13 @@ async fn verified<C: ConnectionTrait>(
     }
     .one(db)
     .await?;
-    let valid = is_auth_key(recovery_auth_key) && kit_matches(kit.as_ref(), &presented);
+    let generation =
+        service::account_key_version(db, user.as_ref().map_or("", |user| &user.id)).await?;
+    let valid = is_auth_key(recovery_auth_key)
+        && kit_matches(kit.as_ref(), &presented)
+        && kit
+            .as_ref()
+            .is_some_and(|kit| kit.key_version == generation);
     Ok(user.zip(kit).filter(|_| valid))
 }
 
@@ -253,6 +319,9 @@ pub async fn complete(
     let Some((user, kit)) = verified(&transaction, email, recovery_auth_key, true).await? else {
         return Ok(Completed::InvalidKit);
     };
+    if reset.envelope.key_version != kit.key_version {
+        return Ok(Completed::InvalidKit);
+    }
     let Some(credential) = store::credential_account(&transaction, &user.id).await? else {
         return Ok(Completed::NoCredential);
     };

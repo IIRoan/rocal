@@ -29,6 +29,11 @@ jest.mock("@workspace/calendar-client", () => ({
   upgradeStoredEncryption: () => mockUpgradeStoredEncryption(),
 }));
 
+const mockEnsureMailKeyUpgraded = jest.fn(async () => null);
+jest.mock("@/lib/mail/mail-vault-session", () => ({
+  ensureMailKeyUpgraded: () => mockEnsureMailKeyUpgraded(),
+}));
+
 jest.mock("@/lib/calendar-api-service", () => ({
   calendarApiService: {
     ensureDefaultCalendars: jest.fn(async () => false),
@@ -286,6 +291,26 @@ describe("E2eeBootstrap component", () => {
     await renderComponent();
 
     expect(mockUpgradeStoredEncryption).toHaveBeenCalledTimes(1);
+  });
+
+  it("starts the mail key upgrade in the background once this browser unlocks, on any page", async () => {
+    mockEnsureE2eeBootstrap.mockResolvedValue({
+      activated: true,
+      bootstrap: createBootstrap(),
+    });
+    let finish = () => {};
+    mockEnsureMailKeyUpgraded.mockImplementationOnce(
+      () => new Promise((resolve) => (finish = () => resolve(null))),
+    );
+
+    await renderComponent();
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(mockEnsureMailKeyUpgraded).toHaveBeenCalledTimes(1);
+    expect(mockUpgradeStoredEncryption).toHaveBeenCalledTimes(1);
+    finish();
   });
 
   it("removes the password copy earlier builds kept before running the bootstrap", async () => {

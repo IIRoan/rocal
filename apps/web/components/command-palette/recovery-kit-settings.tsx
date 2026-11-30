@@ -2,7 +2,10 @@
 
 import { useId, useReducer } from "react";
 import { Copy, Download, LifeBuoy, Printer, Trash2 } from "lucide-react";
-import { RECOVERY_KIT_NOTICE } from "@workspace/calendar-core/product-info";
+import {
+  RECOVERY_KIT_NOTICE,
+  RECOVERY_KIT_RENEWAL_NOTICE,
+} from "@workspace/calendar-core/product-info";
 import { Checkbox } from "@workspace/ui/components/ui/checkbox";
 import { useRecoveryKit } from "@/hooks/use-recovery-kit";
 import { InlineMessage } from "./account-settings-inline-message";
@@ -18,8 +21,18 @@ import { PALETTE_INPUT_CLASS } from "./palette-styles";
 
 type KitState =
   | { stage: "idle"; message: SectionMessage }
-  | { stage: "password"; password: string; pending: boolean; message: SectionMessage }
-  | { stage: "shown"; recoveryKey: string; saved: boolean; message: SectionMessage };
+  | {
+      stage: "password";
+      password: string;
+      pending: boolean;
+      message: SectionMessage;
+    }
+  | {
+      stage: "shown";
+      recoveryKey: string;
+      saved: boolean;
+      message: SectionMessage;
+    };
 
 type KitAction =
   | { type: "open" }
@@ -38,17 +51,32 @@ function reducer(state: KitState, action: KitAction): KitState {
     case "open":
       return { stage: "password", password: "", pending: false, message: null };
     case "password":
-      return state.stage === "password" ? { ...state, password: action.value } : state;
+      return state.stage === "password"
+        ? { ...state, password: action.value }
+        : state;
     case "submit":
-      return state.stage === "password" ? { ...state, pending: true, message: null } : state;
+      return state.stage === "password"
+        ? { ...state, pending: true, message: null }
+        : state;
     case "fail":
       return state.stage === "password"
-        ? { ...state, pending: false, message: { kind: "error", text: action.text } }
+        ? {
+            ...state,
+            pending: false,
+            message: { kind: "error", text: action.text },
+          }
         : { ...state, message: { kind: "error", text: action.text } };
     case "created":
-      return { stage: "shown", recoveryKey: action.recoveryKey, saved: false, message: null };
+      return {
+        stage: "shown",
+        recoveryKey: action.recoveryKey,
+        saved: false,
+        message: null,
+      };
     case "saved":
-      return state.stage === "shown" ? { ...state, saved: action.value } : state;
+      return state.stage === "shown"
+        ? { ...state, saved: action.value }
+        : state;
     case "notice":
       return { ...state, message: action.message };
     case "close":
@@ -62,7 +90,9 @@ function kitText(recoveryKey: string): string {
 
 /** Hands the key to the browser's save dialog; nothing is written by the app itself. */
 function downloadKit(recoveryKey: string) {
-  const url = URL.createObjectURL(new Blob([kitText(recoveryKey)], { type: "text/plain" }));
+  const url = URL.createObjectURL(
+    new Blob([kitText(recoveryKey)], { type: "text/plain" }),
+  );
   const link = document.createElement("a");
   link.href = url;
   link.download = "solace-recovery-kit.txt";
@@ -91,12 +121,18 @@ function printKit(recoveryKey: string) {
   window.print();
 }
 
-function statusText(status: ReturnType<typeof useRecoveryKit>["status"]): string {
+function statusText(
+  status: ReturnType<typeof useRecoveryKit>["status"],
+): string {
   if (status.isPending) return "Checking…";
   if (status.isError) return "Unable to check. Try again later.";
-  if (!status.data.exists) return "Not set up. Without one, a forgotten password needs support.";
+  if (status.data.requiresRenewal) return RECOVERY_KIT_RENEWAL_NOTICE;
+  if (!status.data.exists)
+    return "Not set up. Without one, a forgotten password needs support.";
   const created = status.data.createdAt;
-  return created ? `Created ${new Date(created).toISOString().slice(0, 10)}` : "Set up";
+  return created
+    ? `Created ${new Date(created).toISOString().slice(0, 10)}`
+    : "Set up";
 }
 
 function ShownKit({
@@ -110,8 +146,16 @@ function ShownKit({
 }) {
   const copy = () => {
     navigator.clipboard.writeText(recoveryKey).then(
-      () => dispatch({ type: "notice", message: { kind: "success", text: "Recovery key copied." } }),
-      () => dispatch({ type: "fail", text: "Copy failed. Select the key and copy it yourself." }),
+      () =>
+        dispatch({
+          type: "notice",
+          message: { kind: "success", text: "Recovery key copied." },
+        }),
+      () =>
+        dispatch({
+          type: "fail",
+          text: "Copy failed. Select the key and copy it yourself.",
+        }),
     );
   };
 
@@ -123,7 +167,9 @@ function ShownKit({
       >
         {recoveryKey}
       </p>
-      <p className="mt-2 text-[13px] leading-[130%] text-muted-foreground">{RECOVERY_KIT_NOTICE}</p>
+      <p className="mt-2 text-[13px] leading-[130%] text-muted-foreground">
+        {RECOVERY_KIT_NOTICE}
+      </p>
       <div className="mt-2 flex flex-wrap gap-2">
         <PaletteButton onClick={copy}>
           <Copy className="size-3.5" aria-hidden="true" />
@@ -141,7 +187,9 @@ function ShownKit({
       <label className="mt-3 flex items-start gap-2 text-[13px] text-foreground">
         <Checkbox
           checked={saved}
-          onCheckedChange={(value) => dispatch({ type: "saved", value: value === true })}
+          onCheckedChange={(value) =>
+            dispatch({ type: "saved", value: value === true })
+          }
           aria-label="I saved my recovery key"
         />
         I saved my recovery key somewhere safe.
@@ -151,7 +199,10 @@ function ShownKit({
           variant="primary"
           disabled={!saved}
           onClick={() =>
-            dispatch({ type: "close", message: { kind: "success", text: "Recovery kit ready." } })
+            dispatch({
+              type: "close",
+              message: { kind: "success", text: "Recovery kit ready." },
+            })
           }
         >
           Done
@@ -177,14 +228,20 @@ export function RecoveryKitSettings() {
     dispatch({ type: "submit" });
     create(state.password).then(
       (recoveryKey) => dispatch({ type: "created", recoveryKey }),
-      (error: unknown) => dispatch({ type: "fail", text: getAccountSettingsErrorMessage(error) }),
+      (error: unknown) =>
+        dispatch({ type: "fail", text: getAccountSettingsErrorMessage(error) }),
     );
   };
 
   const removeKit = () => {
     remove.mutateAsync().then(
-      () => dispatch({ type: "notice", message: { kind: "success", text: "Recovery kit removed." } }),
-      (error: unknown) => dispatch({ type: "fail", text: getAccountSettingsErrorMessage(error) }),
+      () =>
+        dispatch({
+          type: "notice",
+          message: { kind: "success", text: "Recovery kit removed." },
+        }),
+      (error: unknown) =>
+        dispatch({ type: "fail", text: getAccountSettingsErrorMessage(error) }),
     );
   };
 
@@ -195,7 +252,9 @@ export function RecoveryKitSettings() {
         <>
           <PaletteNavRow
             icon={LifeBuoy}
-            label={status.data?.exists ? "Create a new recovery kit" : "Recovery kit"}
+            label={
+              status.data?.exists ? "Create a new recovery kit" : "Recovery kit"
+            }
             description={statusText(status)}
             onClick={() => dispatch({ type: "open" })}
           />
@@ -222,7 +281,9 @@ export function RecoveryKitSettings() {
               id={`${fieldId}-current`}
               type="password"
               value={state.password}
-              onChange={(event) => dispatch({ type: "password", value: event.target.value })}
+              onChange={(event) =>
+                dispatch({ type: "password", value: event.target.value })
+              }
               autoComplete="current-password"
               disabled={state.pending}
               className={PALETTE_INPUT_CLASS}
@@ -236,14 +297,22 @@ export function RecoveryKitSettings() {
             >
               Cancel
             </PaletteButton>
-            <PaletteButton type="submit" variant="primary" loading={state.pending}>
+            <PaletteButton
+              type="submit"
+              variant="primary"
+              loading={state.pending}
+            >
               Create recovery kit
             </PaletteButton>
           </PaletteFormActions>
         </form>
       ) : null}
       {state.stage === "shown" ? (
-        <ShownKit recoveryKey={state.recoveryKey} saved={state.saved} dispatch={dispatch} />
+        <ShownKit
+          recoveryKey={state.recoveryKey}
+          saved={state.saved}
+          dispatch={dispatch}
+        />
       ) : null}
     </div>
   );

@@ -93,7 +93,7 @@ describe("resolveSenderVerificationKey", () => {
   it("returns undefined for external senders", async () => {
     const key = await resolveSenderVerificationKey(
       createRuntime(),
-      "friend@gmail.com",
+      "friend@example.com",
     );
 
     expect(key).toBeUndefined();
@@ -180,6 +180,7 @@ describe("decryptEncryptedMessage", () => {
       "bob-public-key",
       undefined,
       "bob@solace.onl",
+      false,
     );
   });
 
@@ -201,6 +202,34 @@ describe("decryptEncryptedMessage", () => {
       "bob-public-key",
       undefined,
       "bob@solace.onl",
+      false,
+    );
+  });
+
+  it("lets only this account's own mail verify with its earlier keys, even when another sender is pinned to the same key", async () => {
+    (classifyMessageEncryption as jest.Mock).mockReturnValue("inline_pgp");
+    (ensureVaultLoaded as jest.Mock).mockResolvedValue({
+      vault: { publicKeyArmored: "self-public-key" },
+    });
+    (getRecipientKey as jest.Mock).mockResolvedValue({
+      publicKeyArmored: "self-public-key",
+    });
+    const runtime = createRuntime();
+
+    await decryptEncryptedMessage(runtime, {
+      id: "own",
+      from: [{ email: "alice@solace.onl" }],
+    } as JmapEmailMessage);
+    await decryptEncryptedMessage(runtime, {
+      id: "other",
+      from: [{ email: "bob@solace.onl" }],
+    } as JmapEmailMessage);
+
+    expect(decryptMailMessage).toHaveBeenNthCalledWith(
+      1, runtime, "own", "-----BEGIN PGP MESSAGE-----", "self-public-key", undefined, "alice@solace.onl", true,
+    );
+    expect(decryptMailMessage).toHaveBeenNthCalledWith(
+      2, runtime, "other", "-----BEGIN PGP MESSAGE-----", "self-public-key", undefined, "bob@solace.onl", false,
     );
   });
 });

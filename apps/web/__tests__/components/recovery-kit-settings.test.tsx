@@ -3,19 +3,25 @@
 import React, { act } from "react";
 import { afterEach, beforeEach, expect, it, jest } from "@jest/globals";
 import { createRoot, type Root } from "react-dom/client";
-import { RECOVERY_KIT_NOTICE } from "@workspace/calendar-core/product-info";
+import {
+  RECOVERY_KIT_NOTICE,
+  RECOVERY_KIT_RENEWAL_NOTICE,
+} from "@workspace/calendar-core/product-info";
 import { RecoveryKitSettings } from "../../components/command-palette/recovery-kit-settings";
 
 const MOCK_RECOVERY_KEY = "ABCD-EFGH-JKMN-PQRS-TVWX-YZ01-2345-6789";
+let mockRequiresRenewal = false;
 const mockCreate = jest.fn(async (_password: string) => MOCK_RECOVERY_KEY);
 
-jest.mock("lucide-react", () =>
-  new Proxy({}, { get: () => () => null }),
-);
+jest.mock("lucide-react", () => new Proxy({}, { get: () => () => null }));
 
 jest.mock("../../hooks/use-recovery-kit", () => ({
   useRecoveryKit: () => ({
-    status: { isPending: false, isError: false, data: { exists: false } },
+    status: {
+      isPending: false,
+      isError: false,
+      data: { exists: false, requiresRenewal: mockRequiresRenewal },
+    },
     create: mockCreate,
     remove: { isPending: false, mutateAsync: jest.fn() },
   }),
@@ -29,6 +35,7 @@ let container: HTMLDivElement;
 let root: Root;
 
 beforeEach(async () => {
+  mockRequiresRenewal = false;
   mockCreate.mockClear();
   container = document.createElement("div");
   document.body.appendChild(container);
@@ -58,12 +65,14 @@ it("shows a new key once behind the current password, and keeps it only until sa
   expect(container.textContent).toContain("Not set up");
 
   await click(button("Recovery kit"));
-  const password = container.querySelector<HTMLInputElement>("input[type='password']");
+  const password = container.querySelector<HTMLInputElement>(
+    "input[type='password']",
+  );
   await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
-      password,
-      "current-secret-pw",
-    );
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      "value",
+    )?.set?.call(password, "current-secret-pw");
     password?.dispatchEvent(new Event("input", { bubbles: true }));
   });
   await act(async () => {
@@ -98,4 +107,10 @@ it("asks for the password before creating anything", async () => {
   expect(container.querySelector("[role='alert']")?.textContent).toBe(
     "Enter your current password.",
   );
+});
+
+it("asks for a fresh kit after the encryption keys change", async () => {
+  mockRequiresRenewal = true;
+  await act(async () => root.render(<RecoveryKitSettings />));
+  expect(container.textContent).toContain(RECOVERY_KIT_RENEWAL_NOTICE);
 });

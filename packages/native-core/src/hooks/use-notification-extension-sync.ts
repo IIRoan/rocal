@@ -9,15 +9,16 @@ import { API_BASE_URL } from "../lib/constants";
 import {
   clearNotificationExtensionSecrets,
   writeNotificationExtensionKey,
+  writeNotificationExtensionKeyRing,
   writeNotificationExtensionMailAuth,
   writeNotificationExtensionReminderFormat,
 } from "../lib/notification-extension-store";
-import { exportNotificationKey } from "../lib/notification-title-crypto";
+import { exportNotificationKeyRing } from "../lib/notification-title-crypto";
 import { getSessionCookieAsync } from "../lib/session-cookie";
 
-async function syncMailAuth(): Promise<void> {
+async function syncMailAuth(isCurrent: () => boolean): Promise<void> {
   const cookie = await getSessionCookieAsync();
-  if (!cookie) {
+  if (!cookie || !isCurrent()) {
     return;
   }
   await writeNotificationExtensionMailAuth({
@@ -40,7 +41,7 @@ export function useNotificationExtensionSync({
   mailAuth,
   notificationKey,
 }: NotificationExtensionSecrets): void {
-  const { isAuthenticated, isLoading } = useAuth();
+  const { isAuthenticated, isLoading, user } = useAuth();
   const { isEnabled, isReady, runWithAccountKey } = useE2ee();
   const timeZone = useUserTimezone();
   const timeFormat = useUserTimeFormat();
@@ -58,14 +59,19 @@ export function useNotificationExtensionSync({
       return;
     }
 
-    void syncMailAuth().catch(() => undefined);
+    let cancelled = false;
+    const isCurrent = () => !cancelled;
+    void syncMailAuth(isCurrent).catch(() => undefined);
     const subscription = AppState.addEventListener("change", (state) => {
       if (state === "active") {
-        void syncMailAuth().catch(() => undefined);
+        void syncMailAuth(isCurrent).catch(() => undefined);
       }
     });
-    return () => subscription.remove();
-  }, [isAuthenticated, isLoading, mailAuth]);
+    return () => {
+      cancelled = true;
+      subscription.remove();
+    };
+  }, [isAuthenticated, isLoading, mailAuth, user?.id]);
 
   useEffect(() => {
     if (
@@ -79,22 +85,32 @@ export function useNotificationExtensionSync({
     }
     let cancelled = false;
     void runWithAccountKey(async (accountKey) => {
-      const exportedKey = await exportNotificationKey(accountKey);
-      if (!cancelled) {
-        await writeNotificationExtensionKey(exportedKey);
+      const keys = await exportNotificationKeyRing(accountKey);
+      const current = keys[0];
+      if (!cancelled && current) {
+        await writeNotificationExtensionKeyRing(keys);
+        if (!cancelled) await writeNotificationExtensionKey(current);
       }
     }).catch(() => undefined);
     return () => {
       cancelled = true;
     };
-  }, [isAuthenticated, isEnabled, isReady, notificationKey, runWithAccountKey]);
+  }, [
+    isAuthenticated,
+    isEnabled,
+    isReady,
+    notificationKey,
+    runWithAccountKey,
+    user?.id,
+  ]);
 
   useEffect(() => {
     if (!notificationKey || Platform.OS !== "ios" || !isAuthenticated) {
       return;
     }
-    void writeNotificationExtensionReminderFormat({ timeZone, timeFormat }).catch(
-      () => undefined,
-    );
+    void writeNotificationExtensionReminderFormat({
+      timeZone,
+      timeFormat,
+    }).catch(() => undefined);
   }, [isAuthenticated, notificationKey, timeFormat, timeZone]);
 }

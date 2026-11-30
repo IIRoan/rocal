@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, jest } from "@jest/globals";
+import { setEncryptionAccountVersion } from "@workspace/calendar-core";
 import { createMailOAuthTokenManager } from "../../lib/mail/oauth-client";
 
 describe("mail token invalidation", () => {
@@ -6,6 +7,7 @@ describe("mail token invalidation", () => {
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
+    setEncryptionAccountVersion(0);
   });
 
   it("rejects a late token after clear and preserves the new in-flight request", async () => {
@@ -45,5 +47,27 @@ describe("mail token invalidation", () => {
     await expect(newRequest).resolves.toBe("new-token");
     await expect(concurrentRequest).resolves.toBe("new-token");
     await expect(manager.getAccessToken()).resolves.toBe("new-token");
+  });
+
+  it("asks for a token as an app that reads the current account key", async () => {
+    setEncryptionAccountVersion(2);
+    const fetcher = jest
+      .fn<(input: string, init?: RequestInit) => Promise<Response>>()
+      .mockResolvedValue(Response.json({ access_token: "token", expires_in: 3600 }));
+    globalThis.fetch = Object.assign(fetcher, {
+      preconnect: originalFetch.preconnect,
+    });
+    const manager = createMailOAuthTokenManager({
+      mailTokenEndpoint: "https://fixture.test/mail-token",
+    });
+    await expect(manager.getAccessToken()).resolves.toBe("token");
+    expect(fetcher).toHaveBeenCalledWith("https://fixture.test/mail-token", {
+      method: "GET",
+      credentials: "include",
+      headers: {
+        "x-solace-encryption-version": "2",
+        "x-solace-account-key-version": "2",
+      },
+    });
   });
 });

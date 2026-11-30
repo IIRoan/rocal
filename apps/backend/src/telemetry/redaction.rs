@@ -76,17 +76,17 @@ mod tests {
     #[test]
     fn free_text_loses_emails_and_urls() {
         assert_eq!(
-            redact_pii("mail roan@example.com, see https://solace.onl/x?y=1 with Bearer abc.def"),
+            redact_pii("mail avery@example.com, see https://solace.onl/x?y=1 with Bearer abc.def"),
             "mail [email], see [url] with Bearer [redacted]"
         );
-        assert_eq!(redact_pii("key roan%40example.com"), "key [email]");
+        assert_eq!(redact_pii("key avery%40example.com"), "key [email]");
     }
 
     #[test]
     fn request_urls_lose_their_query() {
         assert_eq!(
             sanitize_request_url(
-                "https://api.solace.onl/api/mail/keys/roan%40example.com?q=secret"
+                "https://api.solace.onl/api/mail/keys/avery%40example.com?q=secret"
             ),
             "https://api.solace.onl/api/mail/keys/[email]?[redacted]"
         );
@@ -99,10 +99,10 @@ mod tests {
 
     #[test]
     fn log_refs_are_stable_and_opaque() {
-        let reference = log_ref(" Roan@Example.com ");
-        assert_eq!(reference, log_ref("roan@example.com"));
+        let reference = log_ref(" Avery@Example.com ");
+        assert_eq!(reference, log_ref("avery@example.com"));
         assert_eq!(reference.len(), 12);
-        assert!(!reference.contains("roan"));
+        assert!(!reference.contains("avery"));
         assert_eq!(log_ref("  "), "empty");
     }
 }

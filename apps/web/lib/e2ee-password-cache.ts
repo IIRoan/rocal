@@ -4,22 +4,30 @@ const LEGACY_FRESH_SIGN_IN_KEY = "solace:enc-fresh-sign-in";
 
 /** Memory only and never persisted: the login page opens the keys with it before it navigates away. */
 let pendingAuthPassword: string | null = null;
+/** The address that password signed in with, so a first envelope can prove it is wrapped with the sign-in password. */
+let pendingAuthEmail: string | null = null;
 
-export function storePendingAuthPassword(password: string): void {
-  const trimmed = password.trim();
-  pendingAuthPassword = trimmed || null;
+/** Kept exactly as the server accepted it, whitespace included, so the envelope and its enrollment proof use the same password. */
+export function storePendingAuthPassword(password: string, email: string): void {
+  pendingAuthPassword = password || null;
+  pendingAuthEmail = pendingAuthPassword ? email : null;
 }
 
 export function peekPendingAuthPassword(): string | null {
   return pendingAuthPassword;
 }
 
+export function peekPendingAuthEmail(): string | null {
+  return pendingAuthEmail;
+}
+
 export function clearPendingAuthPassword(): void {
   pendingAuthPassword = null;
+  pendingAuthEmail = null;
 }
 
 export function clearAuthPasswords(): void {
-  pendingAuthPassword = null;
+  clearPendingAuthPassword();
   clearLegacyRememberedPassword();
 }
 

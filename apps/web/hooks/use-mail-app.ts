@@ -73,6 +73,7 @@ import { useRecentContacts } from "@/hooks/use-recent-contacts";
 import { useSimpleLoginAliasAction } from "@/hooks/use-simplelogin-alias-action";
 import { useMailUnsubscribeAction } from "@/hooks/use-mail-unsubscribe-action";
 import {
+  getActiveE2eeSession,
   hasActiveE2eeSession,
   subscribeActiveE2eeSession,
 } from "@/lib/e2ee-session";
@@ -84,12 +85,19 @@ import {
   clearMailOpenPrefetch,
   ensureMailOpenPrefetch,
 } from "@/lib/mail/mail-open-prefetch";
+import { deleteStoredDerivedVaultKey } from "@/lib/mail/derived-vault-key-storage";
 import {
-  deleteStoredDerivedVaultKey,
-  getStoredDerivedVaultKey,
-  putStoredDerivedVaultKey,
-} from "@/lib/mail/derived-vault-key-storage";
-import { unwrapVaultSecret } from "@/lib/mail/vault-secret";
+  loadMailVaultBackup,
+  ensureMailKeyUpgraded,
+  openMailVaultBackup,
+  openNewerUpgradedVault,
+  previousPrivateKeysArmored,
+  recheckMailKeyUpgrade,
+  saveMailVaultLabels,
+  subscribeMailKeyUpgrade,
+  type OpenedWebMailVault,
+} from "@/lib/mail/mail-vault-session";
+import { MAIL_PQ_VAULT_VERSION } from "@workspace/calendar-core/mail-key-rotation";
 import {
   getPrimaryMailAccountId,
   StalwartJmapClient,
@@ -144,15 +152,6 @@ import {
   resolveInlinePgpArmoredCiphertext,
 } from "@/lib/mail/message-security";
 import { listCalendarAttachmentCandidates } from "@/lib/mail/calendar-invite";
-import {
-  unlockEncryptedMailVault,
-  unlockEncryptedMailVaultWithDerivedKey,
-  createEncryptedMailVault,
-} from "@/lib/mail/vault-crypto";
-import {
-  getStoredMailVault,
-  putStoredMailVault,
-} from "@/lib/mail/vault-storage";
 import { mailCryptoWorkerClient } from "@/lib/mail/worker-client";
 import type {
   JmapEmailMessage,
@@ -194,69 +193,6 @@ export type { ActiveMailboxState } from "@/lib/mail/mail-app-helpers";
 type MailAdvanceOptions = { advanceTo?: string | null };
 
 const log = createLogger("mail-app");
-
-/** The account's vault backup, preferring the server copy and caching it on this device. */
-async function loadMailVaultBackup(
-  email: string,
-): Promise<MailVaultBackupRecord> {
-  const [remoteBackup, localBackup] = await Promise.all([
-    mailDemoApiService.getAccountVaultBackup().catch(() => null),
-    getStoredMailVault(email),
-  ]);
-  if (remoteBackup) {
-    await putStoredMailVault(remoteBackup);
-    return remoteBackup;
-  }
-  if (!localBackup) {
-    throw new Error("No encrypted vault backup found for this mailbox.");
-  }
-  return localBackup;
-}
-
-/** Opens the vault with the passphrase sealed to the user's E2EE account key, so only their signed-in device can. */
-async function unlockMailVaultBackup(
-  backup: MailVaultBackupRecord,
-  accountUserId: string | null | undefined,
-): Promise<{ unlockedVault: UserKeyVault; effectivePassphrase: string }> {
-  if (!backup.wrappedSecret) {
-    throw new Error(
-      "This mail vault is not sealed to your encryption key and cannot be opened.",
-    );
-  }
-  const sealedSecret = await unwrapVaultSecret(backup.wrappedSecret);
-  if (!sealedSecret) {
-    throw new Error(
-      "Your encryption keys are not unlocked on this device. Sign in with your email password, then try again.",
-    );
-  }
-
-  const cachedDerivedKey = accountUserId
-    ? await getStoredDerivedVaultKey(accountUserId).catch(() => null)
-    : null;
-  const cachedVault = cachedDerivedKey
-    ? await unlockEncryptedMailVaultWithDerivedKey(
-        backup.encryptedVaultB64,
-        cachedDerivedKey,
-      ).catch(() => null)
-    : null;
-  const unlockedVault =
-    cachedVault ??
-    (await unlockEncryptedMailVault(
-      backup.encryptedVaultB64,
-      sealedSecret,
-      backup.kdfParams,
-      (key) => {
-        if (!accountUserId) return;
-        void Promise.resolve(
-          putStoredDerivedVaultKey(accountUserId, key),
-        ).catch(() => undefined);
-      },
-    ));
-  if (!unlockedVault) {
-    throw new Error("Failed to unlock mail vault.");
-  }
-  return { unlockedVault, effectivePassphrase: sealedSecret };
-}
 
 function bumpAutoReadNonce(
   nonces: Map<string, number>,
@@ -1039,6 +975,7 @@ export function useMailApp() {
           armoredMessage,
           senderEmail: selectedMessage.from?.[0]?.email ?? undefined,
           senderPublicKeyArmored: verification.senderPublicKeyArmored,
+          senderIsSelf: verification.senderKeyTrustState?.kind === "self",
           expectedVaultFingerprint: verificationContext.fingerprint,
         });
         if (isCancelled()) return;
@@ -1447,8 +1384,12 @@ export function useMailApp() {
       // JMAP bootstrap only needs the session, so overlap it with vault unlock to keep argon2/AES off the critical path.
       const bootstrapPromise = client.bootstrapMailboxState(jmapSession);
 
-      const { unlockedVault, effectivePassphrase } =
-        await unlockMailVaultBackup(backup, accountUserId);
+      // The key upgrade runs in the background; the inbox opens with the stored keys and reloads when it lands.
+      const opened = await openMailVaultBackup(backup, accountUserId);
+      ensureMailKeyUpgraded().catch((error: unknown) => {
+        log.warn("Background mail key upgrade did not start", { error });
+      });
+      const { vault: unlockedVault, passphrase: effectivePassphrase } = opened;
 
       const bootstrap = await bootstrapPromise;
       const {
@@ -1489,6 +1430,7 @@ export function useMailApp() {
           privateKeyArmored: unlockedVault.encryptedPrivateKeyArmored,
           privateKeyPassphrase: effectivePassphrase,
           publicKeyArmored: unlockedVault.publicKeyArmored,
+          previousPrivateKeysArmored: previousPrivateKeysArmored(unlockedVault),
           ownerUserId: unlockedVault.userId,
           ownAddresses: collectOwnMailAddresses([email, unlockedVault.email, jmapSession.username, ...identities.map((identity) => identity.email)]),
         }),
@@ -1519,6 +1461,7 @@ export function useMailApp() {
         pickerIdentities: capIdentitiesForPicker(identities, mailServerPolicy),
         messages,
         unlockedVault,
+        storedVault: opened.stored,
         accountEncryptedAtRest: isMailAccountEncryptedAtRest(accountSettings),
         email,
         selectedMailboxId: initialMailboxId,
@@ -1567,6 +1510,75 @@ export function useMailApp() {
     mailboxOpenEpoch,
     session?.user,
   ]);
+
+  const applyUpgradedVault = useEffectEvent(
+    async (upgraded: OpenedWebMailVault) => {
+      const mailbox = activeMailbox;
+      const encryptionSession = getActiveE2eeSession();
+      // React may still hold the previous account's mailbox after the active encryption session switched.
+      if (
+        !mailbox ||
+        !encryptionSession ||
+        upgraded.vault.userId !== encryptionSession.userId ||
+        upgraded.vault.userId !== mailbox.unlockedVault.userId ||
+        upgraded.vault.publicKeyFingerprint ===
+          mailbox.unlockedVault.publicKeyFingerprint
+      )
+        return;
+      await mailCryptoWorkerClient.loadVault({
+        privateKeyArmored: upgraded.vault.encryptedPrivateKeyArmored,
+        privateKeyPassphrase: upgraded.passphrase,
+        publicKeyArmored: upgraded.vault.publicKeyArmored,
+        previousPrivateKeysArmored: previousPrivateKeysArmored(upgraded.vault),
+        ownerUserId: upgraded.vault.userId,
+        ownAddresses: collectOwnMailAddresses([
+          mailbox.email,
+          upgraded.vault.email,
+          mailbox.session.username,
+          ...mailbox.identities.map((identity) => identity.email),
+        ]),
+      });
+      // A sign-out or account switch during the reload must not hand this account's keys to the next mailbox.
+      if (getActiveE2eeSession() !== encryptionSession) return;
+      setActiveMailbox((current) =>
+        current?.unlockedVault.userId === upgraded.vault.userId &&
+        current.email === mailbox.email
+          ? {
+              ...current,
+              unlockedVault: upgraded.vault,
+              storedVault: upgraded.stored,
+            }
+          : current,
+      );
+      setLoginPassword(upgraded.passphrase);
+    },
+  );
+
+  const reopenUpgradedVault = useEffectEvent(async () => {
+    const mailbox = activeMailbox;
+    if (!mailbox) return;
+    const upgraded = await openNewerUpgradedVault(
+      mailbox.storedVault,
+      mailbox.unlockedVault.userId,
+    );
+    if (upgraded) await applyUpgradedVault(upgraded);
+  });
+
+  const hasActiveMailbox = activeMailbox !== null;
+  useEffect(() => {
+    if (!hasActiveMailbox) return;
+    const reportReloadFailure = (error: unknown) => {
+      log.warn("Could not load the upgraded mail keys", { error });
+    };
+    const unsubscribe = subscribeMailKeyUpgrade((upgraded) => {
+      (upgraded ? applyUpgradedVault(upgraded) : reopenUpgradedVault()).catch(
+        reportReloadFailure,
+      );
+    });
+    // An upgrade that finished before this subscription, here or on another device, is picked up from the stored vault.
+    recheckMailKeyUpgrade().catch(reportReloadFailure);
+    return unsubscribe;
+  }, [hasActiveMailbox]);
 
   const refreshActiveMailboxPolicy = async (
     mailbox: ActiveMailboxState,
@@ -3155,6 +3167,13 @@ export function useMailApp() {
 
   const handleRealtimeSync = (result: MailSyncResponse) => {
     const calendarImport = result.calendarImport;
+    if (
+      (activeMailboxRef.current?.storedVault.vaultVersion ??
+        MAIL_PQ_VAULT_VERSION) < MAIL_PQ_VAULT_VERSION
+    )
+      recheckMailKeyUpgrade().catch((error: unknown) => {
+        log.warn("Mail key upgrade recheck failed", { error });
+      });
     const keywordGuard = keywordReconciliation.guardSnapshot(
       result.accountId,
       result.email.records,
@@ -3442,28 +3461,24 @@ export function useMailApp() {
     }
   };
 
-  const saveLabelsToVault = async (updatedLabels: LabelDef[]) => {
+  const saveLabelsToVault = async (
+    change: (labels: LabelDef[]) => LabelDef[],
+  ) => {
     if (!activeMailbox || !loginPassword) return;
-    const updatedVault: UserKeyVault = {
-      ...activeMailbox.unlockedVault,
-      labels: updatedLabels,
-    };
-    const encrypted = await createEncryptedMailVault(
-      updatedVault,
-      loginPassword,
-    );
+    const saved = await saveMailVaultLabels({
+      opened: {
+        vault: activeMailbox.unlockedVault,
+        passphrase: loginPassword,
+        stored: activeMailbox.storedVault,
+      },
+      change,
+      accountUserId: session?.user?.id,
+    });
     setActiveMailbox((cur) =>
-      cur ? { ...cur, unlockedVault: updatedVault } : cur,
+      cur
+        ? { ...cur, unlockedVault: saved.vault, storedVault: saved.stored }
+        : cur,
     );
-    await putStoredMailVault({
-      email: activeMailbox.email,
-      vaultVersion: updatedVault.vaultVersion,
-      ...encrypted,
-    });
-    await mailDemoApiService.upsertAccountVaultBackup({
-      vaultVersion: updatedVault.vaultVersion,
-      ...encrypted,
-    });
   };
 
   const handleCreateLabel = async (
@@ -3472,12 +3487,8 @@ export function useMailApp() {
   ): Promise<LabelDef | null> => {
     if (!activeMailbox) return null;
     const newLabel: LabelDef = { id: crypto.randomUUID(), name, color };
-    const updatedLabels = [
-      ...(activeMailbox.unlockedVault.labels ?? []),
-      newLabel,
-    ];
     try {
-      await saveLabelsToVault(updatedLabels);
+      await saveLabelsToVault((labels) => [...labels, newLabel]);
       return newLabel;
     } catch (error) {
       log.error("Failed to create label", error);
@@ -3488,11 +3499,10 @@ export function useMailApp() {
 
   const handleDeleteLabel = async (labelId: string) => {
     if (!activeMailbox) return;
-    const updatedLabels = (activeMailbox.unlockedVault.labels ?? []).filter(
-      (l) => l.id !== labelId,
-    );
     try {
-      await saveLabelsToVault(updatedLabels);
+      await saveLabelsToVault((labels) =>
+        labels.filter((label) => label.id !== labelId),
+      );
     } catch (error) {
       log.error("Failed to delete label", error);
       toast.error("Could not delete the label.");
@@ -3504,14 +3514,14 @@ export function useMailApp() {
     updates: { name: string; color: string },
   ): Promise<void> => {
     if (!activeMailbox) return;
-    const updatedLabels = (activeMailbox.unlockedVault.labels ?? []).map(
-      (label) =>
-        label.id === labelId
-          ? { ...label, name: updates.name, color: updates.color }
-          : label,
-    );
     try {
-      await saveLabelsToVault(updatedLabels);
+      await saveLabelsToVault((labels) =>
+        labels.map((label) =>
+          label.id === labelId
+            ? { ...label, name: updates.name, color: updates.color }
+            : label,
+        ),
+      );
     } catch (error) {
       log.error("Failed to update label", error);
       toast.error("Could not update the label.");

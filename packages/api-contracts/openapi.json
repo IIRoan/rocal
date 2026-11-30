@@ -622,6 +622,56 @@
         }
       }
     },
+    "/api/e2ee/migrate": {
+      "put": {
+        "tags": [
+          "E2EE"
+        ],
+        "summary": "Commits a new account-key generation over the legacy envelope the client opened.",
+        "operationId": "migrateE2eeAccountKeys",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MigrateAccountKeysRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasswordEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/e2ee/migration": {
+      "get": {
+        "tags": [
+          "E2EE"
+        ],
+        "summary": "The caller's completed migration state; no account identifiers or content are returned.",
+        "operationId": "getEncryptionMigrationStatus",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EncryptionMigrationStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/e2ee/password": {
       "put": {
         "tags": [
@@ -1761,6 +1811,26 @@
         }
       }
     },
+    "/api/mail/account/append-encryption/disable": {
+      "post": {
+        "tags": [
+          "Mail"
+        ],
+        "summary": "Turns off Stalwart's encrypt-on-append for the caller's mailbox, keeping its current key; serialized with key rotation.",
+        "operationId": "disableMailAppendEncryption",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuccessMessage"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/mail/account/bootstrap": {
       "post": {
         "tags": [
@@ -1773,6 +1843,36 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/MailBootstrapRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailSignup"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/mail/account/key-rotation": {
+      "post": {
+        "tags": [
+          "Mail"
+        ],
+        "summary": "Stores the vault holding the caller's new post-quantum key, then makes that key the mailbox's encryption key; a retry resumes.",
+        "operationId": "rotateMailKey",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MailKeyRotationRequest"
               }
             }
           },
@@ -3915,6 +4015,9 @@
                 "type": "null"
               }
             ]
+          },
+          "recoveryKitRequired": {
+            "type": "boolean"
           }
         }
       },
@@ -4403,6 +4506,32 @@
           },
           "updatedAt": {
             "$ref": "#/components/schemas/Timestamp"
+          }
+        }
+      },
+      "EncryptionMigrationStatus": {
+        "type": "object",
+        "description": "Migration progress derived from committed key generations and activated mailbox encryption.",
+        "required": [
+          "accountKeyVersion",
+          "mailKeyVersion",
+          "mailRequired",
+          "migrated"
+        ],
+        "properties": {
+          "accountKeyVersion": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "mailKeyVersion": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "mailRequired": {
+            "type": "boolean"
+          },
+          "migrated": {
+            "type": "boolean"
           }
         }
       },
@@ -5727,6 +5856,13 @@
           "email": {
             "type": "string"
           },
+          "fingerprint": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The directory key's fingerprint, which a client compares with its vault to finish an interrupted key rotation."
+          },
           "mailboxApproved": {
             "type": "boolean"
           },
@@ -5974,6 +6110,58 @@
             "minimum": 0
           }
         }
+      },
+      "MailKeyRotationRequest": {
+        "type": "object",
+        "description": "`POST /api/mail/account/key-rotation`: the replacement key and the vault that already holds it with the earlier keys.",
+        "required": [
+          "publicKeyArmored",
+          "fingerprint",
+          "createdAt",
+          "vaultVersion",
+          "encryptedVaultB64",
+          "kdf",
+          "kdfParams",
+          "wrappedSecret",
+          "wrapAlgorithm",
+          "expectedEncryptedVaultB64"
+        ],
+        "properties": {
+          "createdAt": {
+            "type": "string"
+          },
+          "encryptedVaultB64": {
+            "type": "string"
+          },
+          "expectedEncryptedVaultB64": {
+            "type": "string",
+            "description": "The stored vault this rotation replaces; a retry may send the vault it already stored."
+          },
+          "fingerprint": {
+            "type": "string"
+          },
+          "kdf": {
+            "type": "string"
+          },
+          "kdfParams": {
+            "$ref": "#/components/schemas/MailVaultKdfParams"
+          },
+          "publicKeyArmored": {
+            "type": "string"
+          },
+          "vaultVersion": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "wrapAlgorithm": {
+            "type": "string"
+          },
+          "wrappedSecret": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
       },
       "MailOAuthConfig": {
         "type": "object",
@@ -6332,6 +6520,10 @@
           "encryptedVaultB64": {
             "type": "string"
           },
+          "expectedEncryptedVaultB64": {
+            "type": "string",
+            "description": "The stored vault this write replaces; required once the stored vault is version 2."
+          },
           "kdf": {
             "type": "string"
           },
@@ -6405,6 +6597,27 @@
             ]
           }
         }
+      },
+      "MigrateAccountKeysRequest": {
+        "type": "object",
+        "description": "An unlocked client replaces a legacy root only over the password envelope it actually opened.",
+        "required": [
+          "expectedKdfSalt",
+          "expectedWrappedAccountKey",
+          "passwordEnvelope"
+        ],
+        "properties": {
+          "expectedKdfSalt": {
+            "type": "string"
+          },
+          "expectedWrappedAccountKey": {
+            "type": "string"
+          },
+          "passwordEnvelope": {
+            "$ref": "#/components/schemas/PasswordEnvelopeRequest"
+          }
+        },
+        "additionalProperties": false
       },
       "NotificationDeleteData": {
         "type": "object",
@@ -6777,6 +6990,13 @@
           "wrappedSearchKey"
         ],
         "properties": {
+          "createOnly": {
+            "type": "boolean"
+          },
+          "enrollmentAuthKey": {
+            "type": "string",
+            "description": "The derived ak1 auth key for the exact first-envelope password; never persisted or returned."
+          },
           "kdfAlgorithm": {
             "type": "string"
           },
@@ -7150,6 +7370,9 @@
             "$ref": "#/components/schemas/Timestamp"
           },
           "exists": {
+            "type": "boolean"
+          },
+          "requiresRenewal": {
             "type": "boolean"
           }
         }

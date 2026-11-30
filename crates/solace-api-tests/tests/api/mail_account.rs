@@ -1,20 +1,25 @@
 //! `/api/mail/account*`, `/api/mail/config`, `/api/mail/keys/:email` and `/api/mail/oauth/access-token`: provisioning, vault backups, the key directory and mail tokens.
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use reqwest::Method;
 use serde_json::{Value, json};
+use solace_api_tests::client::ApiResponse;
 use solace_api_tests::seed::fake_envelope;
 use solace_api_tests::webauthn::SoftPasskey;
 use solace_api_types::mail::{
     MailAccessToken, MailAccountStatus, MailBootstrapRequest, MailConfig, MailDirectoryKey,
-    MailSignup, MailVaultBackup, MailVaultBackupRequest, MailVaultKdfParams,
+    MailKeyRotationRequest, MailSignup, MailVaultBackup, MailVaultBackupRequest,
+    MailVaultKdfParams,
 };
 
 use crate::helpers::{
-    TestApp, TestUser, count, expect_invalid, expect_unauthorized, expect_unknown_field, hex,
-    json_body, ok,
+    TestApp, TestUser, count, expect_field_error, expect_invalid, expect_unauthorized,
+    expect_unknown_field, hex, json_body, ok,
 };
 use crate::mail_support::{
-    access_token, bootstrap, bootstrap_request, bridge_secret, kdf_params, mailbox, pgp_key,
-    provision, row_json, set_bridge_password, stalwart_account,
+    JMAP_MAIL, access_token, bootstrap, bootstrap_request, bridge_secret, kdf_params, mailbox,
+    method, pgp_key, provision, row_json, set_bridge_password, stalwart_account, unique_subject,
 };
 
 const ENTRY_COUNT: &str = "SELECT count(*) FROM mail_directory_entry WHERE user_id = $1";
@@ -38,11 +43,18 @@ async fn anonymous_callers_are_refused() {
         kdf_params: kdf_params(),
         wrapped_secret: None,
         wrap_algorithm: None,
+        expected_encrypted_vault_b64: None,
     };
     expect_unauthorized(&ok(anon
         .put("/api/mail/account/vault-backup", json_body(&update))
         .await));
     expect_unauthorized(&ok(anon.get("/api/mail/oauth/access-token").await));
+    expect_unauthorized(&ok(anon
+        .post(
+            "/api/mail/account/key-rotation",
+            json_body(&rotation_request(0, "dmF1bHQ=")),
+        )
+        .await));
 
     // The guard answers before a malformed body is validated.
     expect_unauthorized(&ok(anon
@@ -67,6 +79,7 @@ async fn an_invited_account_is_approved_but_not_provisioned() {
             display_name: Some(user.name.clone()),
             provisioned: false,
             mailbox_approved: true,
+            fingerprint: None,
         }
     );
 
@@ -85,6 +98,7 @@ async fn an_invited_account_is_approved_but_not_provisioned() {
         kdf_params: kdf_params(),
         wrapped_secret: None,
         wrap_algorithm: None,
+        expected_encrypted_vault_b64: None,
     };
     ok(user
         .put("/api/mail/account/vault-backup", json_body(&update))
@@ -672,6 +686,7 @@ async fn vault_backups_round_trip_and_keep_the_seal_unless_replaced() {
         kdf_params: kdf_params(),
         wrapped_secret: None,
         wrap_algorithm: None,
+        expected_encrypted_vault_b64: None,
     };
     update.kdf_params.salt_b64 = format!(" {} ", update.kdf_params.salt_b64);
     let updated: MailVaultBackup = ok(owner
@@ -696,6 +711,7 @@ async fn vault_backups_round_trip_and_keep_the_seal_unless_replaced() {
         },
         "an omitted seal is kept"
     );
+    update.expected_encrypted_vault_b64 = Some(updated.encrypted_vault_b64.clone());
 
     let mut nulled = json_body(&update);
     nulled["wrappedSecret"] = Value::Null;
@@ -800,6 +816,7 @@ async fn a_vault_backup_without_any_seal_is_never_written() {
         kdf_params: kdf_params(),
         wrapped_secret: None,
         wrap_algorithm: None,
+        expected_encrypted_vault_b64: None,
     };
     for seal in [None, Some("   ".to_owned())] {
         update.wrapped_secret = seal;
@@ -1674,4 +1691,595 @@ async fn missing_explicit_provisioner_credentials_never_provision_a_mailbox() {
         .await
         .expect_status(503));
     assert_eq!(count(&app.db, ENTRY_COUNT, &user.id).await, 0);
+}
+
+const ROTATED_KEYS: [(&str, &str); 2] = [
+    ("pq1.asc", "E60208A2F8F47488E29369AE061EC590119DDAAF"),
+    ("pq2.asc", "349708EE878BCDC45EA5AF9E4075928451522FCC"),
+];
+
+fn fixture_key(file: &str) -> String {
+    std::fs::read_to_string(format!(
+        "{}/fixtures/pgp/{file}",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .expect("fixture key")
+}
+
+/// Marks the user's account key as version 2, as the account-key migration leaves it.
+async fn upgrade_account_key(app: &TestApp, user_id: &str) {
+    sqlx::query(
+        "INSERT INTO user_encryption_password (id, user_id, kdf_salt, wrapped_account_key, wrapped_search_key, key_version, updated_at) \
+         VALUES ($1, $2, 'salt', 'wrapped', 'wrapped', 2, now()) ON CONFLICT (user_id) DO UPDATE SET key_version = 2",
+    )
+    .bind(hex(12))
+    .bind(user_id)
+    .execute(&app.db)
+    .await
+    .expect("version 2 account key");
+}
+
+fn rotation_request(index: usize, expected: &str) -> MailKeyRotationRequest {
+    let (file, fingerprint) = ROTATED_KEYS[index];
+    MailKeyRotationRequest {
+        public_key_armored: fixture_key(file),
+        fingerprint: fingerprint.into(),
+        created_at: "2026-11-30T12:00:00.000Z".into(),
+        vault_version: 2,
+        encrypted_vault_b64: format!("cm90YXRlZA{}", hex(8)),
+        kdf: "argon2id".into(),
+        kdf_params: kdf_params(),
+        wrapped_secret: fake_envelope(),
+        wrap_algorithm: "e2ee-account-key-v2".into(),
+        expected_encrypted_vault_b64: expected.into(),
+    }
+}
+
+async fn stored_vault(owner: &mut TestUser) -> MailVaultBackup {
+    ok(owner
+        .get("/api/mail/account/vault-backup")
+        .await
+        .expect_status(200)
+        .and_then(|r| r.dto()))
+}
+
+/// What an app that reads version 2 account keys sends; migrated accounts refuse writes without it.
+const CURRENT_CLIENT: [(&str, &str); 2] = [
+    ("x-solace-encryption-version", "2"),
+    ("x-solace-account-key-version", "2"),
+];
+
+#[tokio::test]
+async fn a_new_post_quantum_mailbox_requires_the_upgraded_account_key() {
+    let app = TestApp::spawn().await;
+    let mut user = app.user().await;
+    let mut request = bootstrap_request(0);
+    request.public_key_armored = fixture_key(ROTATED_KEYS[0].0);
+    request.fingerprint = ROTATED_KEYS[0].1.into();
+    request.vault_version = 2;
+    request.wrap_algorithm = Some(Some("e2ee-account-key-v2".into()));
+    ok(bootstrap(&mut user, &request).await.expect_status(409));
+    assert_eq!(count(&app.db, ENTRY_COUNT, &user.id).await, 0);
+
+    upgrade_account_key(&app, &user.id).await;
+    let response = ok(user
+        .agent
+        .send(
+            Method::POST,
+            "/api/mail/account/bootstrap",
+            Some(json_body(&request)),
+            &CURRENT_CLIENT,
+        )
+        .await);
+    let signup: MailSignup = ok(response
+        .expect_status(200)
+        .and_then(|response| response.dto()));
+    assert_eq!(signup.fingerprint, request.fingerprint);
+    assert!(signup.encryption_at_rest_enabled);
+    let vault = stored_vault(&mut user).await;
+    assert_eq!(vault.vault_version, 2);
+    assert_eq!(vault.wrap_algorithm.as_deref(), Some("e2ee-account-key-v2"));
+}
+
+async fn rotate(user: &mut TestUser, body: Value) -> ApiResponse {
+    ok(user
+        .agent
+        .send(
+            Method::POST,
+            "/api/mail/account/key-rotation",
+            Some(body),
+            &CURRENT_CLIENT,
+        )
+        .await)
+}
+
+#[tokio::test]
+async fn migration_completion_is_scoped_and_only_follows_activated_keys() {
+    let app = TestApp::spawn().await;
+    let mut owner = mailbox(&app).await;
+    let mut other = app.user().await;
+    let status = |account, mail, required, migrated| {
+        json!({
+            "accountKeyVersion": account, "mailKeyVersion": mail,
+            "mailRequired": required, "migrated": migrated,
+        })
+    };
+    async fn report(user: &mut TestUser) -> Value {
+        let response = ok(user
+            .agent
+            .send(Method::GET, "/api/e2ee/migration", None, &CURRENT_CLIENT)
+            .await);
+        ok(response
+            .expect_status(200)
+            .and_then(|response| response.value()))
+    }
+    assert_eq!(report(&mut owner.user).await, status(1, 1, true, false));
+    assert_eq!(report(&mut other).await, status(1, 0, false, false));
+    upgrade_account_key(&app, &owner.user.id).await;
+    assert_eq!(report(&mut owner.user).await, status(2, 1, true, false));
+    let counts = sqlx::query_as::<_, (i64, i64, i64, i64, i64)>(include_str!(
+        "../../../../scripts/post-quantum-status.sql"
+    ))
+    .fetch_one(&app.db)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE mail_directory_entry SET user_id=NULL WHERE user_id=$1")
+        .bind(&owner.user.id)
+        .execute(&app.db)
+        .await
+        .unwrap();
+    assert_eq!(report(&mut owner.user).await, status(2, 1, true, false));
+    assert_eq!(
+        count(&app.db, ENTRY_COUNT, &owner.user.id).await,
+        0,
+        "status is read-only before Mail opens"
+    );
+    let unlinked_counts = sqlx::query_as::<_, (i64, i64, i64, i64, i64)>(include_str!(
+        "../../../../scripts/post-quantum-status.sql"
+    ))
+    .fetch_one(&app.db)
+    .await
+    .unwrap();
+    assert_eq!(unlinked_counts, counts);
+    let before = stored_vault(&mut owner.user).await;
+    sqlx::query("UPDATE mail_vault_backup SET vault_version=2, wrap_algorithm='e2ee-account-key-v2' WHERE directory_entry_id IN (SELECT id FROM mail_directory_entry WHERE user_id=$1)")
+        .bind(&owner.user.id).execute(&app.db).await.unwrap();
+    assert_eq!(report(&mut owner.user).await, status(2, 1, true, false));
+    ok(rotate(
+        &mut owner.user,
+        json_body(&rotation_request(0, &before.encrypted_vault_b64)),
+    )
+    .await
+    .expect_status(200));
+    assert_eq!(report(&mut owner.user).await, status(2, 2, true, true));
+    assert_eq!(report(&mut other).await, status(1, 0, false, false));
+    upgrade_account_key(&app, &other.id).await;
+    assert_eq!(report(&mut other).await, status(2, 0, false, true));
+}
+
+/// The public-key algorithm of every recipient packet in the first armored OpenPGP message of a raw mail.
+fn recipient_algorithms(raw: &str) -> Vec<u8> {
+    let raw = raw.replace('\r', "");
+    let armored = raw
+        .split("-----BEGIN PGP MESSAGE-----")
+        .nth(1)
+        .and_then(|rest| rest.split("-----END PGP MESSAGE-----").next())
+        .expect("armored message");
+    let body: String = armored
+        .split("\n\n")
+        .nth(1)
+        .unwrap_or(armored)
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with('='))
+        .collect();
+    let bytes = STANDARD.decode(body).expect("armor base64");
+    let mut algorithms = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        let header = bytes[at];
+        let (tag, length, start) = if header & 0x40 != 0 {
+            let first = usize::from(bytes[at + 1]);
+            match first {
+                0..192 => (header & 0x3f, first, at + 2),
+                192..224 => (
+                    header & 0x3f,
+                    ((first - 192) << 8) + usize::from(bytes[at + 2]) + 192,
+                    at + 3,
+                ),
+                _ => break,
+            }
+        } else {
+            let size = match header & 3 {
+                0 => 1,
+                1 => 2,
+                2 => 4,
+                _ => break,
+            };
+            let length = bytes[at + 1..at + 1 + size]
+                .iter()
+                .fold(0, |sum, byte| (sum << 8) | usize::from(*byte));
+            ((header >> 2) & 0x0f, length, at + 1 + size)
+        };
+        if tag != 1 {
+            break;
+        }
+        let packet = &bytes[start..start + length];
+        algorithms.push(match packet[0] {
+            3 => packet[9],
+            _ => packet[2 + usize::from(packet[1])],
+        });
+        at = start + length;
+    }
+    algorithms
+}
+
+#[tokio::test]
+async fn key_rotation_needs_the_upgraded_account_key_and_a_post_quantum_key() {
+    let app = TestApp::spawn().await;
+    let mut owner = mailbox(&app).await;
+    let before = stored_vault(&mut owner.user).await;
+    let request = rotation_request(0, &before.encrypted_vault_b64);
+    ok(owner
+        .user
+        .post("/api/mail/account/key-rotation", json_body(&request))
+        .await
+        .expect_error(
+            409,
+            "Conflict",
+            "Upgrade your account encryption key before your mail key.",
+        ));
+    upgrade_account_key(&app, &owner.user.id).await;
+
+    let (classical, classical_fingerprint) = pgp_key(0);
+    let mixed = fixture_key("pq-mixed.asc");
+    for (key, fingerprint) in [
+        (classical, classical_fingerprint.as_str()),
+        (mixed, "C54B082B376874BC9DBB2EE01F28376A7A81BDDE"),
+    ] {
+        let mut weaker = request.clone();
+        weaker.public_key_armored = key;
+        weaker.fingerprint = fingerprint.into();
+        expect_field_error(
+            &rotate(&mut owner.user, json_body(&weaker)).await,
+            "The new mailbox key must encrypt only with ML-KEM-768+X25519.",
+            "publicKeyArmored",
+        );
+    }
+    let mut old_seal = request.clone();
+    old_seal.wrap_algorithm = "e2ee-account-key-v1".into();
+    expect_field_error(
+        &rotate(&mut owner.user, json_body(&old_seal)).await,
+        "The vault secret must be sealed to your upgraded account key.",
+        "wrapAlgorithm",
+    );
+    let mut mislabeled = request.clone();
+    mislabeled.fingerprint = ROTATED_KEYS[1].1.into();
+    expect_field_error(
+        &rotate(&mut owner.user, json_body(&mislabeled)).await,
+        "The submitted public-key fingerprint does not match the uploaded key.",
+        "fingerprint",
+    );
+    let mut stale = request.clone();
+    stale.expected_encrypted_vault_b64 = "c3RhbGU=".into();
+    ok(rotate(&mut owner.user, json_body(&stale))
+        .await
+        .expect_error(
+            409,
+            "Conflict",
+            "The mail vault changed on another device. Reload it and try again.",
+        ));
+    let mut legacy_version = json_body(&request);
+    legacy_version["vaultVersion"] = json!(1);
+    expect_invalid(
+        &rotate(&mut owner.user, legacy_version).await,
+        "Number must be greater than or equal to 2",
+        "vaultVersion",
+    );
+
+    assert_eq!(
+        stored_vault(&mut owner.user).await,
+        before,
+        "nothing was stored"
+    );
+    let status: MailAccountStatus = ok(owner.user.get("/api/mail/account").await.dto());
+    assert_eq!(status.fingerprint, Some(owner.signup.fingerprint.clone()));
+}
+
+#[tokio::test]
+async fn key_rotation_stores_the_vault_first_then_switches_the_mailbox_key() {
+    let app = TestApp::spawn().await;
+    let mut owner = mailbox(&app).await;
+    upgrade_account_key(&app, &owner.user.id).await;
+    let before = stored_vault(&mut owner.user).await;
+    let request = rotation_request(0, &before.encrypted_vault_b64);
+
+    let rotated: MailSignup = ok(rotate(&mut owner.user, json_body(&request))
+        .await
+        .expect_status(200)
+        .and_then(|r| r.dto()));
+    assert_eq!(rotated.fingerprint, ROTATED_KEYS[0].1);
+    assert_eq!(
+        rotated.stalwart_account_id,
+        owner.signup.stalwart_account_id
+    );
+    assert_ne!(
+        rotated.stalwart_public_key_id,
+        owner.signup.stalwart_public_key_id
+    );
+
+    let vault = stored_vault(&mut owner.user).await;
+    assert_eq!(
+        (
+            vault.vault_version,
+            vault.encrypted_vault_b64.as_str(),
+            vault.wrapped_secret.as_str(),
+            vault.wrap_algorithm.as_deref()
+        ),
+        (
+            2,
+            request.encrypted_vault_b64.as_str(),
+            request.wrapped_secret.as_str(),
+            Some("e2ee-account-key-v2")
+        )
+    );
+    let entry = row_json(
+        &app.db,
+        "SELECT jsonb_build_object('key', public_key_armored, 'fingerprint', public_key_fingerprint, 'algorithm', key_algorithm, \
+         'keyId', stalwart_public_key_id, 'createdAt', key_created_at) FROM mail_directory_entry WHERE user_id = $1",
+        &owner.user.id,
+    )
+    .await;
+    assert_eq!(
+        entry,
+        json!({
+            "key": request.public_key_armored.trim(),
+            "fingerprint": ROTATED_KEYS[0].1,
+            "algorithm": "openpgp-mlkem768-x25519",
+            "keyId": rotated.stalwart_public_key_id,
+            "createdAt": "2026-11-30T12:00:00",
+        })
+    );
+    let remote = stalwart_account(&app, owner.account_id())
+        .await
+        .expect("Stalwart account");
+    assert_eq!(
+        remote["encryptionAtRest"]["publicKey"],
+        json!(rotated.stalwart_public_key_id),
+        "delivered mail is encrypted to the new key"
+    );
+    let key: MailDirectoryKey = ok(app
+        .anonymous()
+        .get(&format!("/api/mail/keys/{}", owner.user.email))
+        .await
+        .and_then(|r| r.expect_status(200))
+        .and_then(|r| r.dto()));
+    assert_eq!(key.fingerprint, ROTATED_KEYS[0].1);
+    let status: MailAccountStatus = ok(owner.user.get("/api/mail/account").await.dto());
+    assert_eq!(status.fingerprint.as_deref(), Some(ROTATED_KEYS[0].1));
+
+    let resumed: MailSignup = ok(rotate(&mut owner.user, json_body(&request))
+        .await
+        .expect_status(200)
+        .and_then(|r| r.dto()));
+    assert_eq!(resumed, rotated, "a retry finishes the same rotation");
+
+    let next = rotation_request(1, &before.encrypted_vault_b64);
+    ok(rotate(&mut owner.user, json_body(&next))
+        .await
+        .expect_error(
+            409,
+            "Conflict",
+            "The mail vault changed on another device. Reload it and try again.",
+        ));
+    assert_eq!(stored_vault(&mut owner.user).await, vault);
+
+    let mut sender = mailbox(&app).await;
+    let subject = unique_subject("Rotated delivery");
+    sender.send(&owner.user.email, &subject).await;
+    let account = owner.account_id().to_owned();
+    let mut delivered = Value::Null;
+    for _ in 0..100 {
+        let reply = ok(owner
+            .user
+            .agent
+            .send(
+                Method::POST,
+                "/api/mail/jmap/jmap/",
+                Some(json!({"using": JMAP_MAIL, "methodCalls": [
+                    ["Email/query", {"accountId": account, "filter": {"subject": subject}}, "q"],
+                    ["Email/get", {"accountId": account, "#ids": {"resultOf": "q", "name": "Email/query", "path": "/ids"}, "properties": ["blobId"]}, "g"],
+                ]})),
+                &CURRENT_CLIENT,
+            )
+            .await
+            .and_then(|r| r.value()));
+        delivered = method(&reply, "g")["list"][0].clone();
+        if !delivered.is_null() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    let blob = delivered["blobId"].as_str().expect("delivered blob");
+    let raw = ok(owner
+        .user
+        .agent
+        .send(
+            Method::GET,
+            &format!(
+                "/api/mail/jmap/jmap/download/{account}/{blob}/message.eml?accept=message/rfc822"
+            ),
+            None,
+            &CURRENT_CLIENT,
+        )
+        .await
+        .and_then(|r| r.expect_status(200)));
+    assert_eq!(
+        recipient_algorithms(&String::from_utf8_lossy(&raw.body)),
+        [35],
+        "Stalwart encrypts delivered mail to ML-KEM-768+X25519 alone"
+    );
+}
+
+#[tokio::test]
+async fn a_version_2_vault_is_only_replaced_by_a_client_that_read_it() {
+    let app = TestApp::spawn().await;
+    let mut owner = mailbox(&app).await;
+    let before = stored_vault(&mut owner.user).await;
+    let mut update = MailVaultBackupRequest {
+        vault_version: 2,
+        encrypted_vault_b64: "djI=".into(),
+        kdf: "argon2id".into(),
+        kdf_params: kdf_params(),
+        wrapped_secret: None,
+        wrap_algorithm: None,
+        expected_encrypted_vault_b64: Some("c3RhbGU=".into()),
+    };
+    let vault_put = "/api/mail/account/vault-backup";
+    let changed = "The mail vault changed on another device. Reload it and try again.";
+    ok(owner
+        .user
+        .put(vault_put, json_body(&update))
+        .await
+        .expect_error(409, "Conflict", changed));
+    update.expected_encrypted_vault_b64 = Some(before.encrypted_vault_b64.clone());
+    ok(owner
+        .user
+        .put(vault_put, json_body(&update))
+        .await
+        .expect_status(200));
+
+    let upgraded =
+        "This mail vault was upgraded by a newer version of Solace. Update the app to change it.";
+    let legacy = MailVaultBackupRequest {
+        vault_version: 1,
+        encrypted_vault_b64: "djE=".into(),
+        expected_encrypted_vault_b64: None,
+        ..update.clone()
+    };
+    for (version, expected) in [(1, None), (2, None), (1, Some("djI="))] {
+        let write = MailVaultBackupRequest {
+            vault_version: version,
+            expected_encrypted_vault_b64: expected.map(str::to_owned),
+            ..legacy.clone()
+        };
+        ok(owner
+            .user
+            .put(vault_put, json_body(&write))
+            .await
+            .expect_error(409, "Conflict", upgraded));
+    }
+    let reader = MailVaultBackupRequest {
+        vault_version: 2,
+        encrypted_vault_b64: "djJi".into(),
+        expected_encrypted_vault_b64: Some("djI=".into()),
+        ..legacy
+    };
+    let stored: MailVaultBackup = ok(owner
+        .user
+        .put(vault_put, json_body(&reader))
+        .await
+        .expect_status(200)
+        .and_then(|r| r.dto()));
+    assert_eq!(
+        (stored.vault_version, stored.encrypted_vault_b64.as_str()),
+        (2, "djJi")
+    );
+}
+
+/// The owner's own registry calls straight to Stalwart, as an app or another mail client makes them.
+async fn owner_registry(app: &TestApp, token: &str, method_calls: Value) -> Value {
+    let mut request = reqwest::Client::new()
+        .post(format!("{}/jmap/", app.env.stalwart_url))
+        .bearer_auth(token);
+    if let Some(key) = &app.env.stalwart_gate_key {
+        request = request.header("X-Solace-Gate", key);
+    }
+    request
+        .json(&json!({"using": solace_api_tests::stalwart::REGISTRY, "methodCalls": method_calls}))
+        .send()
+        .await
+        .expect("owner registry request")
+        .json()
+        .await
+        .expect("registry JSON")
+}
+
+const DISABLE_APPEND_ENCRYPTION: &str = "/api/mail/account/append-encryption/disable";
+
+#[tokio::test]
+async fn turning_off_encrypt_on_append_keeps_the_key_a_rotation_installed() {
+    let app = TestApp::spawn().await;
+    expect_unauthorized(&ok(app
+        .anonymous()
+        .post(DISABLE_APPEND_ENCRYPTION, json!({}))
+        .await));
+    let mut unlinked = app.user().await;
+    ok(unlinked
+        .post(DISABLE_APPEND_ENCRYPTION, json!({}))
+        .await
+        .expect_status(404));
+
+    let mut owner = mailbox(&app).await;
+    let account_id = owner.account_id().to_owned();
+    let token = access_token(&mut owner.user).await.access_token;
+    let get =
+        json!([["x:AccountSettings/get", {"accountId": account_id, "ids": ["singleton"]}, "get"]]);
+    let encryption = |reply: &Value| method(reply, "get")["list"][0]["encryptionAtRest"].clone();
+    let turn_on = |settings: &Value| {
+        let mut on = settings.clone();
+        on["encryptOnAppend"] = json!(true);
+        json!([["x:AccountSettings/set", {
+            "accountId": account_id,
+            "update": {"singleton": {"encryptionAtRest": on}}
+        }, "set"]])
+    };
+    let current = encryption(&owner_registry(&app, &token, get.clone()).await);
+    let turned_on = owner_registry(&app, &token, turn_on(&current)).await;
+    assert!(
+        method(&turned_on, "set")["updated"]
+            .get("singleton")
+            .is_some(),
+        "{turned_on}"
+    );
+    // An app read these settings before the rotation and still holds them when it asks for the repair.
+    let held = encryption(&owner_registry(&app, &token, get.clone()).await);
+    assert_eq!(held["encryptOnAppend"], json!(true), "{held}");
+
+    upgrade_account_key(&app, &owner.user.id).await;
+    let before = stored_vault(&mut owner.user).await;
+    let rotated: MailSignup = ok(rotate(
+        &mut owner.user,
+        json_body(&rotation_request(0, &before.encrypted_vault_b64)),
+    )
+    .await
+    .expect_status(200)
+    .and_then(|r| r.dto()));
+    assert_ne!(held["publicKey"], json!(rotated.stalwart_public_key_id));
+    let installed = encryption(&owner_registry(&app, &token, get.clone()).await);
+    let re_enabled = owner_registry(&app, &token, turn_on(&installed)).await;
+    assert!(
+        method(&re_enabled, "set")["updated"]
+            .get("singleton")
+            .is_some(),
+        "{re_enabled}"
+    );
+
+    for _ in 0..2 {
+        ok(ok(owner
+            .user
+            .agent
+            .send(
+                Method::POST,
+                DISABLE_APPEND_ENCRYPTION,
+                Some(json!({})),
+                &CURRENT_CLIENT,
+            )
+            .await)
+        .expect_status(200));
+        let after = encryption(&owner_registry(&app, &token, get.clone()).await);
+        assert_eq!(after, installed, "{after}");
+        assert_eq!(after["publicKey"], json!(rotated.stalwart_public_key_id));
+        assert_eq!(after["encryptOnAppend"], json!(false));
+    }
 }

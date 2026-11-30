@@ -6,21 +6,33 @@ import {
 import { signMailDetached } from "@workspace/calendar-core/mail-pgp-signature";
 
 let activePrivateKey: openpgp.PrivateKey | null = null;
+let previousPrivateKeys: openpgp.PrivateKey[] = [];
 let vaultGeneration = 0;
+
+async function openPrivateKey(armoredKey: string, passphrase: string) {
+  return openpgp.decryptKey({
+    privateKey: await openpgp.readPrivateKey({ armoredKey }),
+    passphrase,
+  });
+}
 
 export async function loadActiveMailVault(payload: {
   privateKeyArmored: string;
   privateKeyPassphrase: string;
   publicKeyArmored: string;
+  previousPrivateKeysArmored?: string[];
 }) {
   const generation = ++vaultGeneration;
   activePrivateKey = null;
-  const privateKey = await openpgp.decryptKey({
-    privateKey: await openpgp.readPrivateKey({
-      armoredKey: payload.privateKeyArmored,
-    }),
-    passphrase: payload.privateKeyPassphrase,
-  });
+  previousPrivateKeys = [];
+  const [privateKey, previous] = await Promise.all([
+    openPrivateKey(payload.privateKeyArmored, payload.privateKeyPassphrase),
+    Promise.all(
+      (payload.previousPrivateKeysArmored ?? []).map((armoredKey) =>
+        openPrivateKey(armoredKey, payload.privateKeyPassphrase),
+      ),
+    ),
+  ]);
 
   const fingerprint = (
     await openpgp.readKey({ armoredKey: payload.publicKeyArmored })
@@ -35,6 +47,7 @@ export async function loadActiveMailVault(payload: {
     throw new Error("Mail encryption session changed. Please try again.");
   }
   activePrivateKey = privateKey;
+  previousPrivateKeys = previous;
   return { fingerprint };
 }
 
@@ -70,9 +83,15 @@ export function signDetached(payload: { data: string }) {
 export function clearActiveMailVault() {
   vaultGeneration += 1;
   activePrivateKey = null;
+  previousPrivateKeys = [];
   return { cleared: true };
 }
 
 export function getActiveMailPrivateKey(): openpgp.PrivateKey | null {
   return activePrivateKey;
+}
+
+/** The current key first, then the keys mail was sealed to before the last rotation. */
+export function getActiveMailDecryptionKeys(): openpgp.PrivateKey[] {
+  return activePrivateKey ? [activePrivateKey, ...previousPrivateKeys] : [];
 }
