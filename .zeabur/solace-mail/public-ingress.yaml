@@ -64,7 +64,7 @@ spec:
             - --entryPoints.apps.address=:9445/tcp
             - --entryPoints.apps.http.tls=true
             - --entryPoints.apps.http.middlewares=app-tunnel-cache@file
-          image: docker.io/traefik:v3.7.18@sha256:9c437ac4f09ce6f4980a8544902d3475fdf70a1a7c578729581d2535dfa7d635
+          image: docker.io/traefik:v3.7.20@sha256:8301d6f60957a422f98918aacf2b01482abde3e74ead3719aabdb7c64045fe28
           imagePullPolicy: IfNotPresent
           name: traefik
           restartPolicy: Always

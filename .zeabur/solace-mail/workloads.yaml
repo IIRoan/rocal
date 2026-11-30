@@ -77,7 +77,7 @@ spec:
           env:
             - name: SOLACE_MAIL_UPSTREAM
               value: mail-live.solace-mail.svc.cluster.local:8081
-          image: docker.io/library/haproxy@sha256:1c3568e520453cc8ba98c39501febcf450429c80e6cc27ecad779961d76e597c
+          image: docker.io/library/haproxy:3.2.27-alpine@sha256:7816a9801a6846b912bc37e48529808e2fa87c3c47992441940f68e393ebcfeb
           imagePullPolicy: IfNotPresent
           name: mail-gate
           resources:
@@ -184,7 +184,7 @@ spec:
           env:
             - name: SOLACE_MAIL_UPSTREAM
               value: mail-live.solace-mail.svc.cluster.local:8081
-          image: docker.io/library/haproxy@sha256:1c3568e520453cc8ba98c39501febcf450429c80e6cc27ecad779961d76e597c
+          image: docker.io/library/haproxy:3.2.27-alpine@sha256:7816a9801a6846b912bc37e48529808e2fa87c3c47992441940f68e393ebcfeb
           imagePullPolicy: IfNotPresent
           lifecycle:
             preStop:
