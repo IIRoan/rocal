@@ -10,8 +10,6 @@ import {
 import {
   resolveLabelDisplayColor,
   resolveMailMessageContext,
-  getMailSenderTrustNotice,
-  MAIL_KEY_CONTINUITY_ENABLED,
   type MailThreadParticipant,
 } from "@workspace/calendar-core";
 import { SenderAvatar } from "../mail-avatar";
@@ -67,7 +65,6 @@ export function MessageReaderTitle({
         <MessageReaderTitleActions controller={controller} view={view} />
       </div>
 
-      <ReaderTrustNotice controller={controller} />
       {threadCount > 1 && (
         <div
           className={cn(
@@ -171,25 +168,6 @@ function ThreadParticipants({
   );
 }
 
-function ReaderTrustNotice({
-  controller,
-}: {
-  controller: MessageReaderController;
-}) {
-  const { senderKeyTrustState, signatureVerificationState } = controller.props;
-  const state =
-    senderKeyTrustState ??
-    (MAIL_KEY_CONTINUITY_ENABLED && signatureVerificationState !== "not_signed"
-      ? { kind: "unavailable" as const, reason: "history" as const }
-      : undefined);
-  const notice = getMailSenderTrustNotice(state);
-  if (!notice) return null;
-  return (
-    <p role="status" className="px-4 pb-2 text-xs text-destructive">
-      {notice.label}. {notice.description}
-    </p>
-  );
-}
 function MessageReaderTitleActions({
   controller,
   view,

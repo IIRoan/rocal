@@ -30,6 +30,7 @@ import {
   mailVerificationKeys,
   updateMailVault,
 } from "@workspace/calendar-core/mail-key-rotation";
+import { readSenderPublicKeys } from "@workspace/calendar-core/mail-pgp-key-inspection";
 import { API_BASE_URL } from "@workspace/native-core/lib/constants";
 import {
   createEncryptedMailVault,
@@ -558,20 +559,16 @@ async function decryptArmoredMessage(
     throw err;
   }
 
-  let senderKey: openpgp.Key | undefined;
+  let senderKeys: openpgp.Key[] | undefined;
   if (senderPublicKeyArmored) {
     try {
-      senderKey = await openpgp.readKey({ armoredKey: senderPublicKeyArmored });
-    } catch (err) {
-      log.warn(
-        "[mail-crypto] decryptArmoredMessage: could not parse sender public key id=%s: %s",
-        messageId,
-        err instanceof Error ? err.message : String(err),
-      );
+      senderKeys = await readSenderPublicKeys(senderPublicKeyArmored, openpgp.readKey);
+    } catch {
+      log.warn("[mail-crypto] decryptArmoredMessage: could not parse sender public key id=%s", messageId);
     }
   }
 
-  const verificationKeys = mailVerificationKeys(senderKey, unlockedVault.decryptionKeys, senderIsSelf);
+  const verificationKeys = mailVerificationKeys(senderKeys, unlockedVault.decryptionKeys, senderIsSelf);
 
   if (!isMailVaultCurrent(unlockedVault)) throw new Error("Mail encryption session changed.");
   const result = await decryptPgpMessageLayers({

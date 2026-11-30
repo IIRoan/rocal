@@ -1,7 +1,8 @@
 //! Mail key rotation: the vault holding the new key is stored before Stalwart or the directory switch to it, so a failed step resumes from that vault.
 
-use pgp::composed::Any;
-use pgp::types::{KeyDetails, KeyVersion};
+use pgp::composed::{Any, SignedPublicKey};
+use pgp::packet::{Signature, SignatureType};
+use pgp::types::{Duration, KeyDetails, KeyVersion, SignedUser, Tag, Timestamp};
 use solace_api_types::SuccessMessage;
 use solace_api_types::mail::{MailAccountId, MailKeyRotationRequest, MailSignup};
 
@@ -33,6 +34,169 @@ pub fn is_post_quantum_key(armored: &str) -> bool {
             key.public_subkeys.as_slice(),
             [subkey] if u8::from(subkey.key.algorithm()) == ML_KEM_768_X25519
         )
+}
+
+/// Whether `armored` is a key clients may send to: no authenticated self-revocation, a live self-certified user ID naming `email`, and one live, bound, unrevoked subkey.
+pub fn is_usable_mail_key(armored: &str, email: &str) -> bool {
+    let now = Timestamp::now().as_secs();
+    read_key(armored)
+        .is_some_and(|key| live_primary(&key, Some(email), now) && bound_subkey(&key, now))
+}
+
+/// The rotation proof: the live `current` directory primary certified, in a signature still in force, a user ID naming `email` that `next` certifies itself, and neither revoked it.
+pub fn certifies_rotation(next_armored: &str, current_armored: &str, email: &str) -> bool {
+    let (Some(next), Some(current)) = (read_key(next_armored), read_key(current_armored)) else {
+        return false;
+    };
+    let now = Timestamp::now().as_secs();
+    live_primary(&current, None, now)
+        && next.details.users.iter().any(|user| {
+            let by_current = |signature: &Signature| {
+                signature
+                    .verify_third_party_certification(
+                        &next.primary_key,
+                        &current.primary_key,
+                        Tag::UserId,
+                        &user.id,
+                    )
+                    .is_ok()
+            };
+            names(user, email)
+                && self_certified(&next, user, now)
+                && user.signatures.iter().any(|signature| {
+                    is_certification(signature) && in_force(signature, now) && by_current(signature)
+                })
+                && !user.signatures.iter().any(|signature| {
+                    signature.typ() == Some(SignatureType::CertRevocation) && by_current(signature)
+                })
+        })
+}
+
+fn read_key(armored: &str) -> Option<SignedPublicKey> {
+    match Any::from_string(armored) {
+        Ok((Any::PublicKey(key), _)) => Some(key),
+        _ => None,
+    }
+}
+
+/// No authenticated key revocation or expired direct-key signature, and a live self-certified user ID (naming `email`, when given).
+fn live_primary(key: &SignedPublicKey, email: Option<&str>, now: u32) -> bool {
+    let created = key.primary_key.created_at().as_secs();
+    let verified = |signature: &&Signature| signature.verify_key(&key.primary_key).is_ok();
+    !key.details
+        .revocation_signatures
+        .iter()
+        .filter(verified)
+        .any(|signature| signature.typ() == Some(SignatureType::KeyRevocation))
+        && key
+            .details
+            .direct_signatures
+            .iter()
+            .filter(verified)
+            .all(|signature| within(created, signature.key_expiration_time(), now))
+        && key.details.users.iter().any(|user| {
+            email.is_none_or(|email| names(user, email)) && self_certified(key, user, now)
+        })
+}
+
+/// An in-force self-certification that keeps the primary alive, and no self-revocation of the user ID.
+fn self_certified(key: &SignedPublicKey, user: &SignedUser, now: u32) -> bool {
+    let created = key.primary_key.created_at().as_secs();
+    let verified = |signature: &Signature| {
+        signature
+            .verify_certification(&key.primary_key, Tag::UserId, &user.id)
+            .is_ok()
+    };
+    user.signatures.iter().any(|signature| {
+        is_certification(signature)
+            && verified(signature)
+            && in_force(signature, now)
+            && within(created, signature.key_expiration_time(), now)
+    }) && !user.signatures.iter().any(|signature| {
+        signature.typ() == Some(SignatureType::CertRevocation) && verified(signature)
+    })
+}
+
+/// Exactly one subkey, never revoked, whose authenticated bindings all allow encryption, are in force and keep it alive.
+fn bound_subkey(key: &SignedPublicKey, now: u32) -> bool {
+    let [subkey] = key.public_subkeys.as_slice() else {
+        return false;
+    };
+    let created = subkey.key.created_at().as_secs();
+    let verified = |signature: &&Signature| {
+        signature
+            .verify_subkey_binding(&key.primary_key, &subkey.key)
+            .is_ok()
+    };
+    let of = |typ: SignatureType| {
+        subkey
+            .signatures
+            .iter()
+            .filter(move |signature| signature.typ() == Some(typ))
+            .filter(verified)
+    };
+    let flags = |signature: &Signature| {
+        let flags = signature.key_flags();
+        flags.encrypt_comms() || flags.encrypt_storage()
+    };
+    // OpenPGP.js uses the newest binding, so every authenticated one must allow encryption and still hold.
+    of(SignatureType::SubkeyRevocation).next().is_none()
+        && of(SignatureType::SubkeyBinding).next().is_some()
+        && of(SignatureType::SubkeyBinding).all(|signature| {
+            flags(signature)
+                && in_force(signature, now)
+                && within(created, signature.key_expiration_time(), now)
+        })
+}
+
+/// A signature created by `now` and not past its own expiry.
+fn in_force(signature: &Signature, now: u32) -> bool {
+    signature
+        .created()
+        .map(Timestamp::as_secs)
+        .is_some_and(|created| {
+            created <= now && within(created, signature.signature_expiration_time(), now)
+        })
+}
+
+/// Whether `start` plus `lifetime` is still ahead of `now`; no lifetime, or zero, never expires.
+fn within(start: u32, lifetime: Option<Duration>, now: u32) -> bool {
+    match lifetime.map(Duration::as_secs) {
+        None | Some(0) => true,
+        Some(lifetime) => u64::from(start) + u64::from(lifetime) > u64::from(now),
+    }
+}
+
+fn is_certification(signature: &Signature) -> bool {
+    signature.is_certification() && signature.typ() != Some(SignatureType::CertRevocation)
+}
+
+fn names(user: &SignedUser, email: &str) -> bool {
+    user.id
+        .as_str()
+        .and_then(user_id_address)
+        .is_some_and(|address| address == js_trim(email).to_lowercase())
+}
+
+/// The address a user ID names: the whole ID or one terminal `<address>`, as clients' `userIdAddress` reads it.
+fn user_id_address(id: &str) -> Option<String> {
+    let id = js_trim(id);
+    let address = match id.strip_suffix('>') {
+        Some(rest) => {
+            let (name, address) = rest.split_once('<')?;
+            if name.contains('>') {
+                return None;
+            }
+            address
+        }
+        None => id,
+    };
+    let (local, domain) = address.split_once('@')?;
+    let part = |part: &str| {
+        !part.is_empty()
+            && !part.contains(|c: char| c.is_whitespace() || matches!(c, '@' | '<' | '>'))
+    };
+    (part(local) && part(domain)).then(|| address.to_lowercase())
 }
 
 /// Replaces the mailbox key; the account key must already be version 2 so the new vault secret is never sealed under the old one.
@@ -70,6 +234,7 @@ pub async fn rotate_key(
             "publicKeyArmored",
         ));
     }
+    let email = service::normalize_email_or_throw(&user.email)?;
     let created_at = service::key_created_at(&request.created_at)?;
     let encrypted_vault_b64 = js_trim(&request.encrypted_vault_b64).to_owned();
     let vault = service::stored_vault(
@@ -82,7 +247,6 @@ pub async fn rotate_key(
     )?;
     let missing =
         || AppError::NotFound("No encrypted vault backup was found for this mailbox.".into());
-    let email = service::normalize_email_or_throw(&user.email)?;
     let mailbox = service::find_or_attach(state, &user.id, &email)
         .await?
         .ok_or_else(missing)?;
@@ -93,6 +257,43 @@ pub async fn rotate_key(
         && current.encrypted_vault_b64 != encrypted_vault_b64
     {
         return Err(service::vault_changed());
+    }
+    // A retry resumes with the committed directory key, never a re-armored copy, and that exact key is what must still be usable.
+    let resume = mailbox
+        .public_key_fingerprint
+        .eq_ignore_ascii_case(&fingerprint);
+    let (public_key_armored, created_at) = if resume {
+        (
+            mailbox.public_key_armored.clone(),
+            mailbox.key_created_at.unwrap_or(created_at),
+        )
+    } else {
+        (public_key_armored, created_at)
+    };
+    if !is_post_quantum_key(&public_key_armored) {
+        return Err(AppError::field(
+            "The new mailbox key must encrypt only with ML-KEM-768+X25519.",
+            "publicKeyArmored",
+        ));
+    }
+    if !is_usable_mail_key(&public_key_armored, &mailbox.email) {
+        return Err(AppError::field(
+            "The new mailbox key must be current, unrevoked, bound to its encryption subkey and name your address.",
+            "publicKeyArmored",
+        ));
+    }
+    // Only the holder of the current key can replace it.
+    if !resume
+        && !certifies_rotation(
+            &public_key_armored,
+            &mailbox.public_key_armored,
+            &mailbox.email,
+        )
+    {
+        return Err(AppError::field(
+            "The new mailbox key must be certified by the key it replaces. Update Solace and try again.",
+            "publicKeyArmored",
+        ));
     }
     queries::upsert_vault(&state.db, &mailbox.id, vault).await?;
 
@@ -181,7 +382,7 @@ async fn owner_access_token(
 
 #[cfg(test)]
 mod tests {
-    use super::is_post_quantum_key;
+    use super::{certifies_rotation, is_post_quantum_key, user_id_address};
 
     macro_rules! fixture {
         ($name:literal) => {
@@ -202,5 +403,43 @@ mod tests {
         );
         assert!(!is_post_quantum_key(fixture!("test1.asc")));
         assert!(!is_post_quantum_key("not a key"));
+    }
+
+    #[test]
+    fn an_uncertified_or_unreadable_replacement_is_no_rotation_proof() {
+        let email = "rotation-next@solace.test";
+        assert!(!certifies_rotation(
+            fixture!("pq1.asc"),
+            fixture!("test1.asc"),
+            email
+        ));
+        assert!(!certifies_rotation(
+            fixture!("pq1.asc"),
+            fixture!("pq1.asc"),
+            email
+        ));
+        assert!(!certifies_rotation(
+            "not a key",
+            fixture!("test1.asc"),
+            email
+        ));
+        assert!(!certifies_rotation(fixture!("pq1.asc"), "not a key", email));
+    }
+
+    #[test]
+    fn a_user_id_names_only_one_whole_address() {
+        for (id, address) in [
+            ("Owner <Owner@Solace.test>", Some("owner@solace.test")),
+            ("<owner@solace.test>", Some("owner@solace.test")),
+            (" owner@solace.test ", Some("owner@solace.test")),
+            ("Owner <owner@solace.test> trailing", None),
+            ("<other@solace.test> <owner@solace.test>", None),
+            ("Owner <owner@solace.test>>", None),
+            ("Owner <owner@solace.test", None),
+            ("Owner owner@solace.test", None),
+            ("Owner <owner@@solace.test>", None),
+        ] {
+            assert_eq!(user_id_address(id).as_deref(), address, "{id}");
+        }
     }
 }

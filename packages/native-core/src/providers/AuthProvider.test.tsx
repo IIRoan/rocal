@@ -842,6 +842,7 @@ describe("AuthProvider", () => {
     const cookie = "better-auth.session_token=session-token";
     expect(mockUnregisterNativePushDevice).toHaveBeenCalledWith(
       expect.objectContaining({ cookie }),
+      expect.anything(),
     );
     expect(mockSignOut).toHaveBeenCalledWith({
       fetchOptions: { headers: { cookie } },

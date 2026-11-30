@@ -1,5 +1,7 @@
 //! `/api/push`: APNs device registration and removal, token-free listing, and the test push outbox row.
 
+mod preview;
+
 use axum::Json;
 use axum::extract::State;
 use axum::http::Uri;
@@ -70,6 +72,7 @@ pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list, register, unregister))
         .routes(routes!(test))
+        .merge(preview::routes())
 }
 
 /// The limiter keys on the request path without its query, so a query string cannot start a fresh budget.

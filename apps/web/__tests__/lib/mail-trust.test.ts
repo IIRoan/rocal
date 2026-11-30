@@ -233,8 +233,10 @@ it("verifies received mail with the retained pin despite directory substitution 
     internalDomain: "mime-probe-6e3bc9.solace.test",
     context: context(),
   });
-  expect(unseen).toBeUndefined();
-  expect(mockDirectory).not.toHaveBeenCalled();
+  expect(
+    unseen && (await openpgp.readKey({ armoredKey: unseen })).getFingerprint(),
+  ).toBe(sender.fingerprint.toLowerCase());
+  expect(mockDirectory).toHaveBeenCalledTimes(1);
   expect(mockWrite).not.toHaveBeenCalled();
   await resolveTrustedMailRecipient(sender.email, context());
   mockDirectory.mockClear();

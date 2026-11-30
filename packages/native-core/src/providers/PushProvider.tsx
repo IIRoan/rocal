@@ -5,11 +5,21 @@ import React, {
   useEffect,
   useMemo,
   useState,
+  useRef,
+  useSyncExternalStore,
 } from "react";
 import { Platform } from "react-native";
 import Constants from "expo-constants";
 import * as Notifications from "expo-notifications";
 import { useAuth } from "./AuthProvider";
+import {
+  getActiveE2eeSession,
+  subscribeActiveE2eeSession,
+} from "../lib/e2ee-session";
+import {
+  captureSessionDataScope,
+  isSessionDataScopeCurrent,
+} from "../lib/session-data-lifecycle";
 import { registerForegroundPushNotificationHandler } from "../lib/push-notification-handler";
 import {
   registerNativePushDevice,
@@ -29,10 +39,12 @@ interface PushContextValue {
 
 const PushContext = createContext<PushContextValue | null>(null);
 
-async function syncDeviceToken(force = false): Promise<void> {
-  if (Platform.OS !== "ios") {
-    return;
-  }
+async function syncDeviceToken(
+  isCurrent: () => boolean,
+  force = false,
+  suppliedToken?: string,
+): Promise<boolean> {
+  if (Platform.OS !== "ios" || !isCurrent()) return false;
 
   const meta = resolvePushDeviceMeta({
     platform: Platform.OS,
@@ -42,18 +54,15 @@ async function syncDeviceToken(force = false): Promise<void> {
         ? Constants.expoConfig.extra.appVariant
         : null,
   });
-  if (!meta) {
-    return;
-  }
+  if (!meta) return false;
 
-  const deviceToken = await Notifications.getDevicePushTokenAsync();
-  const token =
-    typeof deviceToken.data === "string" ? deviceToken.data.trim() : "";
-  if (!token) {
-    return;
-  }
+  const data =
+    suppliedToken ?? (await Notifications.getDevicePushTokenAsync()).data;
+  const token = typeof data === "string" ? data.trim() : "";
+  if (!token || !isCurrent()) return false;
 
-  await registerNativePushDevice({ token, meta, force });
+  await registerNativePushDevice({ token, meta, force, isCurrent });
+  return isCurrent();
 }
 
 export function PushProvider({
@@ -61,7 +70,26 @@ export function PushProvider({
 }: {
   children: React.ReactNode;
 }): React.ReactNode {
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, user } = useAuth();
+  const encryptionSession = useSyncExternalStore(
+    subscribeActiveE2eeSession,
+    getActiveE2eeSession,
+    () => null,
+  );
+  const ready = Boolean(
+    isAuthenticated && user && encryptionSession?.userId === user.id,
+  );
+  const tokenAttempt = useRef(0);
+  const latestRegistration = useRef<Promise<boolean> | null>(null);
+  const currentAttempt = useCallback(() => {
+    const scope = captureSessionDataScope(user?.id);
+    const attempt = ++tokenAttempt.current;
+    return () =>
+      ready &&
+      attempt === tokenAttempt.current &&
+      isSessionDataScopeCurrent(scope) &&
+      getActiveE2eeSession() === encryptionSession;
+  }, [ready, encryptionSession, user?.id]);
   const [permissionStatus, setPermissionStatus] =
     useState<PushPermissionStatus>("unknown");
 
@@ -83,63 +111,54 @@ export function PushProvider({
     return granted;
   }, []);
 
-  const refreshRegistration = useCallback(async (): Promise<boolean> => {
-    const granted = await refreshPermission();
-    if (!granted) {
-      return false;
-    }
-    try {
-      await syncDeviceToken(true);
-      return true;
-    } catch {
-      return false;
-    }
-  }, [refreshPermission]);
+  const syncRegistration = useCallback(
+    (force: boolean, suppliedToken?: string): Promise<boolean> => {
+      const isCurrent = currentAttempt();
+      const run = async () => {
+        if (!isCurrent()) return false;
+        const granted = await refreshPermission();
+        if (!granted || !isCurrent()) return false;
+        return syncDeviceToken(isCurrent, force, suppliedToken);
+      };
+      const completion: Promise<boolean> = run()
+        .catch(() => false)
+        .then((result) => {
+          const latest = latestRegistration.current;
+          if (
+            !result &&
+            latest &&
+            latest !== completion &&
+            getActiveE2eeSession() === encryptionSession
+          )
+            return latest;
+          return result;
+        });
+      latestRegistration.current = completion;
+      return completion;
+    },
+    [currentAttempt, refreshPermission, encryptionSession],
+  );
+
+  const refreshRegistration = useCallback(
+    () => syncRegistration(true),
+    [syncRegistration],
+  );
 
   useEffect(() => {
-    if (!isAuthenticated || Platform.OS !== "ios") {
-      return;
-    }
-
-    let cancelled = false;
-
-    const tokenSubscription = Notifications.addPushTokenListener((deviceToken) => {
-      const token =
-        typeof deviceToken.data === "string" ? deviceToken.data.trim() : "";
-      if (!token) {
-        return;
-      }
-      const meta = resolvePushDeviceMeta({
-        platform: Platform.OS,
-        bundleId: Constants.expoConfig?.ios?.bundleIdentifier,
-        appVariant:
-          typeof Constants.expoConfig?.extra?.appVariant === "string"
-            ? Constants.expoConfig.extra.appVariant
-            : null,
-      });
-      if (!meta) {
-        return;
-      }
-      void registerNativePushDevice({ token, meta }).catch(() => {});
-    });
-
-    (async () => {
-      const granted = await refreshPermission();
-      if (cancelled || !granted) {
-        return;
-      }
-      try {
-        await syncDeviceToken();
-      } catch {
-        // Simulator and missing entitlements fail here; registration is best-effort.
-      }
-    })().catch(() => {});
-
+    if (!ready || Platform.OS !== "ios") return;
+    const tokenSubscription = Notifications.addPushTokenListener(
+      (deviceToken) => {
+        if (typeof deviceToken.data !== "string" || !deviceToken.data.trim())
+          return;
+        syncRegistration(true, deviceToken.data.trim()).catch(() => undefined);
+      },
+    );
+    syncRegistration(true).catch(() => undefined);
     return () => {
-      cancelled = true;
+      tokenAttempt.current += 1;
       tokenSubscription.remove();
     };
-  }, [isAuthenticated, refreshPermission]);
+  }, [ready, syncRegistration]);
 
   const value = useMemo<PushContextValue>(
     () => ({

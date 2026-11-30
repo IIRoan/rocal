@@ -1,6 +1,7 @@
 import {
   inspectMailPublicKey,
   MAIL_PGP_KEY_GENERATION_PROFILE,
+  readSenderPublicKeys,
 } from "@workspace/calendar-core/mail-pgp-key-inspection";
 import * as openpgp from "openpgp";
 import { deriveVaultKeyB64 } from "../lib/mail/vault-kdf";
@@ -118,7 +119,7 @@ async function handleDecryptMessage(payload: {
   }
   const verificationKeys = mailVerificationKeys(
     payload.senderPublicKeyArmored
-      ? await openpgp.readKey({ armoredKey: payload.senderPublicKeyArmored })
+      ? await readSenderPublicKeys(payload.senderPublicKeyArmored, openpgp.readKey)
       : undefined,
     decryptionKeys,
     payload.senderIsSelf === true,
@@ -177,6 +178,7 @@ async function handleInspectPublicKey(payload: {
   armoredKey: string;
   knownArmoredKey?: string;
   forEncryption: boolean;
+  certifiedAddress?: string;
 }) {
   return inspectMailPublicKey(payload, openpgp);
 }

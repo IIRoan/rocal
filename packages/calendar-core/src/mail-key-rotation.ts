@@ -59,6 +59,11 @@ type RekeyablePrivateKey = MailKeyShape & {
   armor(): string;
 };
 
+type CertifyingKey<Key> = {
+  signAllUsers(keys: Key[]): Promise<Key>;
+  toPublic(): { armor(): string };
+};
+
 export type RekeyedMailKeys = {
   publicKeyArmored: string;
   privateKeyArmored: string;
@@ -101,15 +106,20 @@ export function mailVerificationKeys<
   Sender extends { getFingerprint(): string },
   Public,
 >(
-  sender: Sender | undefined,
+  sender: Sender | Sender[] | undefined,
   ownKeys: readonly { getFingerprint(): string; toPublic(): Public }[],
   senderIsSelf: boolean,
-): Sender | Public[] | undefined {
+): Sender | Sender[] | Public[] | undefined {
   const [current] = ownKeys;
+  const single = Array.isArray(sender)
+    ? sender.length === 1
+      ? sender[0]
+      : undefined
+    : sender;
   return senderIsSelf &&
-    sender &&
+    single &&
     current &&
-    sender.getFingerprint() === current.getFingerprint()
+    single.getFingerprint() === current.getFingerprint()
     ? ownKeys.map((key) => key.toPublic())
     : sender;
 }
@@ -182,8 +192,10 @@ export async function generatePostQuantumMailKey(
   return provider.generateKey(options as never);
 }
 
-/** Opens every vault key with the old secret, makes the new key, and protects all of them with the new secret only. */
-export async function rekeyMailKeys<Key extends RekeyablePrivateKey>(
+/** Opens every vault key with the old secret, makes the new key certified by each of them, and protects all of them with the new secret only. */
+export async function rekeyMailKeys<
+  Key extends RekeyablePrivateKey & CertifyingKey<Key>,
+>(
   input: {
     vault: RotatableMailVault;
     passphrase: string;
@@ -206,6 +218,7 @@ export async function rekeyMailKeys<Key extends RekeyablePrivateKey>(
   if (!supportsPostQuantumMailKeys(provider))
     throw new Error("This OpenPGP build cannot create post-quantum mail keys.");
   const previousKeys: MailVaultPreviousKey[] = [];
+  const certifiers: Key[] = [];
   for (const armoredKey of [
     input.vault.encryptedPrivateKeyArmored,
     ...(input.vault.previousKeys ?? []).map((key) => key.privateKeyArmored),
@@ -221,6 +234,7 @@ export async function rekeyMailKeys<Key extends RekeyablePrivateKey>(
         privateKey: key,
         passphrase: input.passphrase,
       });
+    certifiers.push(key);
     const protectedKey = await provider.encryptKey({
       privateKey: key,
       passphrase: input.newPassphrase,
@@ -235,14 +249,16 @@ export async function rekeyMailKeys<Key extends RekeyablePrivateKey>(
     { userIDs: input.userIDs, passphrase: input.newPassphrase },
     provider,
   );
-  const created = await provider.readPrivateKey({
+  const generatedKey = await provider.readPrivateKey({
     armoredKey: generated.privateKey,
   });
+  // Every key this address used vouches for the new one, so a correspondent who saved any of them accepts the rotation.
+  const created = await generatedKey.signAllUsers(certifiers);
   if (!isPostQuantumMailKey(created))
     throw new Error("The new mail key is not post-quantum.");
   return {
-    publicKeyArmored: generated.publicKey,
-    privateKeyArmored: generated.privateKey,
+    publicKeyArmored: created.toPublic().armor(),
+    privateKeyArmored: created.armor(),
     fingerprint: created.getFingerprint().toUpperCase(),
     previousKeys,
   };

@@ -4,33 +4,26 @@ import { useAuth } from "../providers/AuthProvider";
 import { useE2ee } from "../providers/E2eeProvider";
 import { useUserTimeFormat } from "./use-user-time-format";
 import { useUserTimezone } from "./use-user-timezone";
-import { getNativeExpoOrigin } from "../lib/api";
-import { API_BASE_URL } from "../lib/constants";
 import {
   clearNotificationExtensionSecrets,
+  clearNotificationExtensionMailPreviewAuth,
+  clearLegacyNotificationMailAuth,
   writeNotificationExtensionKey,
   writeNotificationExtensionKeyRing,
-  writeNotificationExtensionMailAuth,
   writeNotificationExtensionReminderFormat,
 } from "../lib/notification-extension-store";
 import { exportNotificationKeyRing } from "../lib/notification-title-crypto";
-import { getSessionCookieAsync } from "../lib/session-cookie";
-
-async function syncMailAuth(isCurrent: () => boolean): Promise<void> {
-  const cookie = await getSessionCookieAsync();
-  if (!cookie || !isCurrent()) {
-    return;
-  }
-  await writeNotificationExtensionMailAuth({
-    apiBaseUrl: API_BASE_URL,
-    cookie,
-    origin: getNativeExpoOrigin() || null,
-  });
-}
+import { subscribeNativePushRegistration } from "../lib/push-notifications";
+import {
+  captureSessionDataScope,
+  subscribeSessionDataScope,
+  isSessionDataScopeCurrent,
+} from "../lib/session-data-lifecycle";
+import { syncNotificationMailPreviewAuth } from "../lib/notification-preview-auth";
 
 /** Which secrets an app's notification extension needs; share nothing more than its pushes require. */
 export interface NotificationExtensionSecrets {
-  /** Session cookie so the extension can fetch sender and subject for mail pushes. */
+  /** Scoped preview authorization, bound to this session and registered Mail device. */
   mailAuth: boolean;
   /** Notification key so the extension can decrypt reminder titles, with the account's time zone and format for their start. */
   notificationKey: boolean;
@@ -41,10 +34,18 @@ export function useNotificationExtensionSync({
   mailAuth,
   notificationKey,
 }: NotificationExtensionSecrets): void {
-  const { isAuthenticated, isLoading, user } = useAuth();
+  const { isAuthenticated, isLoading, user, session } = useAuth();
   const { isEnabled, isReady, runWithAccountKey } = useE2ee();
   const timeZone = useUserTimezone();
   const timeFormat = useUserTimeFormat();
+
+  useEffect(() => {
+    clearLegacyNotificationMailAuth().catch(() => undefined);
+    clearNotificationExtensionMailPreviewAuth().catch(() => undefined);
+    return subscribeSessionDataScope(() => {
+      clearNotificationExtensionMailPreviewAuth().catch(() => undefined);
+    });
+  }, []);
 
   useEffect(() => {
     if (Platform.OS !== "ios" || isLoading) {
@@ -55,23 +56,28 @@ export function useNotificationExtensionSync({
       void clearNotificationExtensionSecrets();
       return;
     }
-    if (!mailAuth) {
+    if (!mailAuth || !isReady || !user) {
       return;
     }
 
     let cancelled = false;
-    const isCurrent = () => !cancelled;
-    void syncMailAuth(isCurrent).catch(() => undefined);
+    const scope = captureSessionDataScope(user.id);
+    const isCurrent = () => !cancelled && isSessionDataScopeCurrent(scope);
+    void syncNotificationMailPreviewAuth(isCurrent).catch(() => undefined);
+    const unsubscribe = subscribeNativePushRegistration(() => {
+      syncNotificationMailPreviewAuth(isCurrent).catch(() => undefined);
+    });
     const subscription = AppState.addEventListener("change", (state) => {
       if (state === "active") {
-        void syncMailAuth(isCurrent).catch(() => undefined);
+        void syncNotificationMailPreviewAuth(isCurrent).catch(() => undefined);
       }
     });
     return () => {
       cancelled = true;
       subscription.remove();
+      unsubscribe();
     };
-  }, [isAuthenticated, isLoading, mailAuth, user?.id]);
+  }, [isAuthenticated, isLoading, isReady, mailAuth, user, session?.token]);
 
   useEffect(() => {
     if (

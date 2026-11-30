@@ -16,6 +16,7 @@ final class NotificationService: UNNotificationServiceExtension {
     _ request: UNNotificationRequest,
     withContentHandler contentHandler: @escaping (UNNotificationContent) -> Void
   ) {
+    SharedKeychain.eraseLegacyMailAuth()
     guard let content = request.content.mutableCopy() as? UNMutableNotificationContent else {
       contentHandler(request.content)
       return
@@ -130,11 +131,10 @@ final class NotificationService: UNNotificationServiceExtension {
 
   private func resolveNewMail(userInfo: [AnyHashable: Any]) {
     guard
-      let emailId = userInfo["emailId"] as? String, !emailId.isEmpty,
-      let accountId = userInfo["accountId"] as? String, !accountId.isEmpty,
-      let rawAuth = SharedKeychain.read(SharedKeychain.mailAuth),
-      let auth = MailAuth(json: rawAuth),
-      let request = auth.emailGetRequest(accountId: accountId, emailId: emailId)
+      let jobId = userInfo["notificationJobId"] as? String, !jobId.isEmpty,
+      let rawAuth = SharedKeychain.read(SharedKeychain.mailPreviewAuth),
+      let auth = MailPreviewAuth(json: rawAuth),
+      let request = auth.previewRequest(notificationJobId: jobId)
     else {
       complete(nil)
       return
@@ -146,7 +146,7 @@ final class NotificationService: UNNotificationServiceExtension {
     configuration.httpShouldSetCookies = false
     configuration.httpCookieAcceptPolicy = .never
     configuration.urlCache = nil
-    let session = URLSession(configuration: configuration)
+    let session = URLSession(configuration: configuration, delegate: NoPreviewRedirects(), delegateQueue: nil)
 
     let task = session.dataTask(with: request) { [weak self] data, response, error in
       session.finishTasksAndInvalidate()
@@ -155,13 +155,14 @@ final class NotificationService: UNNotificationServiceExtension {
         error == nil,
         let http = response as? HTTPURLResponse, http.statusCode == 200,
         let data = data,
-        let summary = EmailSummary(jmapResponse: data)
+        let summary = EmailSummary(previewResponse: data)
       else {
         os_log("new mail summary unavailable", log: self.log, type: .error)
         self.complete(nil)
         return
       }
       self.complete { content in
+        guard SharedKeychain.read(SharedKeychain.mailPreviewAuth) == rawAuth else { return }
         if let sender = summary.sender {
           content.title = sender
         }
@@ -174,6 +175,13 @@ final class NotificationService: UNNotificationServiceExtension {
     mailTask = task
     lock.unlock()
     task.resume()
+  }
+}
+
+final class NoPreviewRedirects: NSObject, URLSessionTaskDelegate {
+  func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                  newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+    completionHandler(nil)
   }
 }
 
@@ -228,27 +236,34 @@ enum Base64URL {
 enum SharedKeychain {
   static let notificationKey = "notification_key"
   static let notificationKeys = "notification_keys_v2"
-  static let mailAuth = "mail_auth"
+  static let mailPreviewAuth = "mail_preview_auth_v1"
   static let reminderFormat = "reminder_format"
 
+  static func eraseLegacyMailAuth() {
+    guard let query = itemQuery("mail_auth") else { return }
+    SecItemDelete(query as CFDictionary)
+  }
+
   /// Mirrors expo-secure-store: service "<service>:no-auth", account = key bytes, access group = App Group.
-  static func read(_ key: String) -> String? {
+  private static func itemQuery(_ key: String) -> [String: Any]? {
     guard
       let group = Bundle.main.object(forInfoDictionaryKey: "SolaceAppGroup") as? String,
       let service = Bundle.main.object(forInfoDictionaryKey: "SolaceKeychainService") as? String
-    else {
-      return nil
-    }
+    else { return nil }
     let account = Data(key.utf8)
-    let query: [String: Any] = [
+    return [
       kSecClass as String: kSecClassGenericPassword,
       kSecAttrService as String: "\(service):no-auth",
       kSecAttrGeneric as String: account,
       kSecAttrAccount as String: account,
       kSecAttrAccessGroup as String: group,
-      kSecMatchLimit as String: kSecMatchLimitOne,
-      kSecReturnData as String: true,
     ]
+  }
+
+  static func read(_ key: String) -> String? {
+    guard var query = itemQuery(key) else { return nil }
+    query[kSecMatchLimit as String] = kSecMatchLimitOne
+    query[kSecReturnData as String] = true
     var item: CFTypeRef?
     guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
       let data = item as? Data
@@ -280,47 +295,32 @@ struct ReminderFormat {
   }
 }
 
-struct MailAuth {
+struct MailPreviewAuth {
   let apiBaseUrl: String
-  let cookie: String
-  let origin: String?
+  let token: String
 
   init?(json: String) {
     guard
       let data = json.data(using: .utf8),
       let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
       let apiBaseUrl = object["apiBaseUrl"] as? String, !apiBaseUrl.isEmpty,
-      let cookie = object["cookie"] as? String, !cookie.isEmpty
+      let token = object["token"] as? String, token.hasPrefix("np1.")
     else {
       return nil
     }
     self.apiBaseUrl = apiBaseUrl
-    self.cookie = cookie
-    self.origin = object["origin"] as? String
+    self.token = token
   }
 
-  func emailGetRequest(accountId: String, emailId: String) -> URLRequest? {
+  func previewRequest(notificationJobId: String) -> URLRequest? {
     var base = apiBaseUrl
     while base.hasSuffix("/") {
       base.removeLast()
     }
-    guard let url = URL(string: base + "/api/mail/jmap/jmap/") else {
+    guard let url = URL(string: base + "/api/push/mail-preview") else {
       return nil
     }
-    let body: [String: Any] = [
-      "using": ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"],
-      "methodCalls": [
-        [
-          "Email/get",
-          [
-            "accountId": accountId,
-            "ids": [emailId],
-            "properties": ["from", "subject", "preview"],
-          ],
-          "0",
-        ]
-      ],
-    ]
+    let body: [String: Any] = ["notificationJobId": notificationJobId]
     guard let httpBody = try? JSONSerialization.data(withJSONObject: body) else {
       return nil
     }
@@ -330,13 +330,7 @@ struct MailAuth {
     request.httpBody = httpBody
     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
     request.setValue("application/json", forHTTPHeaderField: "Accept")
-    request.setValue(cookie, forHTTPHeaderField: "Cookie")
-    request.setValue("true", forHTTPHeaderField: "x-skip-oauth-proxy")
-    request.setValue("2", forHTTPHeaderField: "x-solace-encryption-version")
-    request.setValue("2", forHTTPHeaderField: "x-solace-account-key-version")
-    if let origin = origin, !origin.isEmpty {
-      request.setValue(origin, forHTTPHeaderField: "expo-origin")
-    }
+    request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
     return request
   }
 }
@@ -346,23 +340,15 @@ struct EmailSummary {
   let subject: String?
   let preview: String?
 
-  init?(jmapResponse data: Data) {
+  init?(previewResponse data: Data) {
     guard
-      let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-      let responses = root["methodResponses"] as? [[Any]],
-      let first = responses.first, first.count >= 2,
-      (first[0] as? String) == "Email/get",
-      let arguments = first[1] as? [String: Any],
-      let list = arguments["list"] as? [[String: Any]],
-      let email = list.first
+      let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
     else {
       return nil
     }
-    let from = (email["from"] as? [[String: Any]])?.first
-    sender = EmailSummary.nonEmpty(from?["name"] as? String)
-      ?? EmailSummary.nonEmpty(from?["email"] as? String)
-    subject = EmailSummary.nonEmpty(email["subject"] as? String)
-    preview = EmailSummary.nonEmpty(email["preview"] as? String)
+    sender = EmailSummary.nonEmpty(root["sender"] as? String)
+    subject = EmailSummary.nonEmpty(root["subject"] as? String)
+    preview = EmailSummary.nonEmpty(root["preview"] as? String)
   }
 
   private static func nonEmpty(_ value: String?) -> String? {

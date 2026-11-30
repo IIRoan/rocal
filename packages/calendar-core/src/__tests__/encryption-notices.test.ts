@@ -68,9 +68,18 @@ describe("mail encryption notices", () => {
       ...mail,
       messageState: "inline_pgp",
       signatureVerificationState: "verified",
+      senderKeyTrustState: { kind: "pinned" },
+    });
+    const unchecked = getMailSecurityNotice({
+      ...mail,
+      messageState: "inline_pgp",
+      signatureVerificationState: "verified",
     });
     expect(unverified.label).toContain("not verified");
-    expect(verified.label).toBe("PGP encrypted & verified");
+    expect(verified.label).toBe("PGP encrypted: signature matches saved key");
+    expect(verified.tone).toBe("encrypted");
+    expect(unchecked.label).toBe("PGP encrypted: sender key history unavailable");
+    expect(unchecked.tone).toBe("warning");
   });
 
   it("does not claim that a possible encrypted attachment protects the message body", () => {
@@ -209,5 +218,44 @@ describe("mail encryption notices", () => {
       }
     }
     expect(MAIL_ENCRYPTION_HINT).not.toMatch(/\bmay\b/i);
+  });
+});
+
+describe("first contact with a sender", () => {
+  it("is ordinary information, not a warning, while changed or failed keys stay warnings", () => {
+    const base = {
+      ...mail,
+      messageState: "pgp_mime" as const,
+      signatureVerificationState: "verified" as const,
+    };
+    const firstContact = getMailSecurityNotice({
+      ...base,
+      senderKeyTrustState: { kind: "unpinned" },
+    });
+    expect(firstContact.tone).toBe("encrypted");
+    expect(firstContact.label).toBe(
+      "PGP encrypted: signature matches the sender's published key",
+    );
+    expect(firstContact.description).toContain("No key is saved for this sender yet.");
+    expect(
+      getMailSecurityNotice({
+        ...base,
+        senderKeyTrustState: {
+          kind: "key_changed",
+          oldFingerprint: "A".repeat(40),
+          newFingerprint: "B".repeat(40),
+        },
+      }).tone,
+    ).toBe("warning");
+    expect(
+      getMailSecurityNotice({
+        ...base,
+        signatureVerificationState: "failed",
+        senderKeyTrustState: { kind: "unpinned" },
+      }).tone,
+    ).toBe("warning");
+    expect(
+      getMailSecurityNotice({ ...base, senderKeyTrustState: { kind: "missing" } }).tone,
+    ).toBe("warning");
   });
 });

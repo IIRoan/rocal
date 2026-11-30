@@ -5,6 +5,8 @@ import {
   resolveNotificationExtensionOptions,
   writeNotificationExtensionReminderFormat,
   writeNotificationExtensionKeyRing,
+  writeNotificationExtensionMailPreviewAuth,
+  clearLegacyNotificationMailAuth,
 } from "./notification-extension-store";
 
 jest.mock("react-native", () => ({ Platform: { OS: "ios" } }));
@@ -124,6 +126,59 @@ it("clears a key write already in progress before sign-out finishes", async () =
   const clearing = clearNotificationExtensionSecrets();
   release();
   await Promise.all([storing, clearing]);
-  expect(operations).toEqual(["write", "delete", "delete", "delete", "delete"]);
+  expect(operations).toEqual([
+    "write",
+    "delete",
+    "delete",
+    "delete",
+    "delete",
+    "delete",
+  ]);
   jest.clearAllMocks();
+});
+
+it("stores only a scoped preview credential and erases the legacy session slot", async () => {
+  jest.clearAllMocks();
+  const auth = {
+    apiBaseUrl: "https://api.example.com",
+    token: "np1.scoped-preview",
+    expiresAt: "2030-01-01T00:00:00.000Z",
+  };
+  await clearLegacyNotificationMailAuth();
+  await writeNotificationExtensionMailPreviewAuth(auth, () => true);
+  expect(SecureStore.deleteItemAsync).toHaveBeenCalledWith(
+    "mail_auth",
+    expect.any(Object),
+  );
+  expect(SecureStore.setItemAsync).toHaveBeenCalledWith(
+    "mail_preview_auth_v1",
+    JSON.stringify(auth),
+    expect.any(Object),
+  );
+});
+
+it("discards a queued credential when its account switches during the keychain read", async () => {
+  jest.clearAllMocks();
+  let release: () => void = () => undefined;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  jest.mocked(SecureStore.getItemAsync).mockImplementationOnce(async () => {
+    await pending;
+    return null;
+  });
+  let current = true;
+  const storing = writeNotificationExtensionMailPreviewAuth(
+    {
+      apiBaseUrl: "https://api.example.com",
+      token: "np1.account-a",
+      expiresAt: "2030-01-01T00:00:00.000Z",
+    },
+    () => current,
+  );
+  await Promise.resolve();
+  current = false;
+  release();
+  await storing;
+  expect(SecureStore.setItemAsync).not.toHaveBeenCalled();
 });

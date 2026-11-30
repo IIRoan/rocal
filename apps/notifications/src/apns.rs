@@ -53,6 +53,8 @@ pub struct Notification {
     pub event_id: String,
     pub email_id: String,
     pub account_id: String,
+    pub notification_job_id: String,
+    pub expires_at: Option<i64>,
     pub encrypted_title: String,
     pub encrypted_lead: String,
     /// When the reminder was due; Apple sees about that anyway, and the extension adds the sealed lead to it.
@@ -74,6 +76,8 @@ pub fn event_reminder(
         event_id: event_id.to_owned(),
         email_id: String::new(),
         account_id: String::new(),
+        notification_job_id: String::new(),
+        expires_at: None,
         encrypted_title: encrypted_title.trim().to_owned(),
         encrypted_lead: encrypted_lead.trim().to_owned(),
         due_at,
@@ -95,6 +99,8 @@ pub fn new_mail(count: i64, email_id: &str, account_id: &str) -> Notification {
         event_id: String::new(),
         email_id: email_id.to_owned(),
         account_id: account_id.trim().to_owned(),
+        notification_job_id: String::new(),
+        expires_at: None,
         encrypted_title: String::new(),
         encrypted_lead: String::new(),
         due_at: 0,
@@ -142,6 +148,9 @@ pub fn payload(notification: &Notification) -> Value {
         }
         Kind::NewMail => {
             payload["body"]["t"] = json!("mail");
+            if !notification.notification_job_id.is_empty() {
+                payload["notificationJobId"] = json!(notification.notification_job_id);
+            }
             if !notification.email_id.is_empty() {
                 payload["body"]["mid"] = json!(notification.email_id);
                 payload["emailId"] = json!(notification.email_id);
@@ -268,6 +277,9 @@ impl Apns {
             .header("apns-push-type", "alert")
             .header("apns-priority", "10")
             .body(encode(notification)?);
+        if let Some(expires_at) = notification.expires_at {
+            request = request.header("apns-expiration", expires_at.to_string());
+        }
         if !notification.collapse_id.is_empty() {
             request = request.header("apns-collapse-id", &notification.collapse_id);
         }
@@ -349,12 +361,14 @@ mod tests {
 
     #[test]
     fn new_mail_is_generic_with_opaque_refs() {
-        let mail = new_mail(1, " m1 ", "acc");
+        let mut mail = new_mail(1, " m1 ", "acc");
+        mail.notification_job_id = "opaque-notification-job".into();
         let body = payload(&mail);
         assert_eq!(
             body["aps"]["alert"],
             json!({"title": "New mail", "body": "You have a new message"})
         );
+        assert_eq!(body["notificationJobId"], "opaque-notification-job");
         assert_eq!(body["emailId"], json!("m1"));
         assert_eq!(body["accountId"], json!("acc"));
         assert_eq!(body["body"], json!({"t": "mail", "mid": "m1"}));
@@ -438,6 +452,28 @@ mod tests {
         assert_eq!(request.path, "/production/3/device/tok");
         let body: Value = serde_json::from_str(&request.body).unwrap();
         assert_eq!(body["type"], json!("event_reminder"));
+    }
+
+    #[tokio::test]
+    async fn new_mail_preview_expiration_survives_an_environment_retry() {
+        let (fake, apns) = apns_answering(|path| {
+            if path.starts_with("/production") {
+                Reply::status_json(400, json!({"reason": "BadDeviceToken"}))
+            } else {
+                Reply::status(200)
+            }
+        })
+        .await;
+        let mut notification = new_mail(1, "synthetic-message", "synthetic-account");
+        notification.notification_job_id = "synthetic-job".into();
+        notification.expires_at = Some(1893456000);
+        apns.send_preferring(&DEVICE, &notification).await.unwrap();
+        let requests = fake.requests();
+        assert_eq!(requests.len(), 2);
+        for request in requests {
+            assert_eq!(request.apns_expiration.as_deref(), Some("1893456000"));
+            assert_eq!(request.json()["notificationJobId"], "synthetic-job");
+        }
     }
 
     #[tokio::test]

@@ -1,17 +1,96 @@
-import type { MailTrustObservedKey } from "./mail-key-continuity";
+import { normalizeEmailAddress } from "./mail-addresses";
+import {
+  MAIL_TRUST_MAX_PREVIOUS_KEYS,
+  type MailTrustInspectedKey,
+} from "./mail-key-continuity";
 
 export const MAIL_PGP_KEY_GENERATION_PROFILE = {
   type: "ecc",
   curve: "curve25519Legacy",
 } as const;
 
+const PUBLIC_KEY_BEGIN = "-----BEGIN PGP PUBLIC KEY BLOCK-----";
+
+type KeyIdentity = { equals(other: KeyIdentity): boolean };
+
 type InspectablePublicKey<Key> = {
   isPrivate(): boolean;
   getFingerprint(): string;
+  getKeyID(): KeyIdentity;
   armor(): string;
   update(source: Key): Promise<Key>;
   getEncryptionKey(): Promise<unknown>;
+  verifyAllUsers(
+    keys?: Key[],
+  ): Promise<
+    { userID: string | null; keyID: KeyIdentity; valid: boolean | null }[]
+  >;
 };
+
+/** The keys a sender-key value holds: the sender's key, then the earlier keys pinned before a rotation. */
+export function splitArmoredPublicKeys(armored: string): string[] {
+  const blocks = armored
+    .split(PUBLIC_KEY_BEGIN)
+    .slice(1)
+    .map((block) => `${PUBLIC_KEY_BEGIN}${block}`);
+  if (blocks.length === 0 || blocks.length > MAIL_TRUST_MAX_PREVIOUS_KEYS + 2)
+    throw new Error("Invalid public mail key.");
+  return blocks;
+}
+
+/** Reads every key a sender-key value holds. */
+export function readSenderPublicKeys<Key>(
+  armored: string,
+  readKey: (input: { armoredKey: string }) => Promise<Key>,
+): Promise<Key[]> {
+  return Promise.all(
+    splitArmoredPublicKeys(armored).map((armoredKey) => readKey({ armoredKey })),
+  );
+}
+
+/** The address a user ID names: the whole ID or one terminal `<address>`, as the API's rotation check reads it. */
+export function userIdAddress(userID: string): string | null {
+  const match = /^(?:[^<>]*<([^\s@<>]+@[^\s@<>]+)>|([^\s@<>]+@[^\s@<>]+))$/.exec(
+    userID.trim(),
+  );
+  const address = match?.[1] ?? match?.[2];
+  return address ? normalizeEmailAddress(address) : null;
+}
+
+function namesAddress(userID: string | null, address: string): boolean {
+  return (
+    typeof userID === "string" &&
+    userIdAddress(userID) === normalizeEmailAddress(address)
+  );
+}
+
+/** A rotation proof: `key` certifies a user ID naming `address` itself, and `known`'s primary certified that same user ID. */
+async function isCertifiedSuccessor<Key extends InspectablePublicKey<Key>>(
+  key: Key,
+  known: Key,
+  address: string,
+): Promise<boolean> {
+  const [own, vouched] = await Promise.all([
+    key.verifyAllUsers(),
+    key.verifyAllUsers([known]),
+  ]);
+  const ownUserIDs = new Set(
+    own
+      .filter(
+        (result) =>
+          result.valid === true &&
+          result.keyID.equals(key.getKeyID()) &&
+          namesAddress(result.userID, address),
+      )
+      .map((result) => result.userID),
+  );
+  return vouched.some(
+    (result) =>
+      result.valid === true &&
+      result.keyID.equals(known.getKeyID()) &&
+      ownUserIDs.has(result.userID),
+  );
+}
 
 export async function inspectMailPublicKey<
   Key extends InspectablePublicKey<Key>,
@@ -20,13 +99,15 @@ export async function inspectMailPublicKey<
     armoredKey: string;
     knownArmoredKey?: string;
     forEncryption: boolean;
+    /** The pinned address a replacement must be certified for by the known key. */
+    certifiedAddress?: string;
   },
   provider: { readKey: (input: { armoredKey: string }) => Promise<Key> },
-): Promise<MailTrustObservedKey> {
+): Promise<MailTrustInspectedKey> {
   const read = async (armoredKey: string) => {
     if (
       armoredKey.length > 16_384 ||
-      !armoredKey.trimStart().startsWith("-----BEGIN PGP PUBLIC KEY BLOCK-----")
+      !armoredKey.trimStart().startsWith(PUBLIC_KEY_BEGIN)
     )
       throw new Error("Invalid public mail key.");
     const key = await provider.readKey({ armoredKey });
@@ -35,13 +116,24 @@ export async function inspectMailPublicKey<
   };
   let key = await read(input.armoredKey);
   const fingerprint = key.getFingerprint().toUpperCase();
+  let certifiedByKnown = false;
   if (input.knownArmoredKey) {
     const known = await read(input.knownArmoredKey);
     if (known.getFingerprint().toUpperCase() === fingerprint)
       key = await known.update(key);
+    else if (input.certifiedAddress)
+      certifiedByKnown = await isCertifiedSuccessor(
+        key,
+        known,
+        input.certifiedAddress,
+      ).catch(() => false);
   }
   if (input.forEncryption) await key.getEncryptionKey();
   if (key.getFingerprint().toUpperCase() !== fingerprint)
     throw new Error("Invalid public mail key.");
-  return { fingerprint, publicKeyArmored: key.armor() };
+  return {
+    fingerprint,
+    publicKeyArmored: key.armor(),
+    ...(certifiedByKnown ? { certifiedByKnown } : {}),
+  };
 }

@@ -27,6 +27,15 @@ const mockLookup = jest.fn<() => Promise<{ publicKeyArmored: string }>>();
 jest.mock("@/lib/mail/api-service", () => ({
   mailDemoApiService: { getRecipientKey: () => mockLookup() },
 }));
+// Key continuity is covered by mail-trust.test.ts; here the directory key is the saved key.
+jest.mock("@/lib/mail/mail-trust", () => ({
+  inspectPinnedMailSender: async () => ({
+    senderPublicKeyArmored: (await mockLookup()).publicKeyArmored,
+    senderKeyTrustState: { kind: "pinned" },
+  }),
+  resolveTrustedMailRecipient: async () =>
+    (await mockLookup()).publicKeyArmored,
+}));
 jest.mock("@/lib/mail/worker-client", () => ({
   mailCryptoWorkerClient: {
     getVerificationContext: () => mockClient.getVerificationContext(),

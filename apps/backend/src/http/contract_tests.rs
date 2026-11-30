@@ -341,6 +341,8 @@ fn checked() -> Vec<(String, Vec<String>)> {
         check::<mail_settings::PutMailSettingsRequest>(),
         check::<recent_contacts::PutRecentContactsRequest>(),
         check::<e2ee::RegisterDeviceRequest>(),
+        check::<push_devices::NotificationPreviewAuthorizationRequest>(),
+        check::<push_devices::MailNotificationPreviewRequest>(),
         check::<push_devices::RegisterPushDeviceRequest>(),
         check::<auth::RecoveryCompleteRequest>(),
         check::<e2ee::RecoveryKitRequest>(),

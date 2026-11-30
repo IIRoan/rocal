@@ -2,7 +2,10 @@
 import React, { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, jest } from "@jest/globals";
+import { toast } from "@workspace/ui/lib/toast";
 import { MailSecurityBadge } from "@/components/mail/message-reader/mail-security-badge";
+
+jest.mock("@workspace/ui/lib/toast", () => ({ toast: { info: jest.fn(), error: jest.fn() } }));
 
 jest.mock("lucide-react", () => ({
   Shield: () => null,
@@ -103,7 +106,8 @@ it("opens explicit changed-sender review from the reader notice and does not cla
     await Promise.resolve();
   });
   expect(mockReview).toHaveBeenCalledWith("alice@solace.test");
-  expect(container.textContent).toContain("Reopen this message");
+  expect(toast.info).toHaveBeenCalledWith("Reopen this message to check its sender key again.");
+  expect(container.textContent).not.toContain("Reopen this message");
   act(() => root.unmount());
 });
 
@@ -155,5 +159,13 @@ it.each([
   );
   expect(container.textContent).toContain(label);
   expect(container.textContent).toContain(detail);
+  act(() => root.unmount());
+});
+
+it("does not present a first-contact sender as a security warning", () => {
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  act(() => root.render(<MailSecurityBadge messageState="pgp_mime" accountEncryptedAtRest readState="decrypted" signatureVerificationState="not_signed" senderKeyTrustState={{ kind: "unpinned" }} />));
+  expect(container.innerHTML).toBe("");
   act(() => root.unmount());
 });

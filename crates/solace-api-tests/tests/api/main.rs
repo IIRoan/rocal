@@ -29,6 +29,7 @@ mod mail_realtime;
 mod mail_support;
 mod mail_sync;
 mod mail_trust;
+mod notification_preview;
 mod notifications;
 mod passkeys;
 mod profiles;

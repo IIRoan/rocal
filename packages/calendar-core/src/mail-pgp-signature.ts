@@ -8,6 +8,7 @@ import {
   mergeSignatureVerificationState,
   type PgpSignatureVerificationState,
 } from "./mail-pgp-layers";
+import { readSenderPublicKeys } from "./mail-pgp-key-inspection";
 
 /** RFC 3156 micalg names of the RFC 9580 hash ids a signature may use; Ed25519 keys require SHA-512. */
 const MICALG_BY_HASH_ID: Record<number, string> = { 8: "pgp-sha256", 9: "pgp-sha384", 10: "pgp-sha512" };
@@ -105,7 +106,7 @@ export async function verifyMailMimeSignature<Key extends SignatureKey, Message,
   const key = Array.isArray(known)
     ? known
     : known
-      ? await provider.readKey({ armoredKey: known }).catch(() => null)
+      ? await readSenderPublicKeys(known, provider.readKey).catch(() => null)
       : input.senderEmail
         ? await readAttachedSenderKey(input.signed.content, input.senderEmail, provider.readKey).catch(() => null)
         : null;

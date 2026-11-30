@@ -23,6 +23,17 @@ jest.mock("./mail-crypto", () => ({
   decryptPgpMimeMessage: jest.fn(),
 }));
 
+// Key continuity is covered by mail-trust.test.ts; here the directory key is the saved key.
+jest.mock("./mail-trust", () => ({
+  inspectPinnedMailSender: async (
+    _runtime: unknown,
+    _email: string,
+    lookup: () => Promise<string>,
+  ) => ({
+    senderPublicKeyArmored: await lookup().catch(() => undefined),
+    senderKeyTrustState: { kind: "pinned" },
+  }),
+}));
 jest.mock("./mail-api", () => ({
   getRecipientKey: jest.fn(),
 }));
@@ -58,6 +69,7 @@ function createRuntime(
 
 describe("resolveSenderVerificationKey", () => {
   beforeEach(() => {
+    activateSessionData("synthetic-user");
     jest.clearAllMocks();
     clearSenderKeyCache();
     (ensureVaultLoaded as jest.Mock).mockResolvedValue({

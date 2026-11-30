@@ -2,6 +2,7 @@ import type {
   RekeyedMailKeys,
   RotatableMailVault,
 } from "@workspace/calendar-core/mail-key-rotation";
+import type { MailTrustInspectedKey } from "@workspace/calendar-core";
 import type { GenerateKeyPairResult, MailDecryptResult } from "./types";
 
 type WorkerMessage = {
@@ -189,9 +190,14 @@ export class MailCryptoWorkerClient {
     return result;
   }
 
-  async inspectPublicKey(input: { armoredKey: string; knownArmoredKey?: string; forEncryption: boolean }): Promise<{ fingerprint: string; publicKeyArmored: string }> {
+  async inspectPublicKey(input: {
+    armoredKey: string;
+    knownArmoredKey?: string;
+    forEncryption: boolean;
+    certifiedAddress?: string;
+  }): Promise<MailTrustInspectedKey> {
     const generation = this.vaultGeneration;
-    const result = await this.call<{ fingerprint: string; publicKeyArmored: string }>("INSPECT_PUBLIC_KEY", input);
+    const result = await this.call<MailTrustInspectedKey>("INSPECT_PUBLIC_KEY", input);
     if (generation !== this.vaultGeneration) throw new Error("Mail encryption session changed.");
     return result;
   }

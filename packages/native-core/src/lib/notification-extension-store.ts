@@ -8,14 +8,15 @@ import type { TimeFormat } from "@workspace/calendar-core";
 export const NOTIFICATION_EXTENSION_ITEMS = {
   notificationKey: "notification_key",
   notificationKeys: "notification_keys_v2",
-  mailAuth: "mail_auth",
+  legacyMailAuth: "mail_auth",
+  mailPreviewAuth: "mail_preview_auth_v1",
   reminderFormat: "reminder_format",
 } as const;
 
-export type NotificationExtensionMailAuth = {
+export type NotificationExtensionMailPreviewAuth = {
   apiBaseUrl: string;
-  cookie: string;
-  origin: string | null;
+  token: string;
+  expiresAt: string;
 };
 
 let storageQueue = Promise.resolve();
@@ -65,15 +66,22 @@ function sharedOptions(): SecureStore.SecureStoreOptions | null {
   });
 }
 
-async function writeItem(key: string, value: string): Promise<void> {
+async function writeItem(
+  key: string,
+  value: string,
+  isCurrent: () => boolean = () => true,
+): Promise<void> {
   const options = sharedOptions();
   if (!options) {
     return;
   }
   await withStorage(async () => {
+    if (!isCurrent()) return;
     const current = await SecureStore.getItemAsync(key, options);
+    if (!isCurrent()) return;
     if (current !== value) {
       await SecureStore.setItemAsync(key, value, options);
+      if (!isCurrent()) await SecureStore.deleteItemAsync(key, options);
     }
   });
 }
@@ -109,10 +117,35 @@ export async function writeNotificationExtensionReminderFormat(format: {
   );
 }
 
-export async function writeNotificationExtensionMailAuth(
-  auth: NotificationExtensionMailAuth,
+export async function writeNotificationExtensionMailPreviewAuth(
+  auth: NotificationExtensionMailPreviewAuth,
+  isCurrent: () => boolean,
 ): Promise<void> {
-  await writeItem(NOTIFICATION_EXTENSION_ITEMS.mailAuth, JSON.stringify(auth));
+  await writeItem(
+    NOTIFICATION_EXTENSION_ITEMS.mailPreviewAuth,
+    JSON.stringify(auth),
+    isCurrent,
+  );
+}
+
+export async function clearNotificationExtensionMailPreviewAuth(): Promise<void> {
+  const options = sharedOptions();
+  if (options)
+    await withStorage(() =>
+      SecureStore.deleteItemAsync(NOTIFICATION_EXTENSION_ITEMS.mailPreviewAuth, options),
+    );
+}
+
+// TODO(release-engineering): Retire legacy-slot cleanup only after the native rollout gates in docs/post-quantum-migration.md.
+export async function clearLegacyNotificationMailAuth(): Promise<void> {
+  const options = sharedOptions();
+  if (options)
+    await withStorage(() =>
+      SecureStore.deleteItemAsync(
+        NOTIFICATION_EXTENSION_ITEMS.legacyMailAuth,
+        options,
+      ),
+    );
 }
 
 export async function clearNotificationExtensionSecrets(): Promise<void> {

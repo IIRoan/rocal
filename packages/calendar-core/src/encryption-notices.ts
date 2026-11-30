@@ -203,7 +203,7 @@ export function getMailSecurityNotice(input: MailSecurityNoticeInput): {
       input.signatureVerificationState ?? "not_signed",
       trust,
     );
-    if (trustNotice)
+    if (trustNotice?.tone === "warning")
       return {
         label: `PGP encrypted: ${trustNotice.label.toLowerCase()}`,
         description:
@@ -243,7 +243,7 @@ export function getMailSecurityNotice(input: MailSecurityNoticeInput): {
             ? "PGP encrypted & verified"
             : "PGP encrypted",
       description:
-        `${protection} ${verified ? "Signature verified with the sender key on this device. " : ""}${storage}`.trim(),
+        `${protection} ${verified ? "Signature verified with the sender key on this device. " : ""}${trustNotice ? `${trustNotice.description} ` : ""}${storage}`.trim(),
       tone: "encrypted",
     };
   }

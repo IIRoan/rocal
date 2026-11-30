@@ -1065,6 +1065,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/push/mail-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["getMailNotificationPreview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/push/mail-preview-authorization": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["authorizeMailNotificationPreview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/push/test": {
         parameters: {
             query?: never;
@@ -2159,6 +2191,14 @@ export interface components {
             wrapAlgorithm: string;
             wrappedSecret: string;
         };
+        MailNotificationPreview: {
+            preview: string | null;
+            sender: string | null;
+            subject: string | null;
+        };
+        MailNotificationPreviewRequest: {
+            notificationJobId: string;
+        };
         MailOAuthConfig: {
             mailTokenEndpoint: string;
         };
@@ -2295,6 +2335,13 @@ export interface components {
             success: boolean;
         };
         NotificationId: string;
+        NotificationPreviewAuthorization: {
+            expiresAt: components["schemas"]["Timestamp"];
+            token: string;
+        };
+        NotificationPreviewAuthorizationRequest: {
+            token: string;
+        };
         NotificationSetting: {
             /** @description `minutes_before` sealed under the notification key, so a push shows the start time without carrying it; omitted keeps a stored one. */
             encryptedLead?: string | null;
@@ -4911,6 +4958,52 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PushDeviceUnregistration"];
+                };
+            };
+        };
+    };
+    getMailNotificationPreview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MailNotificationPreviewRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailNotificationPreview"];
+                };
+            };
+        };
+    };
+    authorizeMailNotificationPreview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NotificationPreviewAuthorizationRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationPreviewAuthorization"];
                 };
             };
         };

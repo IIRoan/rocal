@@ -1,12 +1,15 @@
 import {
+  activateSessionData,
+  captureSessionDataScope,
+  suspendSessionData,
+} from "./session-data-lifecycle";
+import {
   SOLACE_CALENDAR_IOS_DEV_BUNDLE_ID,
   SOLACE_MAIL_IOS_BUNDLE_ID,
 } from "@workspace/calendar-core";
 import {
-  clearStoredPushToken,
   extractPushTapData,
   normalizePushTapData,
-  persistPushToken,
   registerNativePushDevice,
   resetPushRegistrationDedupeForTests,
   resolvePushDeviceMeta,
@@ -46,9 +49,7 @@ describe("push notification routing", () => {
       t: "event",
       eid: "evt-1",
     });
-    expect(
-      normalizePushTapData({ t: "mail", emailId: "em-legacy" }),
-    ).toEqual({
+    expect(normalizePushTapData({ t: "mail", emailId: "em-legacy" })).toEqual({
       t: "mail",
       mid: "em-legacy",
     });
@@ -182,16 +183,21 @@ describe("push device registration", () => {
     const gate = new Promise((resolve) => {
       resolveRegister = resolve;
     });
+    let entered: () => void = () => undefined;
+    const started = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
     (calendarApiService.registerPushDevice as jest.Mock).mockImplementationOnce(
-      () => gate,
+      () => {
+        entered();
+        return gate;
+      },
     );
 
     const first = registerNativePushDevice({ token, meta });
     const second = registerNativePushDevice({ token, meta });
 
-    // Allow the shared in-flight work to pass SecureStore and hit the API.
-    await Promise.resolve();
-    await Promise.resolve();
+    await started;
 
     expect(calendarApiService.registerPushDevice).toHaveBeenCalledTimes(1);
     resolveRegister({ success: true, deviceId: "dev-1" });
@@ -202,16 +208,126 @@ describe("push device registration", () => {
     ]);
   });
 
+  it("retires an in-flight first registration when signing out without another login", async () => {
+    activateSessionData("account-a");
+    const owner = captureSessionDataScope();
+    let valid = true;
+    let finish: (value: { success: boolean; deviceId: string }) => void = () =>
+      undefined;
+    let enter: () => void = () => undefined;
+    const began = new Promise<void>((resolve) => {
+      enter = resolve;
+    });
+    jest
+      .mocked(calendarApiService.registerPushDevice)
+      .mockImplementationOnce(() => {
+        enter();
+        return new Promise((resolve) => {
+          finish = resolve;
+        });
+      });
+    const registration = registerNativePushDevice({
+      token,
+      meta,
+      force: true,
+      isCurrent: () => valid,
+    });
+    await began;
+    valid = false;
+    suspendSessionData();
+    const logout = unregisterNativePushDevice(
+      { cookie: "synthetic-old-cookie" },
+      owner,
+    );
+    finish({ success: true, deviceId: "synthetic-device" });
+    await Promise.all([registration, logout]);
+    expect(calendarApiService.unregisterPushDevice).toHaveBeenCalledWith(
+      token,
+      { cookie: "synthetic-old-cookie" },
+    );
+    expect(mockSecureStore[SECURE_STORE_KEYS.PUSH_TOKEN]).toBeUndefined();
+  });
+
+  it("serializes an old account's registration and logout before renewing the new owner", async () => {
+    mockSecureStore[SECURE_STORE_KEYS.PUSH_TOKEN] = token;
+    activateSessionData("account-a");
+    const oldScope = captureSessionDataScope();
+    let oldCurrent = true;
+    let entered: () => void = () => undefined;
+    const started = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    let finish: (value: { success: boolean; deviceId: string }) => void = () =>
+      undefined;
+    jest
+      .mocked(calendarApiService.registerPushDevice)
+      .mockImplementationOnce(() => {
+        entered();
+        return new Promise((resolve) => {
+          finish = resolve;
+        });
+      });
+    const old = registerNativePushDevice({
+      token,
+      meta,
+      force: true,
+      isCurrent: () => oldCurrent,
+    });
+    await started;
+    oldCurrent = false;
+    const logout = unregisterNativePushDevice(
+      { cookie: "synthetic-old-cookie" },
+      oldScope,
+    );
+    activateSessionData("account-b");
+    const renewed = registerNativePushDevice({
+      token,
+      meta,
+      force: true,
+      isCurrent: () => true,
+    });
+    expect(calendarApiService.registerPushDevice).toHaveBeenCalledTimes(1);
+    finish({ success: true, deviceId: "synthetic-old-device" });
+    await Promise.all([old, logout, renewed]);
+    expect(calendarApiService.registerPushDevice).toHaveBeenCalledTimes(2);
+    expect(mockSecureStore[SECURE_STORE_KEYS.PUSH_TOKEN]).toBe(token);
+    await unregisterNativePushDevice(
+      { cookie: "synthetic-old-cookie" },
+      oldScope,
+    );
+    expect(mockSecureStore[SECURE_STORE_KEYS.PUSH_TOKEN]).toBe(token);
+    suspendSessionData();
+  });
+
+  it("retires an old token only after the replacement registers and retains it for retry on failure", async () => {
+    mockSecureStore[SECURE_STORE_KEYS.PUSH_TOKEN] = token;
+    const replacement = "replacement-physical-token";
+    jest
+      .mocked(calendarApiService.unregisterPushDevice)
+      .mockRejectedValueOnce(new Error("offline"));
+    await expect(
+      registerNativePushDevice({ token: replacement, meta }),
+    ).rejects.toThrow("offline");
+    expect(mockSecureStore[SECURE_STORE_KEYS.PUSH_TOKEN]).toBe(token);
+    await registerNativePushDevice({ token: replacement, meta });
+    expect(calendarApiService.unregisterPushDevice).toHaveBeenCalledWith(
+      token,
+      undefined,
+      expect.objectContaining({ isCurrent: expect.any(Function) }),
+    );
+    expect(mockSecureStore[SECURE_STORE_KEYS.PUSH_TOKEN]).toBe(replacement);
+  });
+
   it("does not unregister other devices when this phone has no token", async () => {
     await unregisterNativePushDevice();
     expect(calendarApiService.unregisterPushDevice).not.toHaveBeenCalled();
   });
 
   it("clears a stored token even when unregister fails", async () => {
-    await persistPushToken("b".repeat(64));
-    (calendarApiService.unregisterPushDevice as jest.Mock).mockRejectedValueOnce(
-      new Error("offline"),
-    );
+    mockSecureStore[SECURE_STORE_KEYS.PUSH_TOKEN] = "b".repeat(64);
+    (
+      calendarApiService.unregisterPushDevice as jest.Mock
+    ).mockRejectedValueOnce(new Error("offline"));
 
     await unregisterNativePushDevice();
     expect(mockSecureStore[SECURE_STORE_KEYS.PUSH_TOKEN]).toBeUndefined();

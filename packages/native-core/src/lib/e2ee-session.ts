@@ -9,6 +9,14 @@ export interface ActiveE2eeSession {
 }
 
 let activeE2eeSession: ActiveE2eeSession | null = null;
+const listeners = new Set<() => void>();
+
+export function subscribeActiveE2eeSession(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
 
 export function getActiveE2eeSession(): ActiveE2eeSession | null {
   return activeE2eeSession;
@@ -19,4 +27,5 @@ export function setActiveE2eeSession(session: ActiveE2eeSession | null): void {
     session ? getAccountKeyVersion(session.accountKey) : 0,
   );
   activeE2eeSession = session;
+  for (const listener of listeners) listener();
 }

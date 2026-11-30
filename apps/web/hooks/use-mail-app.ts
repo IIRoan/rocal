@@ -74,7 +74,6 @@ import { useSimpleLoginAliasAction } from "@/hooks/use-simplelogin-alias-action"
 import { useMailUnsubscribeAction } from "@/hooks/use-mail-unsubscribe-action";
 import {
   getActiveE2eeSession,
-  hasActiveE2eeSession,
   subscribeActiveE2eeSession,
 } from "@/lib/e2ee-session";
 import { resolveAvatarUrl } from "@/lib/profile-picture";
@@ -355,15 +354,19 @@ export function useMailApp() {
   /** Bumped to cancel pending/in-flight auto-read for a message. */
   const autoReadNonceRef = useRef<Map<string, number>>(new Map());
   const hasAttemptedAutoOpenRef = useRef(false);
+  const mailboxOpenAttemptRef = useRef<{ session: NonNullable<ReturnType<typeof getActiveE2eeSession>> } | null>(null);
   const [attemptedMailboxOpenEpoch, setAttemptedMailboxOpenEpoch] = useState<
     string | null
   >(null);
   const recordedContactMessageRef = useRef<string | null>(null);
   const [isPaletteOpen, setIsPaletteOpen] = useState(false);
-  const encryptionUnlocked = useSyncExternalStore(
+  const encryptionSession = useSyncExternalStore(
     subscribeActiveE2eeSession,
-    hasActiveE2eeSession,
-    () => false,
+    getActiveE2eeSession,
+    () => null,
+  );
+  const encryptionUnlocked = Boolean(
+    encryptionSession && encryptionSession.userId === session?.user?.id,
   );
   const accountEmail = session?.user?.email?.trim().toLowerCase() ?? "";
   const accountDisplayName = session?.user?.name?.trim() ?? "";
@@ -461,16 +464,16 @@ export function useMailApp() {
     }
   }, [activeMailbox, encryptionUnlocked, loginPassword]);
 
-  // Warm mail token + JMAP discovery + vault key as soon as session/config exist.
+  // Token issuance requires the account keys to be unlocked, including after a page reload.
   useEffect(() => {
-    if (isSessionPending || !session?.user?.id || !config) {
+    if (!encryptionUnlocked || isSessionPending || !session?.user?.id || !config) {
       return;
     }
     ensureMailOpenPrefetch({
       userId: session.user.id,
       config,
     });
-  }, [config, isSessionPending, session?.user?.id]);
+  }, [config, encryptionUnlocked, isSessionPending, session?.user?.id]);
 
   const selectedMailboxMessage = selectedMessageId
     ? (activeMailbox?.messages.find((m) => m.id === selectedMessageId) ??
@@ -1319,7 +1322,12 @@ export function useMailApp() {
   };
 
   const handleSignIn = async (passwordOverride?: string) => {
+    const openingSession = getActiveE2eeSession();
+    if (!openingSession || openingSession.userId !== accountUserId) return;
     if (!config || !mailboxStatus || !mailboxEmail) return;
+    const attempt = { session: openingSession };
+    mailboxOpenAttemptRef.current = attempt;
+    const isCurrent = () => mailboxOpenAttemptRef.current === attempt && getActiveE2eeSession() === openingSession;
     setIsBusy(true);
     const openMailbox = async () => {
       let email = mailboxEmail.trim().toLowerCase();
@@ -1360,6 +1368,7 @@ export function useMailApp() {
           displayName: accountDisplayName,
           userId: accountUserId,
         });
+        if (!isCurrent()) return;
         email = provisioned.mailbox.email.trim().toLowerCase();
         queryClient.setQueryData(mailQueryKeys.accountStatus(accountUserId), {
           email: provisioned.mailbox.email,
@@ -1374,6 +1383,7 @@ export function useMailApp() {
         }
       }
 
+      if (!isCurrent()) return;
       const [jmapSession, backup] = await Promise.all([
         (prefetch?.discoveryPromise ?? Promise.reject()).catch(() =>
           client.discoverSession(),
@@ -1381,17 +1391,17 @@ export function useMailApp() {
         loadMailVaultBackup(email),
       ]);
 
-      // JMAP bootstrap only needs the session, so overlap it with vault unlock to keep argon2/AES off the critical path.
-      const bootstrapPromise = client.bootstrapMailboxState(jmapSession);
-
-      // The key upgrade runs in the background; the inbox opens with the stored keys and reloads when it lands.
-      const opened = await openMailVaultBackup(backup, accountUserId);
+      if (!isCurrent()) return;
+      const [bootstrap, opened] = await Promise.all([
+        client.bootstrapMailboxState(jmapSession),
+        openMailVaultBackup(backup, accountUserId),
+      ]);
+      if (!isCurrent()) return;
       ensureMailKeyUpgraded().catch((error: unknown) => {
         log.warn("Background mail key upgrade did not start", { error });
       });
       const { vault: unlockedVault, passphrase: effectivePassphrase } = opened;
 
-      const bootstrap = await bootstrapPromise;
       const {
         accountSettings,
         emailSettings,
@@ -1443,6 +1453,7 @@ export function useMailApp() {
               total: 0,
             }),
       ]);
+      if (!isCurrent()) return;
       const { messages, total: initialTotal } = inboxResult;
       setTotalMessages(initialTotal);
       if (initialMailboxId) {
@@ -1471,17 +1482,22 @@ export function useMailApp() {
       setLoginPassword(effectivePassphrase);
     };
     await openMailbox().catch((error: unknown) => {
+      if (!isCurrent()) return;
       log.error("Mail sign-in failed", error);
       toast.error(
         error instanceof Error ? error.message : "Could not open the mailbox.",
       );
-    }).finally(() => setIsBusy(false));
+    }).finally(() => {
+      if (!isCurrent()) return;
+      mailboxOpenAttemptRef.current = null;
+      setIsBusy(false);
+    });
   };
 
   const autoOpenMailbox = useEffectEvent(() => handleSignIn());
 
   useEffect(() => {
-    if (!session?.user || isSessionPending || isMailboxStatusLoading) {
+    if (!encryptionUnlocked || !session?.user || isSessionPending || isMailboxStatusLoading) {
       return;
     }
     if (!config) {
@@ -1503,6 +1519,7 @@ export function useMailApp() {
   }, [
     activeMailbox,
     config,
+    encryptionUnlocked,
     isBusy,
     isMailboxStatusLoading,
     isSessionPending,
@@ -3349,6 +3366,25 @@ export function useMailApp() {
     clearMailOpenPrefetch();
   };
 
+  useEffect(() => subscribeActiveE2eeSession(() => {
+    const current = getActiveE2eeSession();
+    const opening = mailboxOpenAttemptRef.current;
+    if (opening && opening.session !== current) {
+      mailboxOpenAttemptRef.current = null;
+      hasAttemptedAutoOpenRef.current = false;
+      setAttemptedMailboxOpenEpoch(null);
+      setIsBusy(false);
+    }
+    if (current?.userId === accountUserId) return;
+    clearMailOpenPrefetch();
+    setActiveMailbox(null);
+    setLoginPassword("");
+    setSelectedMessageId(null);
+    setSelectedMessagePlaintext(null);
+    setSelectedMessageDecryptedHtml(null);
+    setIsBusy(false);
+  }), [accountUserId]);
+
   const handleSignOut = async () => {
     const finishNavigation = beginAuthNavigation("/");
     if (!finishNavigation) return;
@@ -3592,7 +3628,7 @@ export function useMailApp() {
     mailboxStatus,
     isMailboxStatusLoading,
     hasAttemptedMailboxOpen,
-    activeMailbox,
+    activeMailbox: encryptionUnlocked ? activeMailbox : null,
     composeMailPolicy,
     composeScheduling,
     listThreadRelatedMessages,

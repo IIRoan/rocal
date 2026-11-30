@@ -1707,11 +1707,13 @@ export class CalendarApiService {
 
   async registerPushDevice(
     input: RegisterPushDeviceRequest,
+    options?: RequestOptions,
   ): Promise<PushDeviceRegistrationResult> {
     try {
       return await this.client.put<Schema<"PushDeviceRegistration">>(
         "/api/push/devices",
         input satisfies Schema<"RegisterPushDeviceRequest">,
+        options,
       );
     } catch (error) {
       throw this.transformError(error, "Failed to register push device");
@@ -1728,14 +1730,27 @@ export class CalendarApiService {
     }
   }
 
+  async authorizeMailNotificationPreview(
+    token: string,
+    isCurrent: () => boolean,
+  ): Promise<ApiResponse<"NotificationPreviewAuthorization">> {
+    return this.client.post<Schema<"NotificationPreviewAuthorization">>(
+      "/api/push/mail-preview-authorization",
+      { token } satisfies Schema<"NotificationPreviewAuthorizationRequest">,
+      { isCurrent, retries: 0, cache: "no-store" },
+    );
+  }
+
   async unregisterPushDevice(
     token?: string,
     headers?: Record<string, string>,
+    options?: RequestOptions,
   ): Promise<PushDeviceUnregisterResult> {
     try {
       return await this.client.delete<Schema<"PushDeviceUnregistration">>(
         "/api/push/devices",
         {
+          ...options,
           body: JSON.stringify(
             (token ? { token } : {}) satisfies Schema<"UnregisterPushDeviceRequest">,
           ),

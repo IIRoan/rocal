@@ -662,7 +662,7 @@ it.each([false, true])(
     const restored = new QueryClient();
     hydrateMailOfflineSnapshot(restored, snapshot);
     for (const [id, original, label] of [
-      ["foreign", foreign, "Signature verified"],
+      ["foreign", foreign, "Earlier signature check, key history unconfirmed"],
       ["own", own, "Signed with your local key"],
     ] as const) {
       const result = restored.getQueryData<MailDecryptResult>(

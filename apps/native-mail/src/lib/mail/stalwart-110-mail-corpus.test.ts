@@ -32,6 +32,23 @@ jest.mock("@workspace/logger", () => ({
 jest.mock("@workspace/native-core/lib/constants", () => ({
   API_BASE_URL: "https://api.example.test",
 }));
+// Key continuity is covered by mail-trust.test.ts; here the directory key is the saved key.
+jest.mock("./mail-trust", () => ({
+  inspectPinnedMailSender: async (
+    _runtime: unknown,
+    _email: string,
+    lookup: () => Promise<string>,
+  ) => ({
+    senderPublicKeyArmored: await lookup().catch(() => undefined),
+    senderKeyTrustState: { kind: "pinned" },
+  }),
+  resolveTrustedMailRecipient: async (_runtime: unknown, email: string) =>
+    (
+      await jest
+        .requireMock<typeof import("./mail-api")>("./mail-api")
+        .getRecipientKey(email)
+    ).publicKeyArmored,
+}));
 jest.mock("./mail-api", () => ({
   getRecipientKey: () => mockRecipientLookup(),
   mailFetch: async () => ({

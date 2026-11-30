@@ -16,6 +16,8 @@ const A = "A".repeat(40),
   B = "B".repeat(40),
   C = "C".repeat(40);
 const now = "2026-11-10T00:00:00.000Z";
+const ROTATED_BY_A = "PUBLIC-C-CERTIFIED-BY-A";
+
 async function setup() {
   const key = await crypto.subtle.generateKey(
     { name: "AES-GCM", length: 256 },
@@ -71,15 +73,30 @@ async function setup() {
   );
   const reads = jest.fn(async (_fresh?: boolean) => ({ encryptedTrust: row }));
   const inspect = jest.fn(
-    async (armored: string, _known?: string, _purpose?: "send" | "verify") => {
+    async (
+      armored: string,
+      known?: string,
+      _purpose?: "send" | "verify",
+      certifiedAddress?: string,
+    ) => {
       const fingerprint = new Map([
         ["PUBLIC-A", A],
         ["PUBLIC-B", B],
         ["PUBLIC-C", C],
         ["PUBLIC-A-SUBKEY", A],
+        [ROTATED_BY_A, C],
       ]).get(armored);
       if (!fingerprint) throw new Error("Synthetic invalid key");
-      return { fingerprint, publicKeyArmored: armored };
+      // The synthetic rotation is certified by A for alice only, as the real inspection checks.
+      const certifiedByKnown =
+        armored === ROTATED_BY_A &&
+        known === "PUBLIC-A" &&
+        certifiedAddress === "alice@solace.test";
+      return {
+        fingerprint,
+        publicKeyArmored: armored,
+        ...(certifiedByKnown ? { certifiedByKnown } : {}),
+      };
     },
   );
   let anchorUnavailable = false;
@@ -201,8 +218,9 @@ it("retains the existing pin on changed-key detection, cancellation and failed a
       newFingerprint: B,
     }),
   ).toBe("PUBLIC-B");
+  // The replaced key stays after the current one, so mail signed before the change still verifies.
   expect(await s.client.lookupVerificationKey("alice@solace.test")).toBe(
-    "PUBLIC-B",
+    "PUBLIC-B\nPUBLIC-A",
   );
 });
 it("refreshes same-primary signed key material without treating it as a new primary", async () => {
@@ -499,8 +517,9 @@ it("read inspection reports distinct unpinned, changed, unavailable, missing and
     (await s.client.verifySender("alice@solace.test", directory))
       .senderKeyTrustState?.kind,
   ).toBe("unpinned");
-  expect(directory).not.toHaveBeenCalled();
+  expect(directory).toHaveBeenCalledTimes(1);
   expect(s.writes).not.toHaveBeenCalled();
+  directory.mockClear();
   await s.client.ensureRecipient("alice@solace.test", "PUBLIC-A");
   const changed = await s.client.verifySender("alice@solace.test", directory);
   expect(changed).toMatchObject({
@@ -650,7 +669,7 @@ it("reviews a changed sender while reading and changes a pin only after explicit
   await reviewMailTrustSender({ ...input, review: async () => "approve" });
   await expect(
     s.client.lookupVerificationKey("alice@solace.test"),
-  ).resolves.toBe("PUBLIC-B");
+  ).resolves.toBe("PUBLIC-B\nPUBLIC-A");
   const fresh = await setup();
   await reviewMailTrustSender({
     ...input,
@@ -813,4 +832,72 @@ it("refuses a rollback reset when current readable history is already at the hig
     }),
   ).rejects.toMatchObject({ problem: { kind: "review_changed" } });
   expect(s.row).toBe(saved);
+});
+
+it("accepts a replacement the saved key certified for that address without review, and keeps the saved key for older mail", async () => {
+  const s = await setup();
+  await s.client.ensureRecipient("alice@solace.test", "PUBLIC-A");
+  await expect(
+    s.client.ensureRecipient("alice@solace.test", ROTATED_BY_A),
+  ).resolves.toBe(ROTATED_BY_A);
+  expect(await s.client.lookupVerificationKey("alice@solace.test")).toBe(
+    `${ROTATED_BY_A}\nPUBLIC-A`,
+  );
+  await expect(
+    s.client.verifySender("alice@solace.test", async () => ROTATED_BY_A),
+  ).resolves.toEqual({
+    senderPublicKeyArmored: `${ROTATED_BY_A}\nPUBLIC-A`,
+    senderKeyTrustState: { kind: "pinned" },
+  });
+});
+
+it("still stops a replacement certified for another address, or not certified at all", async () => {
+  const s = await setup();
+  await s.client.ensureRecipient("bob@solace.test", "PUBLIC-A");
+  await expect(
+    s.client.ensureRecipient("bob@solace.test", ROTATED_BY_A),
+  ).rejects.toMatchObject({
+    problem: { kind: "changed", oldFingerprint: A, newFingerprint: C },
+  });
+  await s.client.ensureRecipient("alice@solace.test", "PUBLIC-A");
+  await expect(
+    s.client.verifySender("alice@solace.test", async () => "PUBLIC-C"),
+  ).resolves.toEqual({
+    senderPublicKeyArmored: "PUBLIC-A",
+    senderKeyTrustState: {
+      kind: "key_changed",
+      oldFingerprint: A,
+      newFingerprint: C,
+    },
+  });
+  expect(await s.client.lookupVerificationKey("bob@solace.test")).toBe(
+    "PUBLIC-A",
+  );
+});
+
+it("pins a first key as offered without asking for any certification", async () => {
+  const s = await setup();
+  await expect(
+    s.client.ensureRecipient("alice@solace.test", ROTATED_BY_A),
+  ).resolves.toBe(ROTATED_BY_A);
+  expect(await s.client.lookupVerificationKey("alice@solace.test")).toBe(
+    ROTATED_BY_A,
+  );
+});
+
+it("checks a first-contact sender against the published key on read without saving it", async () => {
+  const s = await setup();
+  await expect(
+    s.client.verifySender("carol@solace.test", async () => "PUBLIC-C"),
+  ).resolves.toEqual({
+    senderPublicKeyArmored: "PUBLIC-C",
+    senderKeyTrustState: { kind: "unpinned" },
+  });
+  await expect(
+    s.client.verifySender("carol@solace.test", async () => {
+      throw new Error("Synthetic directory outage");
+    }),
+  ).resolves.toEqual({ senderKeyTrustState: { kind: "unpinned" } });
+  expect(s.writes).not.toHaveBeenCalled();
+  expect(await s.client.lookupVerificationKey("carol@solace.test")).toBeUndefined();
 });

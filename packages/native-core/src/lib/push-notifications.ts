@@ -8,6 +8,12 @@ import {
 import { calendarApiService } from "./api";
 import { SECURE_STORE_KEYS } from "./constants";
 
+import {
+  captureSessionDataScope,
+  getSessionDataScope,
+  type SessionDataScope,
+} from "./session-data-lifecycle";
+
 export type PushTapData = {
   t?: unknown;
   eid?: unknown;
@@ -21,11 +27,39 @@ export type RegisterPushDeviceResult = "registered" | "unchanged";
 let lastRegisteredToken: string | null = null;
 let registerInFlight: Promise<RegisterPushDeviceResult> | null = null;
 let registerInFlightToken: string | null = null;
+let registerInFlightIsCurrent: (() => boolean) | null = null;
+let installationQueue = Promise.resolve();
+
+function withInstallation<T>(run: () => Promise<T>): Promise<T> {
+  const operation = installationQueue.then(run);
+  installationQueue = operation.then(
+    () => undefined,
+    () => undefined,
+  );
+  return operation;
+}
+const registrationListeners = new Set<() => void>();
+const dispatchedTokens = new Map<string, SessionDataScope | null>();
+
+export function subscribeNativePushRegistration(
+  listener: () => void,
+): () => void {
+  registrationListeners.add(listener);
+  return () => {
+    registrationListeners.delete(listener);
+  };
+}
+
+function notifyPushRegistration(): void {
+  for (const listener of registrationListeners) listener();
+}
 
 export function resetPushRegistrationDedupeForTests(): void {
   lastRegisteredToken = null;
   registerInFlight = null;
   registerInFlightToken = null;
+  registerInFlightIsCurrent = null;
+  dispatchedTokens.clear();
 }
 
 export function normalizePushTapData(raw: unknown): PushTapData | null {
@@ -133,7 +167,7 @@ export function resolvePushDeviceMeta(input: {
   };
 }
 
-export async function loadStoredPushToken(): Promise<string | null> {
+async function readPushToken(): Promise<string | null> {
   try {
     return await SecureStore.getItemAsync(SECURE_STORE_KEYS.PUSH_TOKEN);
   } catch {
@@ -141,11 +175,11 @@ export async function loadStoredPushToken(): Promise<string | null> {
   }
 }
 
-export async function persistPushToken(token: string): Promise<void> {
+async function storePushToken(token: string): Promise<void> {
   await SecureStore.setItemAsync(SECURE_STORE_KEYS.PUSH_TOKEN, token);
 }
 
-export async function clearStoredPushToken(): Promise<void> {
+async function removePushToken(): Promise<void> {
   try {
     await SecureStore.deleteItemAsync(SECURE_STORE_KEYS.PUSH_TOKEN);
   } catch {
@@ -154,61 +188,112 @@ export async function clearStoredPushToken(): Promise<void> {
   lastRegisteredToken = null;
 }
 
+export function loadStoredPushToken(): Promise<string | null> {
+  return withInstallation(readPushToken);
+}
+
 export async function registerNativePushDevice(input: {
   token: string;
   meta: PushDeviceMeta;
   force?: boolean;
+  isCurrent?: () => boolean;
 }): Promise<RegisterPushDeviceResult> {
+  const ownerScope = captureSessionDataScope();
+  const isCurrent = input.isCurrent ?? (() => true);
   const token = input.token.trim();
-  if (!token) {
+  if (!token || !isCurrent()) {
     return "unchanged";
   }
 
-  if (!input.force && lastRegisteredToken === token) {
-    return "unchanged";
-  }
-
-  // Claim before any await so concurrent callers coalesce onto one request.
-  if (registerInFlight && registerInFlightToken === token) {
+  if (
+    registerInFlight &&
+    registerInFlightToken === token &&
+    registerInFlightIsCurrent?.()
+  ) {
     return registerInFlight;
   }
 
   registerInFlightToken = token;
-  registerInFlight = (async () => {
-    if (!input.force) {
-      const stored = await loadStoredPushToken();
-      if (stored === token || lastRegisteredToken === token) {
-        lastRegisteredToken = token;
-        return "unchanged" as const;
-      }
+  registerInFlightIsCurrent = isCurrent;
+  const operation = withInstallation(async () => {
+    if (!isCurrent()) return "unchanged" as const;
+    const stored = await readPushToken();
+    if (!isCurrent()) return "unchanged" as const;
+    if (!input.force && (stored === token || lastRegisteredToken === token)) {
+      lastRegisteredToken = token;
+      notifyPushRegistration();
+      return "unchanged" as const;
     }
-
-    await calendarApiService.registerPushDevice({
-      ...input.meta,
-      token,
-    });
-    await persistPushToken(token);
+    const request = { ...input.meta, token };
+    dispatchedTokens.set(token, ownerScope);
+    if (input.isCurrent) {
+      await calendarApiService.registerPushDevice(request, { isCurrent });
+    } else {
+      await calendarApiService.registerPushDevice(request);
+    }
+    if (!isCurrent()) return "unchanged" as const;
+    const retired = new Set([
+      stored,
+      ...Array.from(dispatchedTokens)
+        .filter(([, scope]) => scope?.accountId === ownerScope?.accountId)
+        .map(([previous]) => previous),
+    ]);
+    retired.delete(token);
+    retired.delete(null);
+    const cleanup = await Promise.allSettled(
+      Array.from(retired).map(async (previous) => {
+        if (!previous || !isCurrent()) return;
+        await calendarApiService.unregisterPushDevice(previous, undefined, {
+          isCurrent,
+        });
+        dispatchedTokens.delete(previous);
+      }),
+    );
+    const failed = cleanup.find((result) => result.status === "rejected");
+    if (failed?.status === "rejected") throw failed.reason;
+    if (!isCurrent()) return "unchanged" as const;
+    await storePushToken(token);
+    if (!isCurrent()) return "unchanged" as const;
+    dispatchedTokens.delete(token);
     lastRegisteredToken = token;
+    notifyPushRegistration();
     return "registered" as const;
-  })().finally(() => {
+  }).finally(() => {
+    if (registerInFlight !== operation) return;
     registerInFlight = null;
     registerInFlightToken = null;
+    registerInFlightIsCurrent = null;
   });
-
-  return registerInFlight;
+  registerInFlight = operation;
+  return operation;
 }
 
 export async function unregisterNativePushDevice(
   authHeaders?: Record<string, string>,
+  ownerScope: SessionDataScope | null = captureSessionDataScope(),
 ): Promise<void> {
-  const token = await loadStoredPushToken();
-  if (!token) {
-    return;
-  }
-  try {
-    await calendarApiService.unregisterPushDevice(token, authHeaders);
-  } catch {
-    // Best-effort — local cleanup still runs if the API is unreachable.
-  }
-  await clearStoredPushToken();
+  await withInstallation(async () => {
+    const current = getSessionDataScope();
+    const mayClear = !current || current === ownerScope;
+    const stored = mayClear ? await readPushToken() : null;
+    const tokens = new Set([
+      stored,
+      ...Array.from(dispatchedTokens)
+        .filter(([, scope]) => scope === ownerScope)
+        .map(([token]) => token),
+    ]);
+    tokens.delete(null);
+    await Promise.all(
+      Array.from(tokens).map(async (token) => {
+        if (!token) return;
+        await calendarApiService.unregisterPushDevice(token, authHeaders).then(
+          () => {
+            dispatchedTokens.delete(token);
+          },
+          () => undefined,
+        );
+      }),
+    );
+    if (mayClear) await removePushToken();
+  });
 }

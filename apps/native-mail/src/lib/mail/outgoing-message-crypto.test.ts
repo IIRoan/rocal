@@ -11,6 +11,15 @@ jest.mock("./mail-crypto", () => ({
   signDetached: jest.fn(),
 }));
 
+// Key continuity is covered by mail-trust.test.ts; here the directory key is the saved key.
+jest.mock("./mail-trust", () => ({
+  resolveTrustedMailRecipient: async (_runtime: unknown, email: string) =>
+    (
+      await jest
+        .requireMock<typeof import("./mail-api")>("./mail-api")
+        .getRecipientKey(email)
+    ).publicKeyArmored,
+}));
 jest.mock("./mail-api", () => ({
   getRecipientKey: jest.fn(),
 }));

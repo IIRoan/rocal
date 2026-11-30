@@ -2438,6 +2438,64 @@
         }
       }
     },
+    "/api/push/mail-preview": {
+      "post": {
+        "tags": [
+          "Push"
+        ],
+        "operationId": "getMailNotificationPreview",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MailNotificationPreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailNotificationPreview"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/push/mail-preview-authorization": {
+      "post": {
+        "tags": [
+          "Push"
+        ],
+        "operationId": "authorizeMailNotificationPreview",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NotificationPreviewAuthorizationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationPreviewAuthorization"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/push/test": {
       "post": {
         "tags": [
@@ -6163,6 +6221,46 @@
         },
         "additionalProperties": false
       },
+      "MailNotificationPreview": {
+        "type": "object",
+        "required": [
+          "sender",
+          "subject",
+          "preview"
+        ],
+        "properties": {
+          "preview": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sender": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "subject": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "MailNotificationPreviewRequest": {
+        "type": "object",
+        "required": [
+          "notificationJobId"
+        ],
+        "properties": {
+          "notificationJobId": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "MailOAuthConfig": {
         "type": "object",
         "required": [
@@ -6670,6 +6768,33 @@
       },
       "NotificationId": {
         "type": "string"
+      },
+      "NotificationPreviewAuthorization": {
+        "type": "object",
+        "required": [
+          "token",
+          "expiresAt"
+        ],
+        "properties": {
+          "expiresAt": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "token": {
+            "type": "string"
+          }
+        }
+      },
+      "NotificationPreviewAuthorizationRequest": {
+        "type": "object",
+        "required": [
+          "token"
+        ],
+        "properties": {
+          "token": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
       },
       "NotificationSetting": {
         "type": "object",

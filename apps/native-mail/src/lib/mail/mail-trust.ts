@@ -104,9 +104,14 @@ async function clientFor(runtime: MailRuntime): Promise<MailTrustClient> {
     },
     readAnchor: anchor.read,
     markEstablished: anchor.mark,
-    inspectKey: (armoredKey, knownArmoredKey, purpose) =>
+    inspectKey: (armoredKey, knownArmoredKey, purpose, certifiedAddress) =>
       inspectMailPublicKey(
-        { armoredKey, knownArmoredKey, forEncryption: purpose === "send" },
+        {
+          armoredKey,
+          knownArmoredKey,
+          forEncryption: purpose === "send",
+          certifiedAddress,
+        },
         openpgp,
       ),
   });

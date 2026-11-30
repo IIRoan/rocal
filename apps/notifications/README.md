@@ -22,10 +22,12 @@ The worker never sees reminder titles or mail sender/subject. `notification_job.
 // event_reminder: time in the user's timezone/time format; enc = encrypted_display_title (dropped if > 4096 bytes)
 { "aps": { "alert": { "title": "Event reminder", "body": "Starts at 15:30" }, "sound": "default", "mutable-content": 1, "thread-id": "event:<id>" },
   "type": "event_reminder", "eventId": "<id>", "enc": "v1.<iv>.<ciphertext>", "body": { "t": "event", "eid": "<id>" } }
-// new_mail: the extension fetches from/subject/preview with JMAP Email/get
+// new_mail: the extension POSTs notificationJobId to /api/push/mail-preview with its scoped credential
 { "aps": { "alert": { "title": "New mail", "body": "You have a new message" }, "sound": "default", "mutable-content": 1, "thread-id": "mail:<emailId>" },
-  "type": "new_mail", "emailId": "<emailId>", "accountId": "<jmapAccountId>", "body": { "t": "mail", "mid": "<emailId>" } }
+  "type": "new_mail", "notificationJobId": "<opaqueJobId>", "emailId": "<emailId>", "accountId": "<jmapAccountId>", "body": { "t": "mail", "mid": "<emailId>" } }
 ```
+
+New-mail preview credentials are bound to a live session and enabled Mail push registration. APNs expiration and preview lookup both use the job creation time plus 24 hours, including retries. The extension never holds an app session cookie or chooses arbitrary mailbox/message IDs. Deploy the additive API and worker before runtime `1.0.8` native clients; older binaries keep generic/tap-compatible payloads.
 
 `encrypted_display_title` is read via `to_jsonb(...)`, so this worker can be deployed before the backend migration that adds the column.
 

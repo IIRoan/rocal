@@ -18,6 +18,25 @@ import {
   unlockEncryptedMailVault,
 } from "./mail-vault-crypto";
 
+// Keep real Argon2 and vault crypto while using the fixture's smaller workload for migration orchestration.
+jest.mock("./mail-vault-crypto", () => {
+  const actual = jest.requireActual<typeof import("./mail-vault-crypto")>(
+    "./mail-vault-crypto",
+  );
+  return {
+    ...actual,
+    createEncryptedMailVault: (
+      ...args: Parameters<typeof actual.createEncryptedMailVault>
+    ) =>
+      actual.createEncryptedMailVault(args[0], args[1], {
+        ...args[2],
+        memoryKiB: 8192,
+        iterations: 1,
+        parallelism: 1,
+      }),
+  };
+});
+
 jest.mock("react-native", () => ({ Platform: { OS: "ios" } }));
 jest.mock("./load-quick-crypto", () => ({ loadQuickCrypto: () => null }));
 jest.mock("./api", () => ({

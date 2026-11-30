@@ -227,12 +227,14 @@ it("commits an opaque native pin derived from the actual key rather than the dir
 });
 it("native reading never establishes trust and verifies from the existing pin despite a substituted directory", async () => {
   const sender = fixtures.keyFor("sender");
+  const unseen = await resolveSenderVerificationKey(runtime, sender.email);
   expect(
-    await resolveSenderVerificationKey(runtime, sender.email),
-  ).toBeUndefined();
-  expect(mockDirectory).not.toHaveBeenCalled();
+    unseen && (await openpgp.readKey({ armoredKey: unseen })).getFingerprint(),
+  ).toBe(sender.fingerprint.toLowerCase());
+  expect(mockDirectory).toHaveBeenCalledTimes(1);
   expect(mockWrite).not.toHaveBeenCalled();
   await resolveTrustedMailRecipient(runtime, sender.email, current());
+  clearSenderKeyCache();
   mockDirectory.mockClear();
   mockDirectory.mockResolvedValue({
     publicKeyArmored: fixtures.keyFor("unrelated").publicKeyArmored,
