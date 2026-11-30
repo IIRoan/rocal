@@ -41,7 +41,7 @@ Flux reads `.zeabur/` on the protected `master` branch and applies it with the `
 
 Each Stalwart Deployment keeps a single replica and a stable pod address for the host SMTP routes. The [admission policy](bootstrap/stalwart-rollout.yaml) requires its peer to be available before a pod template can change. A's gateway must serve JMAP discovery and see SMTP advertise STARTTLS on its own listener. A rejoins the Service once Ready and must stay Ready for 60 seconds before Flux updates B. If A fails the readiness gate, B keeps serving on its current release.
 
-On shutdown, the gateway closes the health listener checked by both MXs and pauses for 18 seconds while they switch to the healthy peer. Kubernetes removes the terminating pod from the JMAP Service while the application and SMTP listener are still running. Sessions that exceed the shutdown grace period reconnect through the remaining replica.
+On shutdown, Stalwart uses its existing curl client over the gateway's shared Unix socket to close the health listener checked by both MXs, then waits 18 seconds while they switch to the healthy peer. The gateway's native sleep hook keeps it running for 20 seconds, covering the client's two-second deadline and drain period. Kubernetes removes the terminating pod from the JMAP Service while the application and SMTP listener are still running. Sessions that exceed the shutdown grace period reconnect through the remaining replica.
 
 ### Automatic image releases
 
@@ -62,6 +62,10 @@ The workflow tags each requested source commit. The release CronJob verifies the
 Solace uses Builder’s default Zot repository naming. Zeabur associates a Build with the running service once Builder publishes its first image. This keeps the status of an existing service accurate while its first Build is paused.
 
 Check the workflow for the selected services and Zeabur for their Build runs. A failed build leaves the current image in place. A healthy B lets the next Stalwart fix replace a failed rollout on A. If B fails after promotion, keep A serving and follow the [recovery procedure](bootstrap/README.md#recover-an-image-rollout).
+
+The four HAProxy sidecars and public Ingress router use pinned Chainguard images from `cgr.dev/lunary.roan.zip`. HAProxy uses the `-nocaps` variant with the existing capability restrictions. The public router uses only Ingress and file providers; the separate shared Zeabur router retains its Gateway API-compatible version.
+
+Provision the pull-only OCI credential in the `solace-mail/chainguard-registry` Docker configuration Secret and the repository's `CHAINGUARD_DOCKER_CONFIG` Actions secret before deploying these images. Chainguard Starter pull credentials expire after at most 30 days; rotate both copies before the Secret's `ops.roan.dev/credential-expires-at` annotation. CI identities are not enabled for this organization, so private image verification requires that Actions secret. Fork changes to these gateways need a maintainer branch with access to it; the checks fail when credentials are absent. The test image compares its HAProxy binary with the deployed image before running the rendered gateway configuration and shutdown hook.
 
 Review a server-side diff from the selected revision with the production image inputs resolved by Flux. Do this from a cluster context with read access to the live substitution ConfigMap and write permission for the dry run.
 

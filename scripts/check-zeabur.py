@@ -1,6 +1,7 @@
 """Validate the rendered Solace resources and export the deployed gateway test fixture."""
 
 import argparse
+import json
 import re
 import subprocess
 import tempfile
@@ -74,6 +75,7 @@ def check(flux, gateway_dir):
     seen = {identity(doc) for doc in network + prerequisites}
     fixtures = []
     images = []
+    drain_commands = []
     for name, expected_dependencies in stages.items():
         obj = specs[name]
         spec = obj["spec"]
@@ -113,6 +115,10 @@ def check(flux, gateway_dir):
             assert gateway["readinessProbe"]["failureThreshold"] == 1
             stalwart = next(container for container in deployment["spec"]["template"]["spec"]["containers"]
                             if container["name"] == "stalwart")
+            assert gateway["lifecycle"]["preStop"] == {"sleep": {"seconds": 20}}
+            drain_commands.append(stalwart["lifecycle"]["preStop"]["exec"]["command"])
+            assert any(mount["name"] == "gateway-tmp" and mount["mountPath"] == "/run/solace-gateway"
+                       for mount in stalwart["volumeMounts"])
             assert all(container["readinessProbe"]["initialDelaySeconds"] == 8 for container in (gateway, stalwart))
             images.append(gateway["image"])
         else:
@@ -125,6 +131,7 @@ def check(flux, gateway_dir):
             check_public_ingress(network, docs)
         print(f"{name}: rendered {len(docs)} resources")
     assert fixtures[0] == fixtures[1]
+    assert drain_commands[0] == drain_commands[1]
     assert len(images) == 2 and all(re.fullmatch(r"[^@\s]+@sha256:[0-9a-f]{64}", image) for image in images)
     alias = find_resource(network, "Service", "solace-mail", "mail-pg")
     assert alias["spec"]["selector"] == {"cnpg.io/cluster": "mail-database", "cnpg.io/instanceRole": "primary"}
@@ -134,6 +141,7 @@ def check(flux, gateway_dir):
         for key in ("haproxy.cfg", "admin-gate.lua"):
             (gateway_dir / key).write_text(fixtures[0][key])
         (gateway_dir / "images").write_text("\n".join(dict.fromkeys(images)) + "\n")
+        (gateway_dir / "drain-command.json").write_text(json.dumps(drain_commands[0]) + "\n")
 
 
 
