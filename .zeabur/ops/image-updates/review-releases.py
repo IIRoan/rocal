@@ -12,7 +12,7 @@ TARGETS = (
     ("solace-mail/stalwart", "deployments/stalwart-a", "stalwart", "stalwartlabs/stalwart",
      "d2618fe029a60cbb44093fa57551976a1f14cbb0c88b443f1c214913163ac569", "1.1.0"),
     ("solace-mail/haproxy", "deployments/stalwart-a", "gateway", "haproxy/haproxy",
-     "1c3568e520453cc8ba98c39501febcf450429c80e6cc27ecad779961d76e597c", "3.2.26"),
+     "7816a9801a6846b912bc37e48529808e2fa87c3c47992441940f68e393ebcfeb", "3.2.27"),
     ("solace-mail/traefik", "deployments/solace-public-ingress", "traefik", "traefik/traefik", None, None),
     ("solace-mail/cloudflared", "deployments/solace-public-ingress", "cloudflared", "cloudflare/cloudflared", None, None),
     ("solace-mail/redis", "statefulsets/mail-redis", "mail-redis", "redis/redis",
@@ -28,6 +28,11 @@ def parse_version(name):
     if not match:
         return None
     return tuple(int(part or 0) for part in match.groups())
+
+
+def image_version(name):
+    match = re.fullmatch(r"(v?\d+\.\d+(?:\.\d+)?)(?:-alpine(?:\d+\.\d+)?)?", name)
+    return match[1] if match else None
 
 
 @lru_cache
@@ -63,7 +68,7 @@ def review(target, resource, container, repo, digest, version):
         return
     reference, _, current_digest = image.partition("@")
     explicit_version = reference.rsplit("/", 1)[-1].split(":")[-1]
-    installed = explicit_version if parse_version(explicit_version) else None
+    installed = image_version(explicit_version)
     if installed is None and digest and current_digest == f"sha256:{digest}":
         installed = version
     releases = upstream(repo)

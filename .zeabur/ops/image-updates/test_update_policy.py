@@ -1,10 +1,13 @@
 import runpy
 import unittest
+from unittest.mock import Mock, patch
 from pathlib import Path
 
 
 POLICY = runpy.run_path(str(Path(__file__).with_name("check-postgres.py")))["migration_is_routine"]
 REVIEW_TARGETS = runpy.run_path(str(Path(__file__).with_name("review-releases.py")))["TARGETS"]
+REVIEW = runpy.run_path(str(Path(__file__).with_name("review-releases.py")))
+STATUS = runpy.run_path(str(Path(__file__).with_name("update_status.py")))
 OPEN = '<div id="RELEASE-18-8-MIGRATION"><h3>Migration to Version 18.8</h3>'
 INTRO = "<p>A dump/restore is not required for those running 18.X.</p>"
 CLOSE = '</div><div id="RELEASE-18-8-CHANGES">'
@@ -36,3 +39,61 @@ class PostgresMigrationPolicy(unittest.TestCase):
             with self.subTest(target=target):
                 if digest is not None:
                     self.assertRegex(digest, r"^[a-f0-9]{64}$")
+
+
+class ReleaseReview(unittest.TestCase):
+    def test_image_variant_does_not_admit_prerelease_tags(self):
+        self.assertEqual(REVIEW["image_version"]("3.2.27-alpine"), "3.2.27")
+        self.assertEqual(REVIEW["image_version"]("3.2.27-alpine3.24"), "3.2.27")
+        for tag in ["3.2.27-rc1", "3.2.27-alpine-rc1", "latest"]:
+            with self.subTest(tag=tag):
+                self.assertIsNone(REVIEW["image_version"](tag))
+        self.assertIsNone(REVIEW["parse_version"]("3.2.27-alpine"))
+
+    def test_installed_haproxy_patch_is_current(self):
+        workload = {"spec": {"template": {"spec": {"containers": [
+            {"name": "gateway", "image": "haproxy:3.2.27-alpine"},
+        ]}}}}
+        report = Mock()
+        with patch.dict(REVIEW["review"].__globals__, {
+            "kubernetes": lambda _: workload,
+            "upstream": lambda _: [((3, 2, 27), "3.2.27", "notes")],
+            "report": report,
+        }):
+            REVIEW["review"]("solace-mail/haproxy", "deployments/stalwart-a", "gateway", "haproxy/haproxy", None, None)
+        self.assertEqual(report.call_args.args[1], "current")
+        self.assertEqual(report.call_args.kwargs["installed"], "3.2.27")
+
+    def test_traefik_init_container_distinguishes_new_release_series(self):
+        workload = {"spec": {"template": {"spec": {
+            "containers": [{"name": "cloudflared", "image": "cloudflared:2026.11.2"}],
+            "initContainers": [{"name": "traefik", "image": "traefik:v3.7.20@sha256:verified"}],
+        }}}}
+        report = Mock()
+        with patch.dict(REVIEW["review"].__globals__, {
+            "kubernetes": lambda _: workload,
+            "upstream": lambda _: [((3, 7, 20), "v3.7.20", "patch"), ((3, 8, 0), "v3.8.0", "series")],
+            "report": report,
+        }):
+            REVIEW["review"]("solace-mail/traefik", "deployments/solace-public-ingress", "traefik", "traefik/traefik", None, None)
+        self.assertEqual(report.call_args.args[1], "needs-review")
+        self.assertEqual(report.call_args.kwargs["installed"], "3.7.20")
+        self.assertEqual(report.call_args.kwargs["available"], "3.8.0")
+
+    def test_refresh_preserves_last_update(self):
+        import json
+        history = {"at": "2026-11-30T08:00:00+00:00", "version": "3.2.27"}
+        changes = []
+
+        def kubernetes(_, *, patch=None):
+            if patch is not None:
+                changes.extend(patch)
+                return {}
+            return {"metadata": {"resourceVersion": "123"}, "data": {
+                "solace-mail__haproxy": json.dumps({"last_update": history}),
+            }}
+
+        with patch.dict(STATUS["report"].__globals__, {"kubernetes": kubernetes}), patch("builtins.print"):
+            STATUS["report"]("solace-mail/haproxy", "current", installed="3.2.27")
+        entry = json.loads(changes[-1]["value"])
+        self.assertEqual(entry["last_update"], history)
