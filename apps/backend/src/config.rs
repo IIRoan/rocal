@@ -84,6 +84,8 @@ pub struct Config {
     pub mail_receipt_polling: bool,
     /// `CALENDAR_SYNC=false` keeps a deployment that doesn't serve the API yet from syncing feeds beside the one that does.
     pub calendar_sync: bool,
+    /// Background mail metadata reporting and staged-mailbox cleanup belong to production API replicas.
+    pub mail_maintenance_enabled: bool,
     /// Base64 HMAC key for the per-user Stalwart bridge passwords; mail tokens fail without it.
     pub mail_bridge_hmac_key: Option<String>,
     /// The private profile-picture bucket; uploads are unavailable without it.
@@ -165,6 +167,12 @@ impl Config {
                 Some("1" | "true")
             ),
             calendar_sync: !matches!(var("CALENDAR_SYNC").as_deref(), Some("0" | "false")),
+            mail_maintenance_enabled: match var("MAIL_MAINTENANCE_ENABLED").as_deref() {
+                Some("1" | "true") => true,
+                Some("0" | "false") => false,
+                None => is_production,
+                Some(_) => return Err(ConfigError::Invalid("MAIL_MAINTENANCE_ENABLED")),
+            },
             mail_bridge_hmac_key: trimmed(&var, "MAIL_BRIDGE_HMAC_KEY"),
             avatar_bucket: avatar_bucket(&var),
             backend_url,
@@ -373,5 +381,31 @@ mod tests {
                 .calendar_sync
         );
         assert!(!config(&[DB, ("CALENDAR_SYNC", "0")]).unwrap().calendar_sync);
+    }
+
+    #[test]
+    fn mail_maintenance_defaults_to_production_and_requires_a_valid_override() {
+        let production = [
+            DB,
+            ("NODE_ENV", "production"),
+            (
+                "BETTER_AUTH_SECRET",
+                "maintenance-unit-authentication-secret",
+            ),
+        ];
+        assert!(!config(&[DB]).unwrap().mail_maintenance_enabled);
+        assert!(config(&production).unwrap().mail_maintenance_enabled);
+        assert!(
+            config(&[DB, ("MAIL_MAINTENANCE_ENABLED", "true")])
+                .unwrap()
+                .mail_maintenance_enabled
+        );
+        let mut disabled = production.to_vec();
+        disabled.push(("MAIL_MAINTENANCE_ENABLED", "false"));
+        assert!(!config(&disabled).unwrap().mail_maintenance_enabled);
+        assert!(matches!(
+            config(&[DB, ("MAIL_MAINTENANCE_ENABLED", "typo")]),
+            Err(ConfigError::Invalid("MAIL_MAINTENANCE_ENABLED"))
+        ));
     }
 }

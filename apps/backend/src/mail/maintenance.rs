@@ -47,7 +47,7 @@ impl From<sea_orm::DbErr> for CheckFailure {
     }
 }
 
-pub fn start(state: AppState) -> tokio::task::JoinHandle<()> {
+pub fn start(state: AppState) -> Option<tokio::task::JoinHandle<()>> {
     monitor::start(state)
 }
 
