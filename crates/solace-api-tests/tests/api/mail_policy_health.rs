@@ -4,6 +4,7 @@ use serde_json::json;
 use solace_api_tests::client::ResponseResult;
 
 use crate::helpers::{TestApp, header, ok};
+use crate::mail_support::{bootstrap_request, provision};
 
 async fn configured_app() -> (TestApp, solace_server::state::AppState) {
     let mut captured = None;
@@ -49,6 +50,24 @@ async fn a_disabled_background_reporter_preserves_shared_policy_health() {
         .await
         .expect_status(200)
         .unwrap();
+}
+
+#[tokio::test]
+async fn a_post_quantum_only_key_can_be_provisioned_without_relaxing_its_fingerprint_check() {
+    let (app, _state) = configured_app().await;
+    let mut user = app.user().await;
+    let mut request = bootstrap_request(0);
+    request.public_key_armored = include_str!("../../fixtures/pgp/pq1.asc").into();
+    request.fingerprint = "0000000000000000000000000000000000000000".into();
+    crate::mail_support::bootstrap(&mut user, &request)
+        .await
+        .expect_status(400)
+        .unwrap();
+    request.fingerprint = "E60208A2F8F47488E29369AE061EC590119DDAAF".into();
+    let signup = provision(&app, &mut user, &request).await;
+    assert!(signup.encryption_at_rest_enabled);
+    assert_eq!(signup.fingerprint, request.fingerprint);
+    assert_eq!(signup.email, user.email);
 }
 
 async fn app() -> TestApp {
