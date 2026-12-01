@@ -26,6 +26,7 @@ journeys = importlib.util.module_from_spec(specification)
 specification.loader.exec_module(journeys)
 ANDROID_READY = {"backendAlive": True, "hostHealthy": True, "deviceState": "device", "reverse": {"4001": True, "59000": True}}
 RUN_MAESTRO = journeys.run_maestro
+CAPTURE_MAIL_HTTP_FAILURES = journeys.capture_mail_http_failures
 # A Maestro stand-in: its host child signals readiness, then acts only once the test opens the gate after the parent's deadline.
 GATED_PARENT = """
 import pathlib, subprocess, sys, time
@@ -49,7 +50,34 @@ if sys.argv[2] == "sleep":
 
 
 class HarnessTests(unittest.TestCase):
+    def test_mail_http_diagnostics_keep_only_fixed_operations_and_statuses(self):
+        content = '''private-token-sentinel recipient@example.com
+Mail API request failed { operation: 'bootstrap', statusCode: 503, body: 'private-response-sentinel' }
+Mail API request failed {"operation":"token","statusCode":403,"cookie":"private-cookie-sentinel"}
+Mail API request failed {"operation":"recipient@example.com","statusCode":500}
+Mail API request failed {"operation":"directory","statusCode":999}
+'''
+        self.assertEqual(journeys.mail_http_failures(content), [{"operation": "bootstrap", "statusCode": 503}, {"operation": "token", "statusCode": 403}])
+        self.assertEqual(len(journeys.mail_http_failures(content * 100)), 26)
+
+    def test_mail_http_diagnostics_read_ios_events_without_exporting_raw_logs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "http.json"
+            raw = json.dumps([{"eventMessage": 'Mail API request failed {"operation":"account-status","statusCode":409,"secret":"private-sentinel"}'}])
+            with patch.object(journeys.subprocess, "run", return_value=type("Response", (), {"returncode": 0, "stdout": raw})()) as run:
+                CAPTURE_MAIL_HTTP_FAILURES("ios", {"id": "synthetic-device"}, target)
+            self.assertEqual(json.loads(target.read_text()), {"available": True, "failures": [{"operation": "account-status", "statusCode": 409}]})
+            self.assertNotIn("private-sentinel", target.read_text())
+            self.assertEqual(run.call_args.kwargs["timeout"], 20)
+            self.assertIn("--info", run.call_args.args[0])
+            with patch.object(journeys.subprocess, "run", side_effect=OSError("private-error-sentinel")):
+                CAPTURE_MAIL_HTTP_FAILURES("ios", {"id": "synthetic-device"}, target)
+            self.assertEqual(json.loads(target.read_text()), {"available": False, "failures": []})
+
     def setUp(self):
+        capture = patch.object(journeys, "capture_mail_http_failures")
+        capture.start()
+        self.addCleanup(capture.stop)
         # Journey tests answer Maestro through their subprocess.run fakes; the owned process group is tested with real processes below.
         routed = patch.object(journeys, "run_maestro", side_effect=lambda command, environment, log, timeout: journeys.subprocess.run(
             command, cwd=journeys.REPO, env=environment, check=False, timeout=timeout, stdout=log, stderr=journeys.subprocess.STDOUT).returncode)

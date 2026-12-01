@@ -39,6 +39,35 @@ PROGRESS_LOG_BYTES = 16 * 1024 * 1024
 PROGRESS_LOG_LINES = 400_000
 
 
+def mail_http_failures(content):
+    failures = []
+    for event in content.split("Mail API request failed")[1:51]:
+        event = event[:500]
+        operation = re.search(r'''["']?operation["']?\s*:\s*["'](config|account-status|bootstrap|append-encryption|vault-backup|directory|token)["']''', event)
+        status = re.search(r'''["']?statusCode["']?\s*:\s*([1-5]\d\d)\b''', event)
+        if operation and status:
+            failures.append({"operation": operation[1], "statusCode": int(status[1])})
+    return failures
+
+
+def capture_mail_http_failures(platform, device, target):
+    command = (["xcrun", "simctl", "spawn", device["id"], "log", "show", "--info", "--style", "json", "--last", "15m", "--predicate", 'eventMessage CONTAINS "Mail API request failed"']
+               if platform == "ios" else ["adb", "-s", device["id"], "logcat", "-d", "-t", "1000", "ReactNativeJS:W", "*:S"])
+    result = {"available": False, "failures": []}
+    try:
+        response = subprocess.run(command, capture_output=True, text=True, timeout=20, check=False)
+        if response.returncode == 0:
+            content = response.stdout
+            if not isinstance(content, str):
+                raise ValueError("Unavailable device log")
+            if platform == "ios":
+                content = "\n".join(event.get("eventMessage", "") for event in json.loads(content) if isinstance(event, dict))
+            result = {"available": True, "failures": mail_http_failures(content)}
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        pass
+    target.write_text(json.dumps(result, indent=2))
+
+
 def maestro_environment():
     maestro_home = directory() / "private/maestro-home"
     maestro_home.mkdir(exist_ok=True)
@@ -538,6 +567,8 @@ def run_journey(platform, app, flow, results, backend_expected=True):
             # After a failed journey this only observes: repairing here would hide what the journey ran against.
             details["connectivity"] = preflight if blocked else connectivity.observe(device["id"], backend_expected)
         (failures / f"{app}-{name}.json").write_text(json.dumps(details, indent=2))
+        if app == "mail":
+            capture_mail_http_failures(platform, device, failures / f"{app}-{name}-http.json")
         if state:
             # Read before any later capture starts another Maestro session in the same environment.
             (root / "artifacts/progress").mkdir(exist_ok=True)
