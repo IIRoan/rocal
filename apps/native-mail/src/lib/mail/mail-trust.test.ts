@@ -11,7 +11,7 @@ import {
   captureSessionDataScope,
   isSessionDataScopeCurrent,
 } from "@workspace/native-core/lib/session-data-lifecycle";
-import { setActiveE2eeSession } from "@workspace/native-core/lib/e2ee-session";
+import { getActiveE2eeSession, setActiveE2eeSession } from "@workspace/native-core/lib/e2ee-session";
 import { queryClient } from "@workspace/native-core/providers/QueryProvider";
 import { resolveMailServerPolicy } from "@workspace/calendar-core";
 import { StalwartJmapClient } from "./jmap-client";
@@ -21,6 +21,8 @@ import {
   clearVaultCache,
   ensureVaultLoaded,
   decryptPgpMimeMessage,
+  holdVaultUnlock,
+  releaseVaultUnlock,
 } from "./mail-crypto";
 import {
   clearSenderKeyCache,
@@ -469,4 +471,41 @@ it("reuses the native read-only sender directory cache without mutating trust", 
   await resolveSenderVerification(runtime, sender.email);
   expect(mockDirectory).toHaveBeenCalledTimes(1);
   expect(mockWrite).toHaveBeenCalledTimes(writes);
+});
+
+it("waits for warm-start encryption unlock before checking sender history", async () => {
+  const session = getActiveE2eeSession();
+  clearVaultCache();
+  holdVaultUnlock();
+  setActiveE2eeSession(null);
+  const read = resolveSenderVerification(runtime, fixtures.keyFor("sender").email);
+  try {
+    expect(await Promise.race([
+      read.then(() => true),
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 0)),
+    ])).toBe(false);
+  } finally {
+    setActiveE2eeSession(session);
+    releaseVaultUnlock();
+  }
+  expect((await read).senderKeyTrustState?.kind).toBe("unpinned");
+  expect(mockWrite).not.toHaveBeenCalled();
+});
+
+it("does not inspect another account's sender history after warm-start unlock", async () => {
+  const session = getActiveE2eeSession();
+  if (!session) throw new Error("Expected a synthetic session");
+  clearVaultCache();
+  holdVaultUnlock();
+  setActiveE2eeSession(null);
+  const read = resolveSenderVerification(runtime, fixtures.keyFor("sender").email);
+  const rejected = expect(read).rejects.toThrow("The mail session ended.");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  suspendSessionData();
+  activateSessionData("synthetic-other");
+  setActiveE2eeSession({ ...session, userId: "synthetic-other" });
+  releaseVaultUnlock();
+  await rejected;
+  expect(mockDirectory).not.toHaveBeenCalled();
+  expect(mockWrite).not.toHaveBeenCalled();
 });

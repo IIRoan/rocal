@@ -133,7 +133,7 @@ export async function prepareMailSession(
     input.queryClient.fetchQuery({
       queryKey: QUERY_KEYS.mailAccount(),
       queryFn: getMailAccountStatus,
-      staleTime: 60_000,
+      staleTime: 0,
     }),
   ]);
 

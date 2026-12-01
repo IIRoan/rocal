@@ -5,7 +5,8 @@ import { MAIL_AUTH_LIFECYCLE, prepareMailSession, restoreMailSession } from "./m
 import { QUERY_KEYS } from "@workspace/native-core/lib/query-keys";
 import { buildMailRuntime } from "./mail/mail-runtime";
 import { clearAttachmentCache } from "./mail/attachment-cache";
-import { holdVaultUnlock } from "./mail/mail-crypto";
+import { ensureVaultLoaded, holdVaultUnlock } from "./mail/mail-crypto";
+import { bootstrapMailboxForAccount } from "./mail/account-bootstrap";
 import { hydrateMailOfflineSnapshot } from "./mail/mail-offline-snapshot";
 import { setMailSyncState } from "./mail/mail-sync";
 import { getMailAccountStatus, getMailConfig } from "./mail/mail-api";
@@ -122,6 +123,21 @@ describe("restoreMailSession", () => {
 
     await expect(prepareMailSession(input)).rejects.toThrow("Offline");
     expect(queryClient.getQueryData(QUERY_KEYS.mailRuntime())).toBe(savedRuntime);
+  });
+
+  it("rechecks committed provisioning instead of retrying a cached unprovisioned account", async () => {
+    await MAIL_AUTH_LIFECYCLE.onSignedOut?.();
+    jest.clearAllMocks();
+    const status = { email: "fixture@solace.test", displayName: "Synthetic", provisioned: false, mailboxApproved: true };
+    queryClient.setQueryData(QUERY_KEYS.mailAccount(), status);
+    jest.mocked(getMailConfig).mockResolvedValue({ signupEnabled: true } as Awaited<ReturnType<typeof getMailConfig>>);
+    jest.mocked(getMailAccountStatus).mockResolvedValue({ ...status, provisioned: true });
+    const runtime = { client: { getEmailState: async () => "synthetic-state" }, session: {} } as unknown as Awaited<ReturnType<typeof buildMailRuntime>>;
+    jest.mocked(buildMailRuntime).mockResolvedValueOnce(runtime);
+    await prepareMailSession({ ...input, email: status.email });
+    expect(getMailAccountStatus).toHaveBeenCalledTimes(1);
+    expect(bootstrapMailboxForAccount).not.toHaveBeenCalled();
+    expect(ensureVaultLoaded).toHaveBeenCalledWith(runtime);
   });
 
   it.each([false, true])(

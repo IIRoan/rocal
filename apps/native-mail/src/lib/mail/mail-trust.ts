@@ -47,19 +47,25 @@ if (MAIL_KEY_CONTINUITY_ENABLED)
   });
 
 async function clientFor(runtime: MailRuntime): Promise<MailTrustClient> {
-  const session = getActiveE2eeSession();
-  const scope = captureSessionDataScope(session?.userId);
-  if (!session || !isSessionDataScopeCurrent(scope))
+  const scope = captureSessionDataScope();
+  if (!scope || !isSessionDataScopeCurrent(scope))
     throw new MailTrustBlockedError({ kind: "unavailable" });
   const vault = await ensureVaultLoaded(runtime);
+  const session = getActiveE2eeSession();
+  if (
+    !session ||
+    !isSessionDataScopeCurrent(scope) ||
+    session.userId !== scope.accountId ||
+    vault.vault.userId !== session.userId
+  )
+    throw new Error("Mail encryption session changed.");
   if (active?.session === session && active.vault === vault)
     return active.client;
   const isCurrent = () =>
     getActiveE2eeSession() === session &&
     isSessionDataScopeCurrent(scope) &&
     isMailVaultCurrent(vault);
-  if (!isCurrent() || vault.vault.userId !== session.userId)
-    throw new Error("Mail encryption session changed.");
+  if (!isCurrent()) throw new Error("Mail encryption session changed.");
   const api = new MailTrustApiService(httpClient, isCurrent);
   const provider = createNativeCryptoProvider();
   if (!provider) throw new MailTrustBlockedError({ kind: "unavailable" });

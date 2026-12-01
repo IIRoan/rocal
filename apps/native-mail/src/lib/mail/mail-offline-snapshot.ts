@@ -232,13 +232,20 @@ function captureDecrypted(
       queryKey: QUERY_KEYS.mailDecrypted(message.id),
       exact: true,
     });
-    const result = query?.state.data;
-    if (!query || query.state.status !== "success" || !result) continue;
+    const stored = query?.state.data;
+    if (!query || !stored) continue;
+    const result: MailDecryptResult =
+      MAIL_KEY_CONTINUITY_ENABLED && query.state.status === "error"
+        ? {
+            ...stored,
+            senderKeyTrustState: { kind: "unavailable", reason: "history" },
+          }
+        : stored;
 
     const size = decryptedSize(result);
-    // Hydrated partial copies stay invalidated until re-decrypted, so they are never promoted to full.
+    // A cached preview stays partial until a successful decrypt replaces it, including after a failed refresh.
     const full =
-      !query.state.isInvalidated &&
+      !result.offlinePreviewOnly &&
       size <= MAX_DECRYPTED_CHARS &&
       size <= budget &&
       !hasAttachmentContent(result);
@@ -396,17 +403,22 @@ export function hydrateMailOfflineSnapshot(
     seed(QUERY_KEYS.mailLabels(), snapshot.labels, snapshot.savedAt);
   }
 
-  // A message's ciphertext never changes, so a full decrypted copy stays valid for as long as the message exists.
+  // Keep the immutable body, but restored sender history needs a current check when the reader opens.
   for (const entry of snapshot.decrypted) {
     const key = QUERY_KEYS.mailDecrypted(entry.messageId);
     if (queryClient.getQueryData(key) !== undefined) continue;
+    const body: MailDecryptResult = entry.partial
+      ? { ...entry.result, offlinePreviewOnly: true }
+      : entry.result;
     const result: MailDecryptResult = MAIL_KEY_CONTINUITY_ENABLED
       ? {
-          ...entry.result,
+          ...body,
           senderKeyTrustState: { kind: "unavailable", reason: "history" },
         }
-      : entry.result;
-    queryClient.setQueryData(key, result, { updatedAt: now });
+      : body;
+    queryClient.setQueryData(key, result, {
+      updatedAt: MAIL_KEY_CONTINUITY_ENABLED ? 0 : now,
+    });
     if (entry.partial) {
       void queryClient.invalidateQueries({
         queryKey: key,

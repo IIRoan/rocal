@@ -85,6 +85,7 @@ export type MailDecryptResult = {
   attachments?: JmapAttachment[];
   signatureVerificationState: MailSignatureVerificationState;
   hasVerifiedSignature: boolean;
+  offlinePreviewOnly?: true;
 };
 
 export type MailSignatureVerificationState = PgpSignatureVerificationState;
