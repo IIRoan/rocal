@@ -6,7 +6,7 @@ Use GitHub's native **Type**, **Fields**, **Milestone** and **Relationships** co
 
 Choose one native issue type: **Bug**, **Feature**, **Improvement**, **Task** or **Epic**. Use Task for maintenance, documentation and scoped engineering work. Use an Epic for a larger outcome and add delivery issues through GitHub's native **Add sub-issue** control. Each child needs its own acceptance criteria; close the epic only when the overall outcome is verified.
 
-Use the native **Priority** field for High, Normal or Low and **Status** for Ready, In progress or Blocked. Record blocking conditions in the issue and link dependencies. Do not duplicate these fields with labels. GitHub's open/closed state records completion.
+Use the native **Priority** field for High, Normal or Low and **Stage** for Ready, In progress or Blocked. Record blocking conditions in the issue and link dependencies. Do not duplicate these fields with labels. GitHub's open/closed state records completion.
 
 Milestones track a concrete release version or bounded follow-up outcome. Leave unscheduled work without a milestone and do not add a due date without a commitment. The initial milestones cover the current `1.0.8` rollout and post-migration cleanup. Cleanup starts only when everyone has migrated and the remaining recovery/client gates are verified.
 
