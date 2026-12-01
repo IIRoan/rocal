@@ -21,7 +21,7 @@ permissions:
 
 jobs:
   journeys:
-    name: ${{ inputs.diagnostic && 'Native E2E diagnostics' || 'Native E2E' }} (${{ inputs.platform }}${{ inputs.app && format(' {0}', inputs.app) || '' }})
+    name: ${{ inputs.diagnostic && 'Native E2E diagnostics' || format('Native E2E {0}', inputs.smoke && 'smoke' || 'full') }} (${{ inputs.platform }}${{ inputs.app && format(' {0}', inputs.app) || '' }})
     timeout-minutes: 180
     runs-on: ${{ inputs.platform == 'ios' && 'macos-latest' || 'ubuntu-latest' }}
     env:
@@ -129,7 +129,7 @@ jobs:
         run: python3 scripts/e2e/run.py "$E2E_PLATFORM" --diagnostic
       - name: Check persisted encryption and account state
         if: ${{ !inputs.diagnostic }}
-        run: ./target/debug/xtask e2e verify ${{ inputs.smoke && 'smoke' || inputs.app }}
+        run: ./target/debug/xtask e2e verify ${{ inputs.app }}
       - name: Publish test evidence
         if: always()
         shell: bash

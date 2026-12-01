@@ -18,9 +18,13 @@ import connectivity
 
 CALENDAR_START = ("01-authentication", "02-calendar-management")
 CONVERSATION_JOURNEYS = frozenset(("07-conversation-first-message", "08-conversation-replies", "09-conversation-reader"))
-# Mail unlocks the account Calendar sets up, so its smoke run signs in through Calendar first.
-SMOKE = {"calendar": (("calendar", "01-authentication"), ("calendar", "02-calendar-management")),
-         "mail": (("calendar", "01-authentication"), ("mail", "01-unlock-and-draft"))}
+# Each smoke profile creates the state its existing persistence checks require.
+SMOKE_CALENDAR = (("calendar", "03-events"),)
+SMOKE_MAIL = (("mail", "01-unlock-and-draft"), ("mail", "02-delivery-and-reader"),
+              ("mail", "07-conversation-first-message"), ("mail", "sign-out"))
+SMOKE = {"calendar": (("calendar", "01-authentication"),) + SMOKE_CALENDAR,
+         "mail": (("calendar", "01-authentication"),) + SMOKE_MAIL,
+         "": (("calendar", "01-authentication"),) + SMOKE_CALENDAR + SMOKE_MAIL}
 # Maestro 2.12.0's iOS driver startup and per-call timeout classes, and the fixed call names its DriverTimeout message can carry.
 STARTUP_TIMEOUT_CLASS = "xcuitest.installer.LocalXCTestInstaller$IOSDriverTimeoutException"
 CALL_TIMEOUT_CLASS = "maestro.MaestroException$DriverTimeout"
@@ -636,9 +640,9 @@ def run_mail_tail(platform, scenarios, results):
 
 
 def run_smoke(platform):
-    app = os.environ.get("E2E_APP")
+    app = os.environ.get("E2E_APP", "")
     if app not in SMOKE:
-        raise SystemExit("A smoke run needs E2E_APP calendar or mail")
+        raise SystemExit("E2E_APP must be empty, calendar or mail")
     results = []
     for owner, name in SMOKE[app]:
         if not run_journey(platform, owner, REPO / f"e2e/native/{owner}/{name}.yaml", results):

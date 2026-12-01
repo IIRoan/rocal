@@ -7,7 +7,37 @@ appId: ${APP_ID}
 - runFlow:
     file: clear-unsaved-name.yaml
 - runFlow:
+    when:
+      platform: iOS
     file: type.yaml
     env:
       VERIFY_TEXT: "true"
       VERIFY_ID: ${INPUT_ID}
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - assertVisible:
+          id: ${INPUT_ID}
+          focused: true
+      # Use Gboard taps because injected text can leave the focused field empty.
+      - runFlow:
+          when:
+            notVisible:
+              id: '.*:id/key_pos_.*'
+              text: ${TEXT.charAt(0)}
+          commands:
+            - tapOn:
+                id: '.*:id/key_pos_shift'
+      - evalScript: ${output.nameIndex = 0}
+      - repeat:
+          times: ${TEXT.length}
+          commands:
+            - tapOn:
+                id: '.*:id/key_pos_.*'
+                text: '${TEXT.charAt(output.nameIndex) === " " ? "Space" : TEXT.charAt(output.nameIndex)}'
+                retryTapIfNoChange: false
+            - evalScript: ${output.nameIndex++}
+            - assertVisible:
+                id: ${INPUT_ID}
+                text: ${TEXT.slice(0, output.nameIndex)}
