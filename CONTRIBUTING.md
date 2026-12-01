@@ -14,6 +14,8 @@ Milestones track a concrete release version or bounded follow-up outcome. Leave 
 
 Keep one coherent change per PR. Link the delivery issue and set its milestone. Use one or two relevant plain labels from [`.github/labels.json`](.github/labels.json): feature, improvement, bug, maintenance, documentation or security. Existing dependency and historical labels are preserved. Avoid area/platform label stacks; explain affected components in the description.
 
+Classify the primary outcome: a bug fix in test tooling is still `bug`, a security upgrade fits `security` and `improvement`, and `maintenance` means routine dependency updates or mechanical cleanup. File types and implementation details do not decide the classification.
+
 Lead the description with the concrete problem and resulting behavior, then report actual checks and material rollout constraints. Distinguish unit tests from browser/device checks and deployment evidence. Use `Closes #...` only for an issue the PR fully completes. Sign commits and omit attribution trailers. Draft PRs are for incomplete work; requesting review does not waive required checks or code-owner approval.
 
 Generated release notes group merged PRs by these labels through [`.github/release.yml`](.github/release.yml). This configuration does not create or publish releases automatically. Follow the project commands and code rules in [AGENTS.md](AGENTS.md).

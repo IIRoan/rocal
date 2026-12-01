@@ -17,7 +17,7 @@
   {
     "name": "maintenance",
     "color": "6a737d",
-    "description": "Dependencies, refactoring, tests, tooling or cleanup."
+    "description": "Routine dependency updates, mechanical refactoring or cleanup."
   },
   {
     "name": "documentation",
