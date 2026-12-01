@@ -198,7 +198,7 @@ Mail API request failed {"operation":"directory","statusCode":999}
                 journeys.main("android", diagnostic=True)
             execute.assert_not_called()
 
-    def test_ios_smoke_runs_only_its_short_prefix_and_stops_at_the_first_failure(self):
+    def test_smoke_profiles_keep_content_and_account_prerequisites_and_stop_at_the_first_failure(self):
         for app, steps in journeys.SMOKE.items():
             for owner, name in steps:
                 self.assertTrue((journeys.REPO / f"e2e/native/{owner}/{name}.yaml").is_file(), name)
@@ -212,7 +212,16 @@ Mail API request failed {"operation":"directory","statusCode":999}
         with patch.object(journeys, "publish") as publish:
             with patch.dict(os.environ, {"E2E_APP": "mail"}), patch.object(journeys, "run_journey", side_effect=execute):
                 journeys.run_smoke("ios")
-            self.assertEqual(calls, [("calendar", "01-authentication"), ("mail", "01-unlock-and-draft")])
+            self.assertEqual(calls, [("calendar", "01-authentication"), ("mail", "01-unlock-and-draft"),
+                                     ("mail", "02-delivery-and-reader"), ("mail", "07-conversation-first-message"), ("mail", "sign-out")])
+            publish.assert_called_once()
+            calls.clear()
+            publish.reset_mock()
+            with patch.dict(os.environ, {"E2E_APP": ""}), patch.object(journeys, "run_journey", side_effect=execute):
+                journeys.run_smoke("android")
+            self.assertEqual(calls, [("calendar", "01-authentication"), ("calendar", "03-events"),
+                                     ("mail", "01-unlock-and-draft"), ("mail", "02-delivery-and-reader"),
+                                     ("mail", "07-conversation-first-message"), ("mail", "sign-out")])
             publish.assert_called_once()
             calls.clear()
             failing = lambda platform, owner, flow, results: execute(platform, owner, flow, results, passed=False)
@@ -220,8 +229,26 @@ Mail API request failed {"operation":"directory","statusCode":999}
                     self.assertRaisesRegex(SystemExit, "smoke journeys failed"):
                 journeys.run_smoke("ios")
             self.assertEqual(calls, [("calendar", "01-authentication")])
-            with patch.dict(os.environ, {"E2E_APP": ""}), self.assertRaisesRegex(SystemExit, "calendar or mail"):
+            with patch.dict(os.environ, {"E2E_APP": "unknown"}), self.assertRaisesRegex(SystemExit, "calendar or mail"):
                 journeys.run_smoke("ios")
+
+    def test_smoke_never_continues_after_a_failed_content_or_account_prerequisite(self):
+        for app, steps in journeys.SMOKE.items():
+            for failed_index in range(len(steps)):
+                with self.subTest(app=app, failed_index=failed_index):
+                    calls = []
+
+                    def execute(platform, owner, flow, results):
+                        calls.append((owner, flow.stem))
+                        passed = len(calls) <= failed_index
+                        results.append({"app": owner, "name": flow.stem, "passed": passed, "seconds": 0})
+                        return passed
+
+                    with patch.dict(os.environ, {"E2E_APP": app}), patch.object(journeys, "publish"), \
+                            patch.object(journeys, "run_journey", side_effect=execute), \
+                            self.assertRaisesRegex(SystemExit, "smoke journeys failed"):
+                        journeys.run_smoke("android")
+                    self.assertEqual(calls, list(steps[:failed_index + 1]))
 
     def test_a_javascript_refresh_reuses_the_cached_native_app_and_its_own_hermesc(self):
         with tempfile.TemporaryDirectory() as temporary:

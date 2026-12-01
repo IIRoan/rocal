@@ -28,24 +28,37 @@ on:
     paths: *paths
   workflow_dispatch:
     inputs:
+      profile:
+        description: Native E2E coverage (auto selects full without a change diff)
+        type: choice
+        options: [full, smoke, auto]
+        default: full
       diagnostic:
         description: Run only iOS authentication and calendar management for diagnosis
         type: boolean
         default: false
       ios_full:
-        description: Run every iOS journey instead of the iOS smoke journeys
+        description: Legacy option to force full iOS coverage
         type: boolean
         default: false
+  schedule:
+    - cron: "17 4 * * *"
 
 permissions:
   contents: read
 
 # iOS has its own run, so a failed iOS job can be re-run without waiting for the Android emulator.
 concurrency:
-  group: native-e2e-ios-${{ github.event.pull_request.number || github.ref }}${{ inputs.diagnostic && '-diagnostic' || '' }}
+  group: native-e2e-ios-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name }}-${{ inputs.profile || 'auto' }}${{ inputs.diagnostic && '-diagnostic' || '' }}
   cancel-in-progress: true
 
 jobs:
+  profile:
+    uses: ./.github/workflows/native-e2e-profile.yml
+    with:
+      profile: ${{ inputs.profile || 'auto' }}
+      force_full: ${{ inputs.ios_full || false }}
+
   build-ios:
     name: Build ${{ matrix.app }} (ios)
     strategy:
@@ -58,9 +71,9 @@ jobs:
       app: ${{ matrix.app }}
 
   ios:
-    name: ${{ inputs.diagnostic && 'iOS diagnostics' || format(inputs.ios_full && 'iOS {0}' || 'iOS {0} smoke', matrix.app) }}
-    needs: build-ios
-    if: ${{ always() && !cancelled() }}
+    name: ${{ inputs.diagnostic && 'iOS diagnostics' || format('iOS {0} {1}', matrix.app, needs.profile.outputs.profile) }}
+    needs: [profile, build-ios]
+    if: ${{ always() && !cancelled() && needs.profile.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
@@ -69,6 +82,5 @@ jobs:
     with:
       platform: ios
       diagnostic: ${{ inputs.diagnostic || false }}
-      # iOS runs short smoke journeys; a manual ios_full dispatch runs the whole suite.
-      smoke: ${{ !inputs.ios_full }}
+      smoke: ${{ needs.profile.outputs.profile == 'smoke' }}
       app: ${{ matrix.app }}

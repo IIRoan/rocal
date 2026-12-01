@@ -80,6 +80,9 @@ jobs:
           SOLACE_E2E_DIR: ${{ runner.temp }}/solace-e2e
         run: python3 -B scripts/e2e/check_workflow.py
 
+      - name: Test native E2E coverage selection and harness
+        run: python3 -B -m unittest discover -s scripts/e2e -p 'test_*.py'
+
       - name: Run lint checks
         run: bun run lint
 
