@@ -1284,10 +1284,12 @@ fn validate_public_key_at(key: &Value, wanted: &str, now: i64) -> Result<(), Adm
             AdminError::Failed("Stalwart public-key warnings were not returned.".into())
         })?;
     // Advisory warnings cannot stop delivery policy when account binding and the independent fingerprint match.
-    if warnings
-        .iter()
-        .any(|warning| !matches!(warning.as_str(), Some("addressMismatch" | "expiresSoon")))
-    {
+    if warnings.iter().any(|warning| {
+        !matches!(
+            warning.as_str(),
+            Some("addressMismatch" | "expiresSoon" | "postQuantumOnly")
+        )
+    }) {
         return Err(AdminError::PolicyDrift);
     }
     match key.get("expiresAt") {
@@ -1930,6 +1932,14 @@ mod tests {
         let valid = json!({"key":key,"warnings":["addressMismatch"],"expiresAt":null});
         assert!(validate_public_key(&valid, &fingerprint).is_ok());
         assert!(validate_public_key(&valid, "OTHER").is_err());
+        let post_quantum =
+            include_str!("../../../../../crates/solace-api-tests/fixtures/pgp/pq1.asc");
+        let only_ml_kem =
+            json!({"key":post_quantum,"warnings":["postQuantumOnly"],"expiresAt":null});
+        assert!(
+            validate_public_key(&only_ml_kem, &public_key_fingerprint(post_quantum).unwrap())
+                .is_ok()
+        );
         for patch in [
             json!({"warnings":["expired"]}),
             json!({"warnings":["unknownFutureWarning"]}),

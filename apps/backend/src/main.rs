@@ -39,7 +39,7 @@ async fn run(config: Config) -> anyhow::Result<()> {
         .config
         .mail_receipt_polling
         .then(|| realtime::start(state.clone()));
-    let mail_maintenance = Some(solace_server::mail::maintenance::start(state.clone()));
+    let mail_maintenance = solace_server::mail::maintenance::start(state.clone());
     let stopping = state.clone();
     let shutdown = async move {
         shutdown_signal().await;

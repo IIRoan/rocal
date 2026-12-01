@@ -89,6 +89,8 @@ async fn serve(env: &TestEnv, package: &str, port: u16) -> anyhow::Result<()> {
             vars.push(entry.with_context(|| format!("parse {OVERRIDES}"))?);
         }
     }
+    // Development overrides may use live data, but must never publish the production mail-policy result.
+    vars.push(("MAIL_MAINTENANCE_ENABLED".into(), "false".into()));
     let status = Command::new("cargo")
         .args(["run", "-p", package])
         .current_dir(crate::repo_root())
