@@ -103,6 +103,7 @@ Default stance: **the server should not be able to read user content, and we sho
 
 ## 5. Code quality (MUST)
 
+- GitHub work follows [CONTRIBUTING.md](CONTRIBUTING.md). When creating or updating issues, set the native Type, Priority and Stage, keep Stage current, and use relevant milestones and parent/sub-issue relationships; leave unscheduled work without a milestone. Give PRs one or two plain labels from [`.github/labels.json`](.github/labels.json) based on the actual outcome, not the files touched. Do not duplicate native fields with labels or add label stacks. Verify the saved metadata after changes.
 - **TypeScript strict.** No new `any`, `as unknown as`, `@ts-ignore`, or non-null `!` without a comment explaining why. `apps/web` still has `strict: false` — code you touch must compile under strict; don't add to the debt.
 - Narrow `unknown` boundary inputs/errors before use; validate parsed/imported content with Zod, guard nullable/indexed results, and await/return promises or attach a rejection handler. `void` alone does not handle rejection.
 - Native code runs on Hermes, which lacks some built-ins Node and browsers have (`packages/native-core/hermes-missing-builtins.ts`, e.g. `toSorted`, `Object.groupBy`, most of `Intl`): never use one outside a `typeof` check, and never widen a native tsconfig `lib` to type-check one. Native Jest deletes them, and `hermes-safe-builtins` enforces it.
