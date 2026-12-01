@@ -1,0 +1,62 @@
+name: Bug report
+description: Report broken or incorrect behavior using synthetic examples.
+type: Bug
+body:
+  - type: markdown
+    attributes:
+      value: "This tracker is public. Do not include account identities, email addresses, passwords, recovery keys, tokens, private content or raw logs. Report vulnerabilities through the security policy instead."
+  - type: dropdown
+    id: product
+    attributes:
+      label: Affected product
+      multiple: true
+      options:
+        [
+          Web app,
+          Native Calendar,
+          Native Mail,
+          API,
+          Notifications,
+          Mail server,
+          Shared packages,
+          CI or tooling,
+        ]
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened?
+      description: Explain the visible failure without including private content.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Use invented data. Include a small reproduction where possible.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Version and environment
+      description: App version or commit, operating system and browser version. No device or account identifiers.
+  - type: textarea
+    id: impact
+    attributes:
+      label: Impact and workaround
+      description: Explain what the problem prevents and whether a workaround exists.
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Before submitting
+      options:
+        - label: I checked existing issues and removed user information and secrets from this report and its attachments.
+          required: true
