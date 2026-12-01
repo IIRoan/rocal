@@ -4,6 +4,7 @@ import {
 } from "@workspace/calendar-core/mail-mime-limits";
 import {
   afterAll,
+  afterEach,
   beforeAll,
   beforeEach,
   expect,
@@ -98,6 +99,9 @@ import {
 } from "@/lib/mail/mail-sender-verification";
 
 const fixtures = loadStalwart110MailFixtures();
+const mockNetwork = jest
+  .spyOn(globalThis, "fetch")
+  .mockRejectedValue(new Error("Mail trust fixtures must never reach the network."));
 const originalSelf = Object.getOwnPropertyDescriptor(globalThis, "self");
 const owners = new Map<number, InProcessWorker>();
 const scope: {
@@ -161,6 +165,7 @@ beforeAll(async () => {
   await import("@/workers/mail-crypto.worker");
 });
 beforeEach(async () => {
+  mockNetwork.mockClear();
   clearActiveE2eeSession();
   mockCiphertext = null;
   mockAnchor = null;
@@ -202,7 +207,11 @@ beforeEach(async () => {
     fingerprint: fixtures.keyFor("unrelated").fingerprint,
   });
 });
+afterEach(() => {
+  expect(mockNetwork).not.toHaveBeenCalled();
+});
 afterAll(async () => {
+  mockNetwork.mockRestore();
   queries.clear();
   await mockClient.clear();
   clearActiveE2eeSession();

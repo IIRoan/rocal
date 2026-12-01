@@ -87,6 +87,7 @@ async fn start(agent: &mut Agent, email: &str, key: &str) -> solace_api_tests::c
 async fn migrating_keys_retires_the_old_kit_and_a_retry_keeps_its_replacement() {
     let app = TestApp::spawn().await;
     let mut user = app.user().await;
+    let new_password = fake_token();
     let old = password_envelope();
     ok(user
         .put("/api/e2ee/password", old.clone())
@@ -122,7 +123,7 @@ async fn migrating_keys_retires_the_old_kit_and_a_retry_keeps_its_replacement() 
         )
         .await
         .expect_status(200));
-    let mut stale_reset = complete_body(&user, &key, "synthetic-new-password");
+    let mut stale_reset = complete_body(&user, &key, &new_password);
     stale_reset["removePasskeys"] = json!(true);
     auth_error(
         &ok(recovery
@@ -175,7 +176,7 @@ async fn migrating_keys_retires_the_old_kit_and_a_retry_keeps_its_replacement() 
     ok(start(&mut recovery, &user.email, &replacement_key)
         .await
         .expect_status(200));
-    let mut fresh_reset = complete_body(&user, &replacement_key, "synthetic-new-password");
+    let mut fresh_reset = complete_body(&user, &replacement_key, &new_password);
     auth_error(
         &ok(recovery
             .post("/api/auth/recovery/complete", fresh_reset.clone())
@@ -223,7 +224,7 @@ async fn key_migration_and_recovery_cannot_commit_over_each_other() {
         let mut next = password_envelope();
         next["keyVersion"] = json!(2);
         let migration = json!({"expectedKdfSalt":old["kdfSalt"], "expectedWrappedAccountKey":old["wrappedAccountKey"], "passwordEnvelope":next});
-        let reset = complete_body(&user, &key, "synthetic-recovered-password");
+        let reset = complete_body(&user, &key, &fake_token());
         let mut owner = user.agent.clone();
         let mut anonymous = app.anonymous();
         let mut lock = app.db.begin().await.expect("transaction");
@@ -290,16 +291,18 @@ async fn key_migration_and_recovery_cannot_commit_over_each_other() {
 async fn a_password_change_cannot_overwrite_a_recovery_after_verifying_the_old_password() {
     let app = TestApp::spawn().await;
     let mut user = app.user().await;
+    let recovered_password = fake_token();
+    let stale_password = fake_token();
     ok(user
         .put("/api/e2ee/password", password_envelope())
         .await
         .expect_status(200));
     let key = create_kit(&mut user).await;
-    let reset = complete_body(&user, &key, "synthetic-recovered-password");
+    let reset = complete_body(&user, &key, &recovered_password);
     let change = json!({
         "email":user.email,
         "currentPassword":auth_key(&user.password, &user.email),
-        "newPassword":auth_key("synthetic-stale-password", &user.email),
+        "newPassword":auth_key(&stale_password, &user.email),
         "passwordEnvelope":password_envelope(),
     });
     let mut owner = user.agent.clone();
@@ -335,18 +338,13 @@ async fn a_password_change_cannot_overwrite_a_recovery_after_verifying_the_old_p
         sign_in_status(
             &app,
             &user.email,
-            &auth_key("synthetic-recovered-password", &user.email)
+            &auth_key(&recovered_password, &user.email)
         )
         .await,
         200
     );
     assert_eq!(
-        sign_in_status(
-            &app,
-            &user.email,
-            &auth_key("synthetic-stale-password", &user.email)
-        )
-        .await,
+        sign_in_status(&app, &user.email, &auth_key(&stale_password, &user.email)).await,
         401
     );
 }
@@ -356,11 +354,12 @@ async fn first_enrollment_and_an_envelopeless_password_change_cannot_leave_an_ol
     for enrollment_first in [true, false] {
         let app = TestApp::spawn().await;
         let user = app.user().await;
+        let changed_password = fake_token();
         let mut enrollment = password_envelope();
         enrollment["keyVersion"] = json!(2);
         enrollment["createOnly"] = json!(true);
         enrollment["enrollmentAuthKey"] = json!(auth_key(&user.password, &user.email));
-        let change = json!({"email":user.email,"currentPassword":auth_key(&user.password,&user.email),"newPassword":auth_key("synthetic-changed-password",&user.email)});
+        let change = json!({"email":user.email,"currentPassword":auth_key(&user.password,&user.email),"newPassword":auth_key(&changed_password,&user.email)});
         let mut enrolling = user.agent.clone();
         let mut changing = user.agent.clone();
         let mut lock = app.db.begin().await.expect("transaction");
@@ -420,12 +419,7 @@ async fn first_enrollment_and_an_envelopeless_password_change_cannot_leave_an_ol
             ok(enrolled.expect_status(409));
             assert_eq!(envelopes, 0);
             assert_eq!(
-                sign_in_status(
-                    &app,
-                    &user.email,
-                    &auth_key("synthetic-changed-password", &user.email)
-                )
-                .await,
+                sign_in_status(&app, &user.email, &auth_key(&changed_password, &user.email)).await,
                 200
             );
         }
@@ -436,6 +430,7 @@ async fn first_enrollment_and_an_envelopeless_password_change_cannot_leave_an_ol
 async fn a_late_old_password_session_cannot_enroll_a_backup_under_that_old_password() {
     let app = TestApp::spawn().await;
     let mut user = app.user().await;
+    let current_password = fake_token();
     let mut lock = app.db.begin().await.expect("transaction");
     sqlx::query("LOCK TABLE session IN SHARE ROW EXCLUSIVE MODE")
         .execute(&mut *lock)
@@ -451,7 +446,7 @@ async fn a_late_old_password_session_cannot_enroll_a_backup_under_that_old_passw
         (signing_in, response)
     });
     wait_for_database_waiters(&app, 1).await;
-    ok(user.post("/api/auth/change-password",json!({"email":user.email,"currentPassword":auth_key(&user.password,&user.email),"newPassword":auth_key("synthetic-current-password",&user.email)})).await.expect_status(200));
+    ok(user.post("/api/auth/change-password",json!({"email":user.email,"currentPassword":auth_key(&user.password,&user.email),"newPassword":auth_key(&current_password,&user.email)})).await.expect_status(200));
     lock.rollback().await.expect("release session issuance");
     let (mut late, response) = pending.await.expect("sign in finished");
     ok(response.expect_status(200));
@@ -471,7 +466,7 @@ async fn a_late_old_password_session_cannot_enroll_a_backup_under_that_old_passw
         .await,
         0
     );
-    envelope["enrollmentAuthKey"] = json!(auth_key("synthetic-current-password", &user.email));
+    envelope["enrollmentAuthKey"] = json!(auth_key(&current_password, &user.email));
     let response = ok(late
         .put("/api/e2ee/password", envelope)
         .await
@@ -506,7 +501,7 @@ async fn a_kit_only_account_keeps_its_original_keys_until_recovery() {
     let mut passkey = app.anonymous();
     ok(passkey_sign_in(&mut passkey, &mut authenticator, &app.origin).await);
     ok(passkey.put("/api/e2ee/device",json!({"deviceId":"synthetic-device","publicKey":"local-device-key-v2","publicKeyAlgorithm":"AES-GCM-256-LOCAL-v2","wrapAlgorithm":"AES-GCM-256-LOCAL-v2","keyVersion":2})).await.expect_status(409));
-    ok(passkey.post("/api/auth/change-password",json!({"email":user.email,"currentPassword":auth_key(&user.password,&user.email),"newPassword":auth_key("synthetic-current-password",&user.email),"passwordEnvelope":envelope})).await.expect_status(409));
+    ok(passkey.post("/api/auth/change-password",json!({"email":user.email,"currentPassword":auth_key(&user.password,&user.email),"newPassword":auth_key(&fake_token(),&user.email),"passwordEnvelope":envelope})).await.expect_status(409));
     assert_eq!(
         count(
             &app.db,
@@ -540,7 +535,7 @@ async fn a_kit_only_account_keeps_its_original_keys_until_recovery() {
     ok(recovery
         .post(
             "/api/auth/recovery/complete",
-            complete_body(&user, &key, "synthetic-recovered-password"),
+            complete_body(&user, &key, &fake_token()),
         )
         .await
         .expect_status(200));
@@ -568,7 +563,7 @@ async fn initial_v2_enrollment_requires_a_derived_proof_even_without_create_only
         .put("/api/e2ee/password", envelope.clone())
         .await
         .expect_status(400));
-    envelope["enrollmentAuthKey"] = json!(auth_key("synthetic-wrong-password", &user.email));
+    envelope["enrollmentAuthKey"] = json!(auth_key(&fake_token(), &user.email));
     ok(user
         .put("/api/e2ee/password", envelope.clone())
         .await
@@ -625,7 +620,7 @@ async fn a_kit_is_stored_behind_the_current_password_and_reported_by_status() {
 
     let key = recovery_auth_key();
     let mut wrong = kit_request(&user, &key);
-    wrong["currentPassword"] = json!(auth_key("solace-test-wrong", &user.email));
+    wrong["currentPassword"] = json!(auth_key(&fake_token(), &user.email));
     expect_field_error(
         &user.put("/api/e2ee/recovery-kit", wrong).await,
         "Incorrect password",

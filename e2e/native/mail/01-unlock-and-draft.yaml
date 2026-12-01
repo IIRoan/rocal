@@ -40,7 +40,10 @@ appId: ${APP_ID}
 - extendedWaitUntil:
     visible: ".*Maestro body survives encrypted draft storage.*"
     timeout: 30000
-- runFlow: ../common/close-compose.yaml
+- runFlow:
+    file: ../common/close-compose.yaml
+    env:
+      EXPECT_DRAFT_PROMPT: "true"
 - tapOn: ".*Switch mailbox"
 - tapOn: Drafts
 - extendedWaitUntil:

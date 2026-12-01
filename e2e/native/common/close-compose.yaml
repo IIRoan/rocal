@@ -1,11 +1,23 @@
 appId: ${APP_ID}
 ---
-- tapOn: Close
+- waitForAnimationToEnd
+- tapOn:
+    text: Close
+    retryTapIfNoChange: false
+- runFlow:
+    when:
+      true: ${typeof EXPECT_DRAFT_PROMPT !== "undefined" && EXPECT_DRAFT_PROMPT === "true"}
+    commands:
+      - extendedWaitUntil:
+          visible: "(?i)Save Draft"
+          timeout: 10000
 - runFlow:
     when:
       visible: "(?i)Save Draft"
     commands:
-      - tapOn: "(?i)Save Draft"
+      - tapOn:
+          text: "(?i)Save Draft"
+          retryTapIfNoChange: false
 - extendedWaitUntil:
     notVisible: Send
     timeout: 60000

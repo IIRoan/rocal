@@ -970,7 +970,7 @@ async fn concurrent_backends_register_their_callbacks_and_mint_mail_tokens() {
 }
 
 #[tokio::test]
-async fn provisioning_and_first_mint_bursts_wait_out_stalwarts_concurrency_limit() {
+async fn provisioning_bursts_apply_backpressure_and_retry_before_first_token_mints() {
     let app = TestApp::spawn().await;
     let mut users = Vec::new();
     for _ in 0..48 {
@@ -979,21 +979,44 @@ async fn provisioning_and_first_mint_bursts_wait_out_stalwarts_concurrency_limit
     let mut bootstraps = tokio::task::JoinSet::new();
     for (index, mut user) in users.into_iter().enumerate() {
         bootstraps.spawn(async move {
+            let request = json_body(&bootstrap_request(index));
             let response = user
-                .post(
-                    "/api/mail/account/bootstrap",
-                    json_body(&bootstrap_request(index)),
-                )
+                .post("/api/mail/account/bootstrap", request.clone())
                 .await;
-            (user, response)
+            (request, user, response)
         });
     }
+    let mut completed = Vec::new();
+    let mut deferred = Vec::new();
+    for (request, user, response) in bootstraps.join_all().await {
+        if response.status == reqwest::StatusCode::SERVICE_UNAVAILABLE {
+            ok(response.expect_error(
+                503,
+                "Upstream Service Error",
+                "Mailbox preparation is busy. Try again shortly.",
+            ));
+            assert_eq!(count(&app.db, ENTRY_COUNT, &user.id).await, 0);
+            deferred.push((request, user));
+        } else {
+            completed.push((user, ok(response.expect_status(200))));
+        }
+    }
+    assert!(!completed.is_empty(), "the burst must make progress");
+    for (request, mut user) in deferred {
+        let response = ok(user
+            .post("/api/mail/account/bootstrap", request)
+            .await
+            .expect_status(200));
+        completed.push((user, response));
+    }
     let mut provisioned = Vec::new();
-    for (user, response) in bootstraps.join_all().await {
-        let signup: MailSignup = ok(response.expect_status(200).and_then(|r| r.dto()));
+    for (user, response) in completed {
+        let signup: MailSignup = ok(response.dto());
+        assert_eq!(count(&app.db, ENTRY_COUNT, &user.id).await, 1);
         set_bridge_password(&app, &signup.stalwart_account_id.0, &user.id, &user.email).await;
         provisioned.push(user);
     }
+    assert_eq!(provisioned.len(), 48);
     let mut mints = tokio::task::JoinSet::new();
     for mut user in provisioned {
         mints.spawn(async move { user.get("/api/mail/oauth/access-token").await });
