@@ -19,12 +19,12 @@ import connectivity
 CALENDAR_START = ("01-authentication", "02-calendar-management")
 CONVERSATION_JOURNEYS = frozenset(("07-conversation-first-message", "08-conversation-replies", "09-conversation-reader"))
 # Each smoke profile creates the state its existing persistence checks require.
-SMOKE_CALENDAR = (("calendar", "03-events"),)
-SMOKE_MAIL = (("mail", "01-unlock-and-draft"), ("mail", "02-delivery-and-reader"),
+SMOKE_CALENDAR = (("calendar", "smoke/03-events"),)
+SMOKE_MAIL = (("mail", "01-unlock-and-draft"), ("mail", "smoke/02-delivery-and-reader"),
               ("mail", "07-conversation-first-message"), ("mail", "sign-out"))
-SMOKE = {"calendar": (("calendar", "01-authentication"),) + SMOKE_CALENDAR,
-         "mail": (("calendar", "01-authentication"),) + SMOKE_MAIL,
-         "": (("calendar", "01-authentication"),) + SMOKE_CALENDAR + SMOKE_MAIL}
+SMOKE = {"calendar": (("calendar", "smoke/01-authentication"),) + SMOKE_CALENDAR,
+         "mail": (("calendar", "smoke/01-authentication"),) + SMOKE_MAIL,
+         "": (("calendar", "smoke/01-authentication"),) + SMOKE_CALENDAR + SMOKE_MAIL}
 # Maestro 2.12.0's iOS driver startup and per-call timeout classes, and the fixed call names its DriverTimeout message can carry.
 STARTUP_TIMEOUT_CLASS = "xcuitest.installer.LocalXCTestInstaller$IOSDriverTimeoutException"
 CALL_TIMEOUT_CLASS = "maestro.MaestroException$DriverTimeout"

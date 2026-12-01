@@ -20,7 +20,7 @@ appId: ${APP_ID}
       - assertVisible:
           id: ${INPUT_ID}
           focused: true
-      # Let Gboard finish composing before the caller checks the complete name.
+      # Let the keyboard finish composing before the caller verifies the complete name.
       - runFlow:
           when:
             notVisible:

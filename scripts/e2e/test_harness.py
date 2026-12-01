@@ -226,22 +226,22 @@ Mail API request failed {"operation":"directory","statusCode":999}
         calls = []
 
         def execute(platform, owner, flow, results, passed=True):
-            calls.append((owner, flow.stem))
+            calls.append((owner, flow.relative_to(journeys.REPO / f"e2e/native/{owner}").with_suffix("").as_posix()))
             results.append({"app": owner, "name": flow.stem, "passed": passed, "seconds": 0})
             return passed
 
         with patch.object(journeys, "publish") as publish:
             with patch.dict(os.environ, {"E2E_APP": "mail"}), patch.object(journeys, "run_journey", side_effect=execute):
                 journeys.run_smoke("ios")
-            self.assertEqual(calls, [("calendar", "01-authentication"), ("mail", "01-unlock-and-draft"),
-                                     ("mail", "02-delivery-and-reader"), ("mail", "07-conversation-first-message"), ("mail", "sign-out")])
+            self.assertEqual(calls, [("calendar", "smoke/01-authentication"), ("mail", "01-unlock-and-draft"),
+                                     ("mail", "smoke/02-delivery-and-reader"), ("mail", "07-conversation-first-message"), ("mail", "sign-out")])
             publish.assert_called_once()
             calls.clear()
             publish.reset_mock()
             with patch.dict(os.environ, {"E2E_APP": ""}), patch.object(journeys, "run_journey", side_effect=execute):
                 journeys.run_smoke("android")
-            self.assertEqual(calls, [("calendar", "01-authentication"), ("calendar", "03-events"),
-                                     ("mail", "01-unlock-and-draft"), ("mail", "02-delivery-and-reader"),
+            self.assertEqual(calls, [("calendar", "smoke/01-authentication"), ("calendar", "smoke/03-events"),
+                                     ("mail", "01-unlock-and-draft"), ("mail", "smoke/02-delivery-and-reader"),
                                      ("mail", "07-conversation-first-message"), ("mail", "sign-out")])
             publish.assert_called_once()
             calls.clear()
@@ -249,7 +249,7 @@ Mail API request failed {"operation":"directory","statusCode":999}
             with patch.dict(os.environ, {"E2E_APP": "calendar"}), patch.object(journeys, "run_journey", side_effect=failing), \
                     self.assertRaisesRegex(SystemExit, "smoke journeys failed"):
                 journeys.run_smoke("ios")
-            self.assertEqual(calls, [("calendar", "01-authentication")])
+            self.assertEqual(calls, [("calendar", "smoke/01-authentication")])
             with patch.dict(os.environ, {"E2E_APP": "unknown"}), self.assertRaisesRegex(SystemExit, "calendar or mail"):
                 journeys.run_smoke("ios")
 
@@ -260,7 +260,7 @@ Mail API request failed {"operation":"directory","statusCode":999}
                     calls = []
 
                     def execute(platform, owner, flow, results):
-                        calls.append((owner, flow.stem))
+                        calls.append((owner, flow.relative_to(journeys.REPO / f"e2e/native/{owner}").with_suffix("").as_posix()))
                         passed = len(calls) <= failed_index
                         results.append({"app": owner, "name": flow.stem, "passed": passed, "seconds": 0})
                         return passed
