@@ -79,6 +79,13 @@ if (typeof globalThis.TextDecoder === "undefined") {
 }
 
 // Native tests run without what the device's Hermes lacks, so they fail where the app would crash.
+if (typeof window === "undefined") {
+  Object.defineProperty(globalThis, "navigator", {
+    value: { product: "ReactNative" },
+    configurable: true,
+  });
+}
+
 for (const path of HERMES_MISSING_BUILTINS) {
   const keys = path.split(".");
   const name = keys.pop() ?? "";
