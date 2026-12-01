@@ -28,6 +28,8 @@ A calendar and mail monorepo: web frontend, native Calendar and Mail apps, API b
 
 ## Development
 
+See [CONTRIBUTING.md](CONTRIBUTING.md) for issue types, epics, milestones, pull requests and privacy-safe reports.
+
 Install dependencies for all apps:
 
 ```bash
