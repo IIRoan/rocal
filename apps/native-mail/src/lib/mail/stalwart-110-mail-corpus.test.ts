@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, jest } from "@jest/globals";
+import { afterAll, afterEach, beforeEach, expect, it, jest } from "@jest/globals";
 import { activateSessionData } from "@workspace/native-core/lib/session-data-lifecycle";
 import {
   clearVaultCache,
@@ -16,6 +16,9 @@ import { createMailSealer } from "./outgoing-message-crypto";
 import { loadStalwart110MailFixtures } from "../../../../../packages/calendar-core/test-fixtures/stalwart-1.1.0-mail/fixture-loader";
 
 const fixtures = loadStalwart110MailFixtures();
+const mockNetwork = jest
+  .spyOn(globalThis, "fetch")
+  .mockRejectedValue(new Error("Mail corpus fixtures must never reach the network."));
 let mockVault: UserKeyVault | null = null;
 let mockCachedPrivateKey = "";
 let mockCiphertext = "";
@@ -141,6 +144,14 @@ async function loadKey(name: string) {
 beforeEach(() => {
   activateSessionData("synthetic-user");
   clearVaultCache();
+});
+
+afterEach(() => {
+  expect(mockNetwork).not.toHaveBeenCalled();
+});
+
+afterAll(() => {
+  mockNetwork.mockRestore();
 });
 
 it.each(fixtures.records)(

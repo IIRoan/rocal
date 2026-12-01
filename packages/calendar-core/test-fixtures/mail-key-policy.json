@@ -99,6 +99,35 @@
       "nearExpiry": false
     },
     {
+      "name": "post-quantum-with-fatal-warning",
+      "warnings": [
+        "postQuantumOnly",
+        "noKnownDecryptor"
+      ],
+      "expiresAt": null,
+      "usable": false,
+      "nearExpiry": false
+    },
+    {
+      "name": "post-quantum-expired",
+      "warnings": [
+        "postQuantumOnly"
+      ],
+      "expiresAt": "2026-11-09T00:00:00Z",
+      "usable": false,
+      "nearExpiry": false
+    },
+    {
+      "name": "post-quantum-with-unknown-warning",
+      "warnings": [
+        "postQuantumOnly",
+        "futureWarning"
+      ],
+      "expiresAt": null,
+      "usable": false,
+      "nearExpiry": false
+    },
+    {
       "name": "unusable",
       "warnings": [
         "unusable"

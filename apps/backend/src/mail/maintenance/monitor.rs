@@ -84,8 +84,11 @@ impl Cycle {
     }
 }
 
-pub fn start(state: AppState) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
+pub fn start(state: AppState) -> Option<tokio::task::JoinHandle<()>> {
+    if !state.config.mail_maintenance_enabled {
+        return None;
+    }
+    Some(tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(300));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
@@ -94,7 +97,7 @@ pub fn start(state: AppState) -> tokio::task::JoinHandle<()> {
                 tracing::error!("Mail metadata monitoring failed");
             }
         }
-    })
+    }))
 }
 
 pub async fn health(state: &AppState) -> Result<Health, AppError> {

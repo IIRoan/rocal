@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, expect, it, jest } from "@jest/globals";
+import { afterAll, afterEach, beforeEach, expect, it, jest } from "@jest/globals";
 import {
   getMailReadLimitNotice,
   MAX_MAIL_MIME_HEADER_BYTES,
@@ -126,6 +126,9 @@ jest.mock("./mail-password-cache", () => ({
 }));
 
 const fixtures = loadStalwart110MailFixtures();
+const mockNetwork = jest
+  .spyOn(globalThis, "fetch")
+  .mockRejectedValue(new Error("Mail trust fixtures must never reach the network."));
 const client = new StalwartJmapClient({
   baseUrl: "https://mail.example.test",
   accessToken: "SYNTHETIC",
@@ -398,7 +401,12 @@ it("a cancelled native replacement reaches neither encryption nor plaintext uplo
   upload.mockRestore();
 });
 
+afterEach(() => {
+  expect(mockNetwork).not.toHaveBeenCalled();
+});
+
 afterAll(async () => {
+  mockNetwork.mockRestore();
   await closeSessionData();
   setActiveE2eeSession(null);
   queryClient.clear();
