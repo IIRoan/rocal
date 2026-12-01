@@ -10,11 +10,12 @@ from common import REPO
 
 FULL_PATHS = (
     "apps/backend/*", "apps/stalwart/*", "crates/*", "xtask/*", "packages/e2ee/*",
-    "packages/api-contracts/*", "packages/calendar-client/*", "packages/native-core/src/lib/*",
+    "packages/api-contracts/*", "packages/calendar-client/*", "packages/runtime/*", "packages/native-core/src/lib/*",
+    "packages/native-core/*.cjs",
     "packages/native-core/src/providers/*", "packages/native-core/src/components/navigationguard.tsx",
     "packages/calendar-core/src/user-settings-preferences*",
     "packages/native-core/plugins/*", "apps/native-*/src/lib/*", "apps/native-*/app/_layout.tsx",
-    "apps/native-*/*.json", "apps/native-*/app.config.*", "apps/native-*/babel.config.*",
+    "apps/native-*/*.json", "apps/native-*/app.config.*", "apps/native-*/babel.config.*", "apps/native-*/metro.config.*",
     "scripts/e2e/*", "e2e/*", ".github/workflows/native-e2e*", "patches/*", ".cargo/*",
     "*.json", "bun.lock", "cargo.*", "rust-toolchain.toml", ".bun-version", ".node-version", "babel.config.cts",
 )

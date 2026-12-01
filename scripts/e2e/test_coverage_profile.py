@@ -22,6 +22,7 @@ class CoverageProfileTests(unittest.TestCase):
             "packages/native-core/src/providers/AuthProvider.tsx", "packages/native-core/src/lib/session.ts",
             "apps/native-mail/src/lib/mail/outgoing-message-crypto.ts", "apps/native-mail/app/(auth)/login.tsx",
             "apps/native-calendar/app/_layout.tsx", "apps/native-mail/app.config.ts", "bun.lock", "Cargo.toml",
+            "apps/native-calendar/metro.config.cjs", "packages/native-core/expo-config.cjs", "packages/runtime/src/index.ts",
             "patches/react-native.patch", "e2e/native/common/type.yaml", "scripts/e2e/run.py",
             ".github/workflows/native-e2e-journeys.yml", "packages/native-core/plugins/notification-extension/index.ts",
         ):
