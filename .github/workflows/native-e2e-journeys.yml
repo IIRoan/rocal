@@ -129,7 +129,12 @@ jobs:
         run: python3 scripts/e2e/run.py "$E2E_PLATFORM" --diagnostic
       - name: Check persisted encryption and account state
         if: ${{ !inputs.diagnostic }}
-        run: ./target/debug/xtask e2e verify ${{ inputs.app }}
+        run: |
+          if [ -n "$E2E_APP" ]; then
+            ./target/debug/xtask e2e verify "$E2E_APP"
+          else
+            ./target/debug/xtask e2e verify
+          fi
       - name: Publish test evidence
         if: always()
         shell: bash
