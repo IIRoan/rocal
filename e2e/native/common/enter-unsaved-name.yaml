@@ -20,7 +20,7 @@ appId: ${APP_ID}
       - assertVisible:
           id: ${INPUT_ID}
           focused: true
-      # Use Gboard taps because injected text can leave the focused field empty.
+      # Let Gboard finish composing before the caller checks the complete name.
       - runFlow:
           when:
             notVisible:
@@ -38,6 +38,3 @@ appId: ${APP_ID}
                 text: '${TEXT.charAt(output.nameIndex) === " " ? "Space" : TEXT.charAt(output.nameIndex)}'
                 retryTapIfNoChange: false
             - evalScript: ${output.nameIndex++}
-            - assertVisible:
-                id: ${INPUT_ID}
-                text: ${TEXT.slice(0, output.nameIndex)}
