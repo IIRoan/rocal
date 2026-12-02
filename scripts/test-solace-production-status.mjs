@@ -1,9 +1,7 @@
 import assert from "node:assert/strict";
 import { Readable } from "node:stream";
 import { test } from "node:test";
-import {
-  deployedRevision, observeRollouts, postSuccess, readyImage, watchWorkload, workloads,
-} from "../.zeabur/prerequisites/production-status/report.mjs";
+import { postSuccess, readyRevision, watchFrontend, workloads } from "../.zeabur/prerequisites/production-status/report.mjs";
 
 const [api, notifications, frontend] = workloads;
 const sha = "a".repeat(40);
@@ -50,67 +48,30 @@ function workload(target, override = {}) {
 
 const runs = workloads.map(({ build }) => run(build));
 
-test("one successful release requires all three completed rollouts", async () => {
-  const reports = [];
-  const observe = observeRollouts({
-    readRuns: async () => runs,
-    verifyImages: async () => true,
-    report: async (revision) => { reports.push(revision); },
-  });
-  await observe(api, workload(api));
-  await observe(notifications, workload(notifications, { terminatingReplicas: 1 }));
-  await observe(frontend, workload(frontend, { currentRevision: "old" }));
-  await observe(frontend, workload(frontend));
-  assert.deepEqual(reports, []);
-  await observe(notifications, workload(notifications));
-  assert.deepEqual(reports, [sha]);
-
-  await observe(frontend, workload(frontend, { readyReplicas: 0 }));
-  await observe(api, undefined);
-  await observe(api, workload(api));
-  await observe(frontend, workload(frontend));
-  assert.deepEqual(reports, [sha]);
-});
-
-test("matching counts cannot make old generations or incomplete readiness eligible", () => {
-  assert.equal(readyImage(api, workload(api, { observedGeneration: 6 })), undefined);
-  assert.equal(readyImage(frontend, workload(frontend, { availableReplicas: 1 })), undefined);
-  assert.equal(readyImage(frontend, workload(frontend, { currentRevision: undefined })), undefined);
-});
-
-test("identify the deployed commit even if a newer build has completed", () => {
-  const images = Object.fromEntries(workloads.map(({ build }) => [build, image(build)]));
-  assert.equal(deployedRevision(images, [...runs, run("frontend", differentSha)]), sha);
-  assert.equal(deployedRevision({ ...images, api: image("api", differentSha) }, [...runs, run("api", differentSha)]), undefined);
-  assert.equal(deployedRevision({ ...images, frontend: images.frontend.replace(digest, `sha256:${"2".repeat(64)}`) }, runs), undefined);
-});
-
-test("a live recheck rejects stale watch state", async () => {
-  const reports = [];
-  const observe = observeRollouts({
-    readRuns: async () => runs,
-    verifyImages: async () => false,
-    report: async (revision) => { reports.push(revision); },
-  });
-  for (const target of workloads) await observe(target, workload(target));
-  assert.deepEqual(reports, []);
-});
-
-test("a request failure can retry a verified success after a later outage", async () => {
-  const reports = [];
-  let attempts = 0;
-  const observe = observeRollouts({
-    readRuns: async () => runs,
-    verifyImages: async () => attempts === 0,
-    report: async (revision) => {
-      attempts += 1;
-      if (attempts === 1) throw Error("GitHub unavailable");
-      reports.push(revision);
-    },
-    retry: async () => { observe(frontend, workload(frontend, { readyReplicas: 0 })); },
-  });
-  for (const target of workloads) await observe(target, workload(target));
-  assert.deepEqual(reports, [sha]);
+test("verify all three live workloads against the deployed SHA", async () => {
+  const current = Object.fromEntries(workloads.map((target) => [target.name, workload(target)]));
+  const read = async (path) => path.includes("/buildruns?")
+    ? { items: [...runs, run("api", differentSha), run("frontend", differentSha)] }
+    : current[path.split("/").at(-1)];
+  const observed = image("frontend");
+  assert.equal(await readyRevision(read, observed), sha);
+  for (const [target, status] of [
+    [api, { observedGeneration: 6 }],
+    [notifications, { terminatingReplicas: 1 }],
+    [frontend, { currentRevision: "old" }],
+    [frontend, { availableReplicas: 1 }],
+  ]) {
+    current[target.name] = workload(target, status);
+    assert.equal(await readyRevision(read, observed), undefined);
+    current[target.name] = workload(target);
+  }
+  assert.equal(await readyRevision(read, image("frontend", differentSha)), undefined);
+  current[api.name].spec.template.spec.containers[0].image = image("api", differentSha);
+  assert.equal(await readyRevision(read, observed), undefined);
+  current[api.name] = workload(api);
+  const wrongDigest = observed.replace(digest, `sha256:${"2".repeat(64)}`);
+  current[frontend.name].spec.template.spec.containers[0].image = wrongDigest;
+  assert.equal(await readyRevision(read, wrongDigest), undefined);
 });
 
 test("GitHub writes only a success and skips an existing success for that commit", async () => {
@@ -131,24 +92,32 @@ test("GitHub writes only a success and skips an existing success for that commit
   assert.equal(writes[0].body.state, "success");
 });
 
-test("a watch resumes from its bookmark and lists again after the version expires", async () => {
+test("one watch checks completion across reconnects and ignores later downtime", async () => {
   const requests = [];
   const seen = [];
   const abort = new AbortController();
-  const list = (version) => JSON.stringify({ metadata: { resourceVersion: version }, items: [] });
-  const watch = (version) => `${JSON.stringify({ type: "BOOKMARK", object: { metadata: { resourceVersion: version } } })}\n`;
-  const modified = `${JSON.stringify({ type: "MODIFIED", object: { metadata: { resourceVersion: "31" } } })}\n`;
-  const responses = [[200, list("10")], [200, watch("20")], [410, ""], [200, list("30")], [200, modified]];
+  const event = (type, object) => `${JSON.stringify({ type, object })}\n`;
+  const frames = [
+    event("ADDED", workload(frontend, { readyReplicas: 1 })),
+    [event("ADDED", workload(frontend)), event("MODIFIED", workload(frontend, { readyReplicas: 0 })),
+      event("MODIFIED", workload(frontend)), event("DELETED", {})].join(""),
+  ];
   const request = async (path) => {
     requests.push(new URL(path, "https://example.test").searchParams);
-    const [statusCode, body] = responses.shift();
-    return Object.assign(Readable.from([body.slice(0, 8), body.slice(8)]), { statusCode });
+    const body = frames.shift();
+    if (!body) abort.abort();
+    const response = Readable.from(body ? [body.slice(0, 8), body.slice(8)] : []);
+    return Object.assign(response, { statusCode: 200 });
   };
-  await watchWorkload(request, frontend, (_, object) => {
-    seen.push(object?.metadata.resourceVersion);
-    if (object) abort.abort();
+  await watchFrontend(request, async (image) => {
+    seen.push(image);
+    return true;
   }, abort.signal);
-  assert.deepEqual(seen, [undefined, undefined, "31"]);
-  assert.deepEqual(requests.map((parameters) => parameters.get("resourceVersion")), [null, "10", "20", null, "30"]);
-  assert.ok(requests.every((parameters) => parameters.get("fieldSelector") === "metadata.name=solace-web"));
+  assert.deepEqual(seen, [image("frontend")]);
+  assert.equal(requests.length, 3);
+  for (const parameters of requests) {
+    assert.equal(parameters.get("fieldSelector"), "metadata.name=solace-web");
+    assert.equal(parameters.get("watch"), "true");
+    assert.equal(parameters.get("sendInitialEvents"), "true");
+  }
 });
