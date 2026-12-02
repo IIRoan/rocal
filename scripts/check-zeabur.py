@@ -38,7 +38,29 @@ def find_resource(docs, kind, namespace, name):
     return next(doc for doc in docs if identity(doc) == (kind, namespace, name))
 
 
+def check_application_scope():
+    cluster_kinds = {"Node", "ClusterRole", "ClusterRoleBinding", "StorageClass", "HelmChart", "HelmChartConfig",
+                     "IngressClass", "ClusterIssuer", "ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding"}
+    for path in ROOT.rglob("*.yaml"):
+        for doc in read(path):
+            assert doc.get("kind") not in cluster_kinds, path
+            metadata = doc.get("metadata", {})
+            assert metadata.get("namespace") in {None, "solace-mail", "solace-gitops"}, path
+            if doc.get("kind") == "Namespace":
+                assert metadata["name"] == "solace-mail", path
+            if doc.get("kind") == "NetworkPolicy":
+                selector = doc["spec"]["podSelector"]
+                assert selector.get("matchLabels") or any(
+                    rule["operator"] in {"In", "Exists"} for rule in selector.get("matchExpressions", [])
+                ), path
+            pod = doc.get("spec", {}).get("template", {}).get("spec", {})
+            for container in pod.get("containers", []) + pod.get("initContainers", []):
+                repository = container.get("image", "").split("@", 1)[0].rsplit("/", 1)[-1].split(":", 1)[0]
+                assert repository not in {"traefik", "cloudflared", "zeabur-builder"}, path
+
+
 def check(flux, gateway_dir):
+    check_application_scope()
     stages = {"solace": ".", "solace-stalwart-a": "solace-mail/stalwart-a", "solace-stalwart-b": "solace-mail/stalwart-b"}
     specs = {name: {"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization",
                    "metadata": {"name": name, "namespace": NAMESPACE},
@@ -100,7 +122,7 @@ def check(flux, gateway_dir):
             check_frontend(network, docs)
             check_gateway(deployments["notifications"], configs, "mail-gate")
             validate_redis(docs, network)
-            check_public_ingress(network, docs)
+            check_ingress_routes(network, docs)
         print(f"{name}: rendered {len(docs)} resources")
     assert fixtures[0] == fixtures[1]
     assert drain_commands[0] == drain_commands[1]
@@ -126,31 +148,6 @@ def check_frontend(network, workloads):
     (frontend,) = pod["containers"]
     assert pod["automountServiceAccountToken"] is False and "initContainers" not in pod
     assert frontend["name"] == "frontend" and re.fullmatch(r"[^@\s]+@sha256:[0-9a-f]{64}", frontend["image"])
-    edge = find_resource(workloads, "Deployment", "solace-mail", "solace-public-ingress")
-    pod = edge["spec"]["template"]["spec"]
-    (connector,) = pod["containers"]
-    (proxy,) = pod["initContainers"]
-    assert proxy["name"] == "traefik" and proxy["restartPolicy"] == "Always" and proxy["startupProbe"]
-    assert connector["name"] == "cloudflared" and pod["automountServiceAccountToken"] is False
-    assert {m["name"] for m in connector["volumeMounts"]} == {"tunnel-credentials", "tunnel-config"}
-    volumes = {v["name"]: v for v in pod["volumes"]}
-    def config(volume, key):
-        name = volumes[volume]["configMap"]["name"]
-        return yaml.safe_load(find_resource(workloads, "ConfigMap", "solace-mail", name)["data"][key])
-    tunnel = config("tunnel-config", "config.yaml")["ingress"]
-    assert all(r["service"] == ("http://127.0.0.1:3001" if r["hostname"] == "solace.onl"
-                               else "https://127.0.0.1:9444") for r in tunnel if "hostname" in r)
-    http = config("ingress-routes", "routes.yaml")["http"]
-    assert http["routers"]["website"]["entryPoints"] == ["website"]
-    read_route = http["routers"]["website-read"]
-    assert read_route["middlewares"] == ["website-retry"] and "Method(`GET`)" in read_route["rule"]
-    assert "middlewares" not in http["routers"]["website"]
-    backend = http["services"]["website"]["loadBalancer"]
-    assert backend["healthCheck"]["path"] == frontend["readinessProbe"]["httpGet"]["path"]
-    assert backend["servers"] == [
-        {"url": f"http://solace-web-{i}.solace-web.solace-mail.svc.cluster.local:3000"}
-        for i in range(web["spec"]["replicas"])
-    ]
 
 
 def check_service_targets(network, deployment, service_names):
@@ -166,7 +163,7 @@ def check_service_targets(network, deployment, service_names):
             assert port["targetPort"] in declared, (name, port["targetPort"])
 
 
-def check_public_ingress(network, workloads):
+def check_ingress_routes(network, workloads):
     namespace = "solace-mail"
     public = find_resource(network, "Ingress", namespace, "solace-public")
     expected_paths = {
@@ -201,41 +198,6 @@ def check_public_ingress(network, workloads):
         "secretName": certificate["spec"]["secretName"],
     }]
     assert certificate["spec"]["dnsNames"] == [rule["host"] for rule in rules]
-    for name, port, pool in (("solace-public", 443, "solace-https"), ("solace-smtp", 25, "solace-smtp")):
-        service = find_resource(network, "Service", namespace, name)
-        assert service["spec"]["type"] == "LoadBalancer"
-        assert "loadBalancerClass" not in service["spec"]
-        assert service["spec"].get("allocateLoadBalancerNodePorts", True) is True
-        assert service["metadata"]["labels"]["svccontroller.k3s.cattle.io/lbpool"] == pool
-        assert service["spec"]["externalTrafficPolicy"] == "Local"
-        assert [item["port"] for item in service["spec"]["ports"]] == [port]
-    ingress = find_resource(workloads, "Deployment", namespace, "solace-public-ingress")
-    check_service_targets(network, ingress, ("solace-tunnel-gateway",))
-    assert ingress["metadata"]["labels"]["app.kubernetes.io/name"] == "traefik"
-    template = ingress["spec"]["template"]["spec"]
-    find_resource(workloads, "ServiceAccount", namespace, template["serviceAccountName"])
-    (controller,) = template["initContainers"]
-    assert "--providers.kubernetesingress.ingressendpoint.publishedservice=solace-mail/solace-public" in controller["args"]
-    routes_name = next(vol["configMap"]["name"] for vol in template["volumes"] if vol["name"] == "ingress-routes")
-    routes = yaml.safe_load(find_resource(workloads, "ConfigMap", namespace, routes_name)["data"]["routes.yaml"])
-    for listener, value in (("direct", ""), ("tunnel", "1")):
-        entrypoint = "public" if listener == "direct" else "tunnel"
-        middleware = f"solace-{listener}-headers"
-        assert f"--entryPoints.{entrypoint}.http.middlewares={middleware}@file" in controller["args"]
-        assert routes["http"]["middlewares"][middleware]["headers"]["customRequestHeaders"] == {"X-Solace-Tunnel": value}
-    assert routes["tcp"]["services"]["mail-inbound"]["loadBalancer"]["proxyProtocol"]["version"] == 2
-    assert routes["tcp"]["routers"]["mx-https"] == {
-        "entryPoints": ["public"],
-        "rule": "HostSNI(`mx.solace.onl`)",
-        "service": "mx-https",
-        "tls": {"passthrough": True},
-    }
-    assert routes["tcp"]["services"]["mx-https"]["loadBalancer"] == {
-        "proxyProtocol": {"version": 2},
-        "servers": [{"address": "mail-live.solace-mail.svc.cluster.local:8443"}],
-    }
-    assert set(routes["tcp"]["routers"]) == {"mx-https", "smtp"}
-    assert set(routes["tcp"]["services"]) == {"mx-https", "mail-inbound"}
 
 
 def check_gateway(deployment, configs, volume):
