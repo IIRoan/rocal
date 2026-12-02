@@ -32,11 +32,6 @@ on:
         type: choice
         options: [full, smoke, auto]
         default: full
-      app:
-        description: App coverage for this manual run
-        type: choice
-        options: [all, calendar, mail]
-        default: all
   schedule:
     - cron: "17 3 * * *"
 
@@ -45,7 +40,7 @@ permissions:
 
 # Android has its own run, so a failed Android job can be re-run without waiting for the iOS simulators.
 concurrency:
-  group: native-e2e-android-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name }}-${{ inputs.profile || 'auto' }}-${{ inputs.app || 'all' }}
+  group: native-e2e-android-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name }}-${{ inputs.profile || 'auto' }}
   cancel-in-progress: true
 
 jobs:
@@ -65,12 +60,15 @@ jobs:
       platform: android
       app: ${{ matrix.app }}
 
+  build-harness:
+    uses: ./.github/workflows/native-e2e-harness.yml
+    with:
+      platform: android
+
   android:
-    name: Android ${{ needs.profile.outputs.profile }}${{ inputs.app && inputs.app != 'all' && format(' {0}', inputs.app) || '' }}
-    needs: [profile, build-android]
-    if: ${{ always() && !cancelled() && needs.profile.result == 'success' }}
+    name: Android ${{ needs.profile.outputs.profile }}
+    needs: [profile, build-android, build-harness]
     uses: ./.github/workflows/native-e2e-journeys.yml
     with:
       platform: android
       smoke: ${{ needs.profile.outputs.profile == 'smoke' }}
-      app: ${{ inputs.app != 'all' && inputs.app || '' }}

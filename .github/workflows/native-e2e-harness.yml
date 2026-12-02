@@ -1,0 +1,51 @@
+name: Build native E2E API
+
+on:
+  workflow_call:
+    inputs:
+      platform:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Test API
+    runs-on: ${{ inputs.platform == 'ios' && 'macos-latest' || 'ubuntu-latest' }}
+    timeout-minutes: 40
+    env:
+      CARGO_BUILD_JOBS: "3"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      DEVELOPER_DIR: ${{ inputs.platform == 'ios' && '/Applications/Xcode_26.6.app/Contents/Developer' || '' }}
+      E2E_PLATFORM: ${{ inputs.platform }}
+    steps:
+      - uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f45b329d365 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install build prerequisites
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$E2E_PLATFORM" = ios ]; then
+            brew install openssl@3
+            echo "OPENSSL_DIR=$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
+          else
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq libssl-dev pkg-config
+          fi
+          rustup toolchain install --profile minimal
+      - uses: chainguard-actions/Swatinem-rust-cache@b83da835517599f3f42d100dde7195b7edfb9e30 # v2.9.3
+        with:
+          shared-key: native-e2e-${{ runner.os }}
+          cache-on-failure: "true"
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+      - run: cargo build -p xtask
+      - uses: chainguard-actions/actions-upload-artifact@c91615377dcc230c6b156542d25044f9b8d80dd8 # v7.0.2
+        with:
+          name: native-e2e-harness-${{ inputs.platform }}
+          path: target/debug/xtask
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
