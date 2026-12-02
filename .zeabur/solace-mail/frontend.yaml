@@ -7,6 +7,7 @@ metadata:
     app.kubernetes.io/name: solace-web
     app.kubernetes.io/part-of: solace
   annotations:
+    kustomize.toolkit.fluxcd.io/ssa: Ignore
     zeabur.com/display-name: Solace Frontend
 spec:
   replicas: 2

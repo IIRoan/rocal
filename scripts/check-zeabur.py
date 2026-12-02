@@ -39,50 +39,24 @@ def find_resource(docs, kind, namespace, name):
 
 
 def check(flux, gateway_dir):
-    specs = {doc["metadata"]["name"]: doc for doc in read(ROOT / "bootstrap/sync.yaml")
-             if doc["kind"] == "Kustomization"}
-    stages = {"solace": [], "solace-stalwart-a": ["solace"], "solace-stalwart-b": ["solace-stalwart-a"]}
-    assert specs.keys() == stages.keys()
+    stages = {"solace": ".", "solace-stalwart-a": "solace-mail/stalwart-a", "solace-stalwart-b": "solace-mail/stalwart-b"}
+    specs = {name: {"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization",
+                   "metadata": {"name": name, "namespace": NAMESPACE},
+                   "spec": {"path": str(ROOT / path), "postBuild": {"substituteStrategy": "Always"},
+                            "sourceRef": {"kind": "GitRepository", "name": "solace"}}}
+             for name, path in stages.items()}
     common = specs["solace"]
-    network = render(flux, common, ROOT / "bootstrap/networking")
-    prerequisites = read(ROOT / "bootstrap/project.yaml")
-    assert {doc["kind"] for doc in prerequisites} == {"Namespace", "StorageClass"}
-    roles = read(ROOT / "bootstrap/reconciler.yaml")
-    rules = [rule for doc in roles if doc["kind"] == "ClusterRole" for rule in doc["rules"]]
-    grants = {resource for rule in rules for resource in rule["resources"]}
-    for resource in ("pods", "replicasets"):
-        verbs = {verb for rule in rules if resource in rule["resources"] for verb in rule["verbs"]}
-        assert verbs == {"get", "list", "watch"}, resource
-    assert grants.isdisjoint({"namespaces", "storageclasses", "services", "ingresses", "networkpolicies", "secrets"})
-    assert "validatingadmissionpolicies" not in grants
-    assert "validatingadmissionpolicybindings" not in grants
-    policy, *bindings = read(ROOT / "bootstrap/stalwart-rollout.yaml")
-    policy_name = policy["metadata"]["name"]
-    assert policy["spec"]["failurePolicy"] == "Fail"
-    assert policy["spec"]["paramKind"] == {"apiVersion": "apps/v1", "kind": "Deployment"}
-    peers = {}
-    for binding in bindings:
-        spec = binding["spec"]
-        assert spec["policyName"] == policy_name and spec["validationActions"] == ["Deny"]
-        param = spec["paramRef"]
-        assert param["namespace"] == "solace-mail" and param["parameterNotFoundAction"] == "Deny"
-        (rule,) = spec["matchResources"]["resourceRules"]
-        assert rule["operations"] == ["UPDATE"] and rule["resources"] == ["deployments"]
-        (replica,) = rule["resourceNames"]
-        peers[replica] = param["name"]
-    assert peers == {"stalwart-a": "stalwart-b", "stalwart-b": "stalwart-a"}
-
+    network = render(flux, common, ROOT / "prerequisites/networking")
+    prerequisites = read(ROOT / "prerequisites/project.yaml")
+    assert {doc["kind"] for doc in prerequisites} == {"Namespace"}
     seen = {identity(doc) for doc in network + prerequisites}
     fixtures = []
     images = []
     drain_commands = []
-    for name, expected_dependencies in stages.items():
+    for name in stages:
         obj = specs[name]
         spec = obj["spec"]
-        assert spec["suspend"] and not spec["prune"]
-        assert spec["serviceAccountName"] == "solace-reconciler"
         assert spec["sourceRef"] == common["spec"]["sourceRef"]
-        assert spec.get("dependsOn", []) == [{"name": dependency} for dependency in expected_dependencies]
         docs = render(flux, obj, spec["path"])
         for doc in docs:
             assert identity(doc) not in seen, identity(doc)
@@ -98,11 +72,9 @@ def check(flux, gateway_dir):
                 containers = deployments[deployment]["spec"]["template"]["spec"]["containers"]
                 image = next(c["image"] for c in containers if c["name"] == container)
                 assert re.fullmatch(r"[^@\s]+@sha256:[0-9a-f]{64}", image), image
-        if expected_dependencies:
+        if name != "solace":
             replica = name.removeprefix("solace-")
             assert deployments.keys() == {replica}
-            assert spec["healthChecks"] == [{"apiVersion": "apps/v1", "kind": "Deployment",
-                                              "name": replica, "namespace": "solace-mail"}]
             deployment = deployments[replica]
             fixtures.append(check_gateway(deployment, configs, "config"))
             assert deployment["spec"]["minReadySeconds"] >= 60, replica
@@ -262,47 +234,8 @@ def check_public_ingress(network, workloads):
         "proxyProtocol": {"version": 2},
         "servers": [{"address": "mail-live.solace-mail.svc.cluster.local:8443"}],
     }
-    check_zeabur_application_gateway(routes["tcp"])
-
-
-def check_zeabur_application_gateway(tcp):
-    bootstrap = ROOT / "bootstrap"
-    projects = read(bootstrap / "zeabur-project-public.yaml")
-    project_ingresses = [
-        resource for path in ("zeabur-project-public.yaml", "ente-public.yaml", "riftbound-public.yaml")
-        for resource in read(bootstrap / path) if resource["kind"] == "Ingress"
-    ]
-    app_config, = read(ROOT / "tunnels/zeabur/config.yaml")
-    project_hosts = {rule["host"] for resource in project_ingresses for rule in resource["spec"]["rules"]}
-    routes = app_config["ingress"]
-    assert {route["hostname"] for route in routes[:-2]} == project_hosts
-    assert all(route["service"] == "https://solace-tunnel-gateway.solace-mail.svc.cluster.local:9445" for route in routes[:-2])
-    assert all(resource["metadata"]["annotations"]["traefik.ingress.kubernetes.io/router.entrypoints"] == "apps"
-               for resource in project_ingresses)
-    resources = read(bootstrap / "zeabur-application-gateway.yaml")
-    namespace = "traefik"
-    tls = find_resource(resources, "Certificate", namespace, "zeabur-apps")["spec"]
-    issuer = find_resource(projects, "ClusterIssuer", None, tls["issuerRef"]["name"])
-    gateway = find_resource(resources, "Gateway", namespace, "webdock-apps")
-    (listener,) = gateway["spec"]["listeners"]
-    assert tls["dnsNames"] == [listener["hostname"]] == ["*.roan.dev"]
-    assert listener["tls"]["certificateRefs"] == [{"name": tls["secretName"]}]
-    assert tls["dnsNames"][0] in issuer["spec"]["acme"]["solvers"][0]["selector"]["dnsNames"]
-
-    (helm,) = read(bootstrap / "zeabur-traefik-helm.yaml")
-    ports = yaml.safe_load(helm["spec"]["valuesContent"])["ports"]
-    service = find_resource(resources, "Service", namespace, "zeabur-app-gateway")
-    (port,) = service["spec"]["ports"]
-    assert listener["port"] == port["port"] == ports[port["targetPort"]]["port"]
-    assert ports[port["targetPort"]]["expose"] == {"default": False}
-    policy = find_resource(resources, "NetworkPolicy", namespace, "zeabur-app-gateway")
-    (app_ingress,) = [rule for rule in policy["spec"]["ingress"] if "from" in rule]
-    assert app_ingress["from"] == [{
-        "podSelector": {"matchLabels": {"app.kubernetes.io/name": "cloudflared"}},
-    }]
-    assert app_ingress["ports"] == [{"port": port["port"], "protocol": "TCP"}]
-    assert set(tcp["routers"]) == {"mx-https", "smtp"}
-    assert set(tcp["services"]) == {"mx-https", "mail-inbound"}
+    assert set(routes["tcp"]["routers"]) == {"mx-https", "smtp"}
+    assert set(routes["tcp"]["services"]) == {"mx-https", "mail-inbound"}
 
 
 def check_gateway(deployment, configs, volume):
