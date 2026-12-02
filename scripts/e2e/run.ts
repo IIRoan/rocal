@@ -3,8 +3,10 @@ import { spawn, spawnSync } from "node:child_process";
 import {
   appendFileSync,
   closeSync,
+  constants as fsConstants,
   copyFileSync,
   existsSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -476,11 +478,18 @@ function extractJunitFailures(xml: string): string[] {
 
 export function failureContent(logPath: string, reportPath: string | null = null): string {
   let content = readFileSync(logPath, "utf8").slice(-32768);
-  if (reportPath && existsSync(reportPath) && statSync(reportPath).isFile()) {
+  if (reportPath) {
     try {
-      const xml = readFileSync(reportPath, "utf8");
-      for (const snippet of extractJunitFailures(xml)) {
-        content = `${snippet}\n${content}`;
+      const fd = openSync(reportPath, "r");
+      try {
+        if (fstatSync(fd).isFile()) {
+          const xml = readFileSync(fd, "utf8");
+          for (const snippet of extractJunitFailures(xml)) {
+            content = `${snippet}\n${content}`;
+          }
+        }
+      } finally {
+        closeSync(fd);
       }
     } catch {
       // Malformed or unreadable JUnit XML falls back to the raw console log.
@@ -584,13 +593,18 @@ export function traceEntries(tracesDir: string): Array<[string, unknown[]]> {
   const results: Array<[string, unknown[]]> = [];
   for (const source of findCommandsJson(tracesDir)) {
     try {
-      if (isSymlink(source)) continue;
-      const real = realpathSync(source);
-      if (!isWithinDirectory(rootReal, real)) continue;
-      if (statSync(source).size > 8 * 1024 * 1024) continue;
-      const parsed: unknown = JSON.parse(readFileSync(source, "utf8"));
-      if (Array.isArray(parsed)) {
-        results.push([source, parsed]);
+      const fd = openSync(source, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+      try {
+        const info = fstatSync(fd);
+        if (!info.isFile() || info.size > 8 * 1024 * 1024) continue;
+        const real = realpathSync(source);
+        if (!isWithinDirectory(rootReal, real)) continue;
+        const parsed: unknown = JSON.parse(readFileSync(fd, "utf8"));
+        if (Array.isArray(parsed)) {
+          results.push([source, parsed]);
+        }
+      } finally {
+        closeSync(fd);
       }
     } catch {
       continue;
@@ -873,11 +887,10 @@ function logRecords(
   let data: Buffer;
   const cap = runDeps.progressLogBytes;
   try {
-    if (linked(filePath, privateRoot)) return ["unavailable", []];
-    if (!existsSync(filePath)) return ["missing", []];
-    if (!statSync(filePath).isFile()) return ["unavailable", []];
-    const fd = openSync(filePath, "r");
+    if (linked(dirname(filePath), privateRoot)) return ["unavailable", []];
+    const fd = openSync(filePath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
     try {
+      if (!fstatSync(fd).isFile()) return ["unavailable", []];
       const buf = Buffer.allocUnsafe(cap + 1);
       let total = 0;
       while (total < buf.length) {
@@ -889,7 +902,8 @@ function logRecords(
     } finally {
       closeSync(fd);
     }
-  } catch {
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return ["missing", []];
     return ["unavailable", []];
   }
   let slice = data.subarray(0, Math.min(data.length, cap));
@@ -1105,7 +1119,7 @@ export function exportFailedStepHierarchy(
       // Unreadable hierarchy directory yields no candidates.
     }
   }
-  let matched: string | null = null;
+  let rawTree: string | null = null;
   let sourceReal: string;
   try {
     sourceReal = realpathSync(sourceDir);
@@ -1114,18 +1128,23 @@ export function exportFailedStepHierarchy(
   }
   for (const candidate of candidates) {
     try {
-      if (isSymlink(candidate) || !existsSync(candidate) || !statSync(candidate).isFile()) continue;
-      if (!isWithinDirectory(sourceReal, realpathSync(candidate))) continue;
-      if (statSync(candidate).size > 8 * 1024 * 1024) continue;
-      matched = candidate;
-      break;
+      const fd = openSync(candidate, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+      try {
+        const info = fstatSync(fd);
+        if (!info.isFile() || info.size > 8 * 1024 * 1024) continue;
+        if (!isWithinDirectory(sourceReal, realpathSync(candidate))) continue;
+        rawTree = readFileSync(fd, "utf8");
+        break;
+      } finally {
+        closeSync(fd);
+      }
     } catch {
       continue;
     }
   }
-  if (!matched) return false;
+  if (rawTree === null) return false;
   try {
-    const tree: unknown = JSON.parse(readFileSync(matched, "utf8"));
+    const tree: unknown = JSON.parse(rawTree);
     if (!tree || typeof tree !== "object" || Array.isArray(tree)) return false;
     const treeObj = tree as Record<string, unknown>;
     const hasAttrs = Boolean(treeObj.attributes) && typeof treeObj.attributes === "object" && !Array.isArray(treeObj.attributes);

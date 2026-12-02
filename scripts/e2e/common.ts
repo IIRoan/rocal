@@ -6,9 +6,11 @@ import {
   closeSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   openSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   unlinkSync,
@@ -16,6 +18,8 @@ import {
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+
+import toolsManifest from "./tools.json" with { type: "json" };
 
 export const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 export const APPS = ["calendar", "mail"] as const;
@@ -88,26 +92,39 @@ export function isWithinDirectory(root: string, candidate: string): boolean {
 }
 
 export async function download(name: string): Promise<string> {
-  const rawTools: unknown = JSON.parse(readFileSync(join(REPO, "scripts/e2e/tools.json"), "utf8"));
-  if (!rawTools || typeof rawTools !== "object" || !(name in rawTools)) {
+  if (!(name in toolsManifest)) {
     throw new Error(`Unknown tool specification: ${name}`);
   }
-  const spec = (rawTools as Record<string, { url: string; sha256: string }>)[name];
+  const spec = (toolsManifest as Record<string, { url: string; sha256: string }>)[name];
+  const parsedUrl = new URL(spec.url);
+  if (parsedUrl.protocol !== "https:") {
+    throw new Error(`Tool download URL must use https: ${name}`);
+  }
   const toolsDir = join(directory(), "private/tools");
   mkdirSync(toolsDir, { recursive: true });
-  const target = join(toolsDir, basename(new URL(spec.url).pathname));
-  if (!existsSync(target)) {
-    const response = await fetch(spec.url, { signal: AbortSignal.timeout(120_000) });
-    if (!response.ok) {
-      throw new Error(`Failed to download ${name} (HTTP ${response.status})`);
+  const target = join(toolsDir, basename(parsedUrl.pathname));
+  try {
+    const existing = readFileSync(target);
+    if (createHash("sha256").update(existing).digest("hex") === spec.sha256) {
+      return target;
     }
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    writeFileSync(target, bytes);
-  }
-  const digest = createHash("sha256").update(readFileSync(target)).digest("hex");
-  if (digest !== spec.sha256) {
     rmSync(target, { force: true });
-    throw new Error(`Checksum mismatch for ${name}`);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") {
+      throw error;
+    }
+  }
+  const stagingDir = mkdtempSync(join(toolsDir, ".download-"));
+  const tempFile = join(stagingDir, basename(parsedUrl.pathname));
+  try {
+    run(["curl", "-fsSL", "--retry", "3", "--max-time", "120", "-o", tempFile, "--", parsedUrl.href]);
+    const digest = createHash("sha256").update(readFileSync(tempFile)).digest("hex");
+    if (digest !== spec.sha256) {
+      throw new Error(`Checksum mismatch for ${name}`);
+    }
+    renameSync(tempFile, target);
+  } finally {
+    rmSync(stagingDir, { recursive: true, force: true });
   }
   return target;
 }
@@ -200,8 +217,14 @@ export function spawnManaged(name: string, command: readonly string[], environme
 
 export function stopManaged(name: string): void {
   const manifest = join(directory(), `private/${name}.process.json`);
-  if (!existsSync(manifest)) return;
-  const recorded = JSON.parse(readFileSync(manifest, "utf8")) as { pid: number; command: string[] };
+  let rawManifest: string;
+  try {
+    rawManifest = readFileSync(manifest, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return;
+    throw error;
+  }
+  const recorded = JSON.parse(rawManifest) as { pid: number; command: string[] };
   const pid = recorded.pid;
   const argsOutput = defaultPsArgs(pid);
   if (pid > 1 && recorded.command.every((arg) => argsOutput.includes(arg))) {

@@ -2,10 +2,14 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
+  closeSync,
+  constants as fsConstants,
   existsSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   renameSync,
@@ -134,11 +138,27 @@ function walkAll(dir: string): string[] {
   return results;
 }
 
+function readRegularNonSymlink(filePath: string): Buffer | null {
+  let fd: number;
+  try {
+    fd = openSync(filePath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+  } catch {
+    return null;
+  }
+  try {
+    if (!fstatSync(fd).isFile()) return null;
+    return readFileSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 function readAllFilesBytes(dir: string): Buffer {
   const chunks: Buffer[] = [];
   for (const file of walkAll(dir)) {
-    if (!lstatSync(file).isSymbolicLink() && statSync(file).isFile()) {
-      chunks.push(readFileSync(file));
+    const bytes = readRegularNonSymlink(file);
+    if (bytes !== null) {
+      chunks.push(bytes);
     }
   }
   return Buffer.concat(chunks);
@@ -805,8 +825,9 @@ Mail API request failed {"operation":"directory","statusCode":999}
     expect(details.hierarchySource).toBe("failed-step");
     for (const path of walkAll(join(root, "artifacts"))) {
       expect(basename(path)).not.toContain("private-selector-sentinel");
-      if (!lstatSync(path).isSymbolicLink() && statSync(path).isFile()) {
-        const text = readFileSync(path, "utf8");
+      const bytes = readRegularNonSymlink(path);
+      if (bytes !== null) {
+        const text = bytes.toString("utf8");
         expect(text).not.toContain("secret-sentinel");
         expect(text).not.toContain("never-export");
       }

@@ -2,7 +2,7 @@
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
-import * as http from "node:http";
+import * as net from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -197,33 +197,96 @@ export async function withTarget<T>(
   return result as T;
 }
 
+function decodeChunkedBody(raw: Buffer): Buffer {
+  const parts: Buffer[] = [];
+  let offset = 0;
+  while (offset < raw.length) {
+    const lineEnd = raw.indexOf("\r\n", offset);
+    if (lineEnd === -1) break;
+    const sizeText = raw.subarray(offset, lineEnd).toString("ascii").split(";", 1)[0].trim();
+    const size = Number.parseInt(sizeText, 16);
+    if (!Number.isFinite(size) || size <= 0) break;
+    const chunkStart = lineEnd + 2;
+    parts.push(raw.subarray(chunkStart, chunkStart + size));
+    offset = chunkStart + size + 2;
+  }
+  return Buffer.concat(parts);
+}
+
 export function httpRequest(
   urlString: string,
   options: { method?: string; headers?: Record<string, string>; body?: Buffer | string; timeoutMs?: number } = {},
-): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: Buffer }> {
+): Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body: Buffer }> {
   const parsed = new URL(urlString);
+  if (parsed.protocol !== "http:" || (parsed.hostname !== "127.0.0.1" && parsed.hostname !== "localhost")) {
+    return Promise.reject(new Error("Stalwart test HTTP helper allows loopback http:// URLs only"));
+  }
+  const port = parsed.port ? Number.parseInt(parsed.port, 10) : 80;
+  const method = options.method ?? (options.body !== undefined ? "POST" : "GET");
+  const bodyBuf =
+    options.body === undefined ? Buffer.alloc(0) : Buffer.isBuffer(options.body) ? options.body : Buffer.from(options.body, "utf8");
+  const requestHeaders: Record<string, string> = {
+    Host: parsed.host,
+    Connection: "close",
+    ...options.headers,
+  };
+  if (options.body !== undefined && !Object.keys(requestHeaders).some((k) => k.toLowerCase() === "content-length")) {
+    requestHeaders["Content-Length"] = String(bodyBuf.length);
+  }
+  const head = `${method} ${parsed.pathname}${parsed.search} HTTP/1.1\r\n${Object.entries(requestHeaders)
+    .map(([key, value]) => `${key}: ${value}`)
+    .join("\r\n")}\r\n\r\n`;
+
   return new Promise((resolvePromise, reject) => {
-    const req = http.request(
-      {
-        hostname: parsed.hostname,
-        port: parsed.port,
-        path: `${parsed.pathname}${parsed.search}`,
-        method: options.method ?? (options.body !== undefined ? "POST" : "GET"),
-        headers: options.headers,
-        timeout: options.timeoutMs ?? 3000,
-      },
-      (res) => {
-        const chunks: Buffer[] = [];
-        res.on("data", (chunk: Buffer) => chunks.push(chunk));
-        res.on("end", () => {
-          resolvePromise({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks) });
-        });
-      },
-    );
-    req.on("timeout", () => req.destroy(new Error("HTTP request timed out")));
-    req.on("error", reject);
-    if (options.body !== undefined) req.write(options.body);
-    req.end();
+    const socket = net.createConnection({ host: "127.0.0.1", port });
+    const chunks: Buffer[] = [];
+    socket.setTimeout(options.timeoutMs ?? 3000, () => {
+      socket.destroy(new Error("HTTP request timed out"));
+    });
+    socket.once("error", reject);
+    socket.once("connect", () => {
+      socket.write(head);
+      if (bodyBuf.length > 0) socket.write(bodyBuf);
+    });
+    socket.on("data", (chunk: Buffer) => chunks.push(chunk));
+    socket.once("end", () => {
+      const raw = Buffer.concat(chunks);
+      const separator = raw.indexOf("\r\n\r\n");
+      if (separator === -1) {
+        reject(new Error("Malformed HTTP response from loopback Stalwart"));
+        return;
+      }
+      const headerLines = raw.subarray(0, separator).toString("latin1").split("\r\n");
+      const statusMatch = /^HTTP\/\d\.\d\s+(\d{3})\b/.exec(headerLines[0] ?? "");
+      if (!statusMatch) {
+        reject(new Error(`Malformed HTTP status line: ${headerLines[0] ?? ""}`));
+        return;
+      }
+      const status = Number.parseInt(statusMatch[1], 10);
+      const headers: Record<string, string | string[] | undefined> = {};
+      for (const line of headerLines.slice(1)) {
+        const colon = line.indexOf(":");
+        if (colon === -1) continue;
+        const name = line.slice(0, colon).trim().toLowerCase();
+        const value = line.slice(colon + 1).trim();
+        const existing = headers[name];
+        if (existing === undefined) {
+          headers[name] = value;
+        } else if (Array.isArray(existing)) {
+          existing.push(value);
+        } else {
+          headers[name] = [existing, value];
+        }
+      }
+      const rawBody = raw.subarray(separator + 4);
+      const transferEncoding = headers["transfer-encoding"];
+      const isChunked =
+        typeof transferEncoding === "string"
+          ? transferEncoding.toLowerCase().includes("chunked")
+          : Array.isArray(transferEncoding) && transferEncoding.some((v) => v.toLowerCase().includes("chunked"));
+      const body = isChunked ? decodeChunkedBody(rawBody) : rawBody;
+      resolvePromise({ status, headers, body });
+    });
   });
 }
 
