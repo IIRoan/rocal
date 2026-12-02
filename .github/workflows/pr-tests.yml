@@ -66,6 +66,9 @@ jobs:
         with:
           node-version-file: .node-version
 
+      - name: Verify production rollout reporting
+        run: node --test scripts/test-solace-production-status.mjs
+
       - name: Setup Bun
         uses: chainguard-actions/oven-sh-setup-bun@5817dfcd47d1008cf4cce29ca319c0bdd77e2eed # v2.2.0
         with:
