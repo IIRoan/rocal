@@ -4,7 +4,7 @@ Chainguard Guardener maintains the hardened Actions and container migrations in 
 
 | Check | Coverage |
 | --- | --- |
-| CodeQL | Rust API and notifications, JavaScript/TypeScript web and Expo apps and shared packages, Python helpers, Actions workflows, and the Swift notification extension |
+| CodeQL | Rust API and notifications, JavaScript/TypeScript web and Expo apps and shared packages, Actions workflows, and the Swift notification extension |
 | Bun audit | Every JavaScript workspace in `bun.lock`, including transitive and development dependencies |
 | Trivy repository | Cargo dependencies including development dependencies, and Dockerfile and Kubernetes misconfigurations |
 | Trivy containers | Images built from the backend, notifications and Stalwart Dockerfiles |

@@ -2,9 +2,9 @@
   "name": "native-mail",
   "version": "0.0.1",
   "private": true,
-  "main": "index.js",
+  "main": "index.ts",
   "scripts": {
-    "eas-build-pre-install": "node ../../packages/native-core/expo-config.cjs --check-environment",
+    "eas-build-pre-install": "node ../../packages/native-core/expo-config.ts --check-environment",
     "dev": "bun run ./scripts/dev.ts",
     "dev:expo": "APP_VARIANT=development expo start --dev-client",
     "build:dev:ios": "eas build --platform ios --profile development",

@@ -56,7 +56,7 @@ start_stalwart
 # The User role permits granting owner permissions; keys and settings use owner tokens, never impersonation.
 SOLACE_TEST_USER_ROLE_ID="$(curl -fsS -u "${STALWART_RECOVERY_ADMIN}" -H 'Content-Type: application/json' "${ADMIN_URL}/jmap/" \
 	-d '{"using":["urn:ietf:params:jmap:core","urn:stalwart:jmap"],"methodCalls":[["x:Role/query",{},"q"],["x:Role/get",{"#ids":{"resultOf":"q","name":"x:Role/query","path":"/ids"},"properties":["id","description"]},"g"]]}' \
-	| python3 -c 'import json,sys; print(next(r["id"] for r in json.load(sys.stdin)["methodResponses"][1][1]["list"] if r["description"] == "User"))')" \
+	| node -e 'const fs = require("node:fs"); const data = JSON.parse(fs.readFileSync(0, "utf8")); const role = data.methodResponses[1][1].list.find((r) => r.description === "User"); if (!role) process.exit(1); process.stdout.write(String(role.id));')" \
 	|| die "Built-in User role not found."
 export SOLACE_TEST_USER_ROLE_ID
 
@@ -65,7 +65,7 @@ GATE_PLAN=""
 # The gate reaches Stalwart over loopback with PROXY v2, as in production; without a gate loopback stays plain HTTP.
 [ -z "${STALWART_GATE_KEY:-}" ] || GATE_PLAN='{"@type":"update","object":"SystemSettings","value":{"proxyTrustedNetworks":{"127.0.0.0/8":true}}}'
 { cat /usr/local/share/stalwart/16-provisioner-role.ndjson /usr/local/share/stalwart/test-plan.ndjson; [ -z "$GATE_PLAN" ] || echo "$GATE_PLAN"; } \
-	| python3 -c 'import os,sys; sys.stdout.write(os.path.expandvars(sys.stdin.read()))' > "$PLAN"
+	| node -e 'const fs = require("node:fs"); const text = fs.readFileSync(0, "utf8"); process.stdout.write(text.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g, (m, a, b) => { const k = a || b; return k in process.env ? process.env[k] : m; }));' > "$PLAN"
 stalwart-cli --url "$ADMIN_URL" --user admin --password "$SOLACE_TEST_ADMIN_PASSWORD" apply --file "$PLAN" --quiet \
 	|| die "Test plan apply failed."
 rm -f "$PLAN"

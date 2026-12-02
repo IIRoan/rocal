@@ -26,9 +26,12 @@ jobs:
       - uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f45b329d365 # v7.0.1
         with:
           fetch-depth: 2
+      - uses: chainguard-actions/oven-sh-setup-bun@5817dfcd47d1008cf4cce29ca319c0bdd77e2eed # v2.2.0
+        with:
+          bun-version-file: .bun-version
       - name: Choose smoke or full coverage
         id: coverage
         env:
           REQUESTED_PROFILE: ${{ inputs.profile }}
           FORCE_FULL: ${{ inputs.force_full }}
-        run: python3 -B scripts/e2e/coverage_profile.py
+        run: bun run scripts/e2e/coverage-profile.ts

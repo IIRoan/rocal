@@ -33,9 +33,6 @@ jobs:
           - language: rust
             runner: ubuntu-latest
             build-mode: none
-          - language: python
-            runner: ubuntu-latest
-            build-mode: none
           - language: actions
             runner: ubuntu-latest
             build-mode: none

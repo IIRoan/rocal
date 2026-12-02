@@ -2,7 +2,7 @@
 import {
   LOG_HASH_FIELD_KEYS,
   LOG_OMIT_FIELD_KEYS,
-} from "./redaction-policy.js";
+} from "./redaction-policy";
 
 export { LOG_HASH_FIELD_KEYS, LOG_OMIT_FIELD_KEYS };
 

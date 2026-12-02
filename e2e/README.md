@@ -2,7 +2,7 @@
 
 `Native end-to-end (Android)` and `Native end-to-end (iOS)` build **both native apps in Release mode** and drive them with the pinned Maestro CLI on an Android emulator and an iOS Simulator. Each platform restores the test API from an exact-input binary cache or builds it once without debug symbols, in parallel with the two app builds; device jobs download that run's API binary. The cache includes Rust sources, embedded timezone data, the pinned toolchain and the runner/checkout location. Android runs both apps on one device; iOS runs Calendar and Mail in parallel jobs (`E2E_APP`) with independent services and accounts. This supplements the workspace unit tests and black-box API suite.
 
-Routine relevant pull requests and default-branch/testing pushes use **smoke** coverage. **Full** coverage runs nightly (Android at 03:17 UTC, iOS at 04:17 UTC) and for changes to authentication, encryption, backend/API code, native runtime and dependency configuration, or the E2E harness/journeys. `scripts/e2e/coverage_profile.py` owns selection; missing change history selects full coverage. Manual dispatch defaults to full and accepts `-f profile=smoke|full|auto`; `auto` without a change diff selects full. The legacy iOS `-f ios_full=true` also forces full coverage. Job names and the selector's Actions summary show the chosen profile.
+Routine relevant pull requests and default-branch/testing pushes use **smoke** coverage. **Full** coverage runs nightly (Android at 03:17 UTC, iOS at 04:17 UTC) and for changes to authentication, encryption, backend/API code, native runtime and dependency configuration, or the E2E harness/journeys. `scripts/e2e/coverage-profile.ts` owns selection; missing change history selects full coverage. Manual dispatch defaults to full and accepts `-f profile=smoke|full|auto`; `auto` without a change diff selects full. The legacy iOS `-f ios_full=true` also forces full coverage. Job names and the selector's Actions summary show the chosen profile.
 
 Smoke runs one successful Calendar sign-in and process restart, then event create/edit/reopen checks, Mail encrypted draft/send/read, first two-user encrypted delivery, and sign-out/sign-in recovery. Android has six journeys. iOS Calendar runs its two journeys; iOS Mail first authenticates through Calendar, then runs its four Mail journeys. The smaller definitions live in each app's `smoke/` directory and share retained-event and received-message steps with the full journeys. These profiles initialize both independent mail accounts when exercising Mail and use the same positive persisted-encryption checks as full runs (`xtask e2e verify`, or `verify calendar|mail`), including absence of readable journey content. Full coverage retains wrong-password and additional sign-in checks, ICS sharing and deletion variations, star/reply/Sent reader actions, calendar/category management, settings, recurrence, filters, attachments, offline recovery and repeated conversation switching. A failed journey is never retried from its beginning.
 
@@ -59,19 +59,19 @@ A journey timeout kills Maestro before it writes `commands.json` or its JUnit re
 
 Maestro runs in a new host session. When a journey times out or the harness is interrupted while Maestro is still unreaped, the harness kills that process group before reaping it, so host children such as `xcodebuild` cannot keep running and writing after the journey ended. A Maestro run that exited on its own is never group-killed, because its group id may already belong to another process. The XCTest runner inside the simulator is not a host child and can outlive this cleanup.
 
-The binary cache covers application/package source, patches, the lockfile, pinned Bun/Node versions, root manifest, build helpers/workflow and runner image/toolchain. Journey-only edits reuse the compiled binaries. On iOS, a second cache holds the native app with the `hermesc` it was built with, keyed on Expo's native fingerprint: when only JavaScript changed, the job rebuilds the Hermes bundle and assets into that app (`build.py refresh`) instead of recompiling it. Native changes, patches or a new runner image rebuild everything. Android rebuilds on app source changes. Build artifacts transfer the apps in tar archives to preserve executable bits and framework symlinks, with a regression test for that contract. These archives contain compiled test apps before any account signs in. Maestro 2.12 is checksum-pinned for its driver wait and current Xcode fixes. Each iOS journey reinstalls only the XCTest driver to isolate its state after native pickers and app switches; application data and sign-in remain intact. Android reuses its driver after the first journey. Driver isolation adds no retries; no journey is rerun on either platform. Native animations remain enabled.
+The binary cache covers application/package source, patches, the lockfile, pinned Bun/Node versions, root manifest, build helpers/workflow and runner image/toolchain. Journey-only edits reuse the compiled binaries. On iOS, a second cache holds the native app with the `hermesc` it was built with, keyed on Expo's native fingerprint: when only JavaScript changed, the job rebuilds the Hermes bundle and assets into that app (`build.ts refresh`) instead of recompiling it. Native changes, patches or a new runner image rebuild everything. Android rebuilds on app source changes. Build artifacts transfer the apps in tar archives to preserve executable bits and framework symlinks, with a regression test for that contract. These archives contain compiled test apps before any account signs in. Maestro 2.12 is checksum-pinned for its driver wait and current Xcode fixes. Each iOS journey reinstalls only the XCTest driver to isolate its state after native pickers and app switches; application data and sign-in remain intact. Android reuses its driver after the first journey. Driver isolation adds no retries; no journey is rerun on either platform. Native animations remain enabled.
 
 Account switches use the live sign-out UI; the dedicated conversation-reader journey still cold-starts the app and opens its retained thread.
 
 For focused iOS diagnosis, dispatch `gh workflow run native-e2e-ios.yml --ref YOUR_BRANCH -f diagnostic=true`. This runs authentication and calendar management on a fresh simulator with the same release apps and real services. It stops on the first failure, uses separate diagnostic check names and artifacts, and runs independently of normal coverage runs. A dispatch on a fresh branch may need to compile binaries; the PR run can reuse its existing cache. The two workflows select smoke/full coverage and persisted-state checks for pull requests into `master`, `main` or `testing` that touch their listed paths, and for pushes to `master` or `testing`; neither is a required check. Initial iOS keyboard readiness allows one minute; the paced two-character iOS input and all requested prefix assertions remain required. Failure JSON includes the failed command's ordinal, without its arguments. Simulator setup has a twenty-minute step deadline so an unresponsive runner can publish evidence before the job deadline.
 
-Validate coverage selection and harness behavior with `python3 -B -m unittest discover -s scripts/e2e -p 'test_*.py'`. Dispatch `gh workflow run native-e2e-android.yml --ref YOUR_BRANCH -f profile=smoke` to exercise the fast Android profile, or use `profile=full` for every journey; iOS accepts the same profile input.
+Validate coverage selection and harness behavior with `bun test scripts/e2e/`. Dispatch `gh workflow run native-e2e-android.yml --ref YOUR_BRANCH -f profile=smoke` to exercise the fast Android profile, or use `profile=full` for every journey; iOS accepts the same profile input.
 
 ## Local execution
 
 The helpers require `SOLACE_E2E=1` and an absolute `SOLACE_E2E_DIR` whose final directory is `solace-e2e`. Use a new temporary directory. Do not share it with another run. Ports 4001, 55432, 58080 and 59000 must be free; macOS also uses SMTP port 2525 and Android uses the isolated emulator port 5580.
 
-Use the repository's pinned Bun, Node and Rust. Linux needs Podman, Android SDK tools and Java 21. macOS needs Xcode 26.6 with iOS 26.5, CocoaPods, Java 21 and Homebrew `postgresql@18`/Python 3.13. The workflow contains the reproducible setup sequence.
+Use the repository's pinned Bun, Node and Rust. Linux needs Podman, Android SDK tools and Java 21. macOS needs Xcode 26.6 with iOS 26.5, CocoaPods, Java 21 and Homebrew `postgresql@18`. The workflow contains the reproducible setup sequence.
 
 ```sh
 export SOLACE_E2E=1 APP_VARIANT=preview EXPO_NO_DOTENV=1
@@ -79,16 +79,16 @@ export EXPO_PUBLIC_API_URL=http://127.0.0.1:4001
 export EXPO_PUBLIC_APP_URL=http://localhost:4100
 export SOLACE_E2E_DIR="$(mktemp -d)/solace-e2e"
 cargo build -p xtask
-python3 scripts/e2e/services.py start
+bun run scripts/e2e/services.ts start
 ./target/debug/xtask e2e serve > "$SOLACE_E2E_DIR/private/backend.log" 2>&1 &
 echo "$!" > "$SOLACE_E2E_DIR/private/backend.pid"
-python3 scripts/e2e/services.py wait-api
+bun run scripts/e2e/services.ts wait-api
 ./target/debug/xtask e2e seed
-python3 scripts/e2e/build.py android
-python3 scripts/e2e/device.py android
-python3 scripts/e2e/run.py android
+bun run scripts/e2e/build.ts android
+bun run scripts/e2e/device.ts android
+bun run scripts/e2e/run.ts android
 ./target/debug/xtask e2e verify
-python3 scripts/e2e/services.py stop
+bun run scripts/e2e/services.ts stop
 ```
 
 Use `ios` for the three platform arguments on macOS. The server refuses non-loopback services and reads no developer `.env` overrides. Starting it recreates only `solace_test_e2e`. Cleanup stops owned API/device processes; local Linux shared test containers are retained. CI always cleans up, including after failures.
@@ -120,16 +120,16 @@ Build the web app against the loopback API first; the suite refuses a build whos
 ```sh
 export SOLACE_E2E=1 SOLACE_E2E_DIR="$(mktemp -d)/solace-e2e"
 cargo build -p xtask
-python3 scripts/e2e/services.py start
+bun run scripts/e2e/services.ts start
 ./target/debug/xtask e2e serve > "$SOLACE_E2E_DIR/private/backend.log" 2>&1 &
 echo "$!" > "$SOLACE_E2E_DIR/private/backend.pid"
-python3 scripts/e2e/services.py wait-api
+bun run scripts/e2e/services.ts wait-api
 ./target/debug/xtask e2e seed
 NEXT_PUBLIC_API_URL=http://localhost:4001 NEXT_PUBLIC_APP_URL=http://localhost:4100 NEXT_TELEMETRY_DISABLED=1 bun run build:web
 bunx playwright install --only-shell chromium
 bun run test:e2e:web
 ./target/debug/xtask e2e verify calendar
-python3 scripts/e2e/services.py stop
+bun run scripts/e2e/services.ts stop
 ```
 
 Playwright starts and stops `next start` itself. Mail provisions `journey@solace.test` in Stalwart, which refuses to adopt a mailbox left by an earlier run's account, so a second local run needs fresh test containers.

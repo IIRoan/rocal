@@ -80,14 +80,14 @@ jobs:
         run: bunx playwright install --with-deps --only-shell chromium
       - name: Start disposable Postgres, Stalwart and avatar storage
         shell: bash
-        run: python3 scripts/e2e/services.py start
+        run: bun run scripts/e2e/services.ts start
       - name: Start the real API and create the test accounts
         shell: bash
         run: |
           set -euo pipefail
           ./target/debug/xtask e2e serve > "$SOLACE_E2E_DIR/private/backend.log" 2>&1 &
           echo "$!" > "$SOLACE_E2E_DIR/private/backend.pid"
-          python3 scripts/e2e/services.py wait-api
+          bun run scripts/e2e/services.ts wait-api
           ./target/debug/xtask e2e seed
       - name: Run the web journeys
         run: bun run test:e2e:web
@@ -113,4 +113,4 @@ jobs:
       - name: Stop disposable services
         if: always()
         shell: bash
-        run: python3 scripts/e2e/services.py stop
+        run: bun run scripts/e2e/services.ts stop

@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { readEasUpdateTarget } from "./eas-build-profile";
-import { validateNativeBuildEnvironment } from "../packages/native-core/expo-config.cjs";
+import { validateNativeBuildEnvironment } from "../packages/native-core/expo-config";
 
 function usage(): never {
   console.error(

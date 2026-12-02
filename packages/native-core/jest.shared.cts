@@ -6,7 +6,7 @@ const nativeJestTransformIgnorePatterns = [
 function nativeJestModuleNameMapper(repoRoot) {
   const pkg = (name) => `${repoRoot}/packages/${name}/src`;
   return {
-    "^openpgp$": `${pkg("native-core")}/lib/openpgp-browser.js`,
+    "^openpgp$": `${pkg("native-core")}/lib/openpgp-browser.ts`,
     "^openpgp/dist/openpgp.min.mjs$": `${repoRoot}/node_modules/openpgp/dist/openpgp.min.mjs`,
     // Keep a single React instance; react-dom can nest an older copy.
     "^react$": `${repoRoot}/node_modules/react/index.js`,

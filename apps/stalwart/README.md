@@ -21,7 +21,7 @@ Solace runs the API, notifications worker and two Stalwart replicas on Zeabur OS
 - **Private JMAP.** The API and worker send the shared `STALWART_GATE_KEY` through the origin-restricted `StalwartGate`. Their pods map the compatibility hostname `stalwart-gate.railway.internal` to the local HAProxy sidecar on port 8081. The sidecars forward to `mail-live.solace-mail.svc.cluster.local:8081`. The hostname keeps the client origin check compatible.
 - **SMTP.** Public port 25 goes to HAProxy on each MX host and then directly over TCP to Stalwart with PROXY v2. Stalwart presents the STARTTLS certificate. The VPS runbook covers MX order, outbound relays and routine checks.
 
-The DATA stage runs the [SimpleLogin Sieve script](stalwart/sieve/solace-simplelogin.sieve). It strips incoming `X-Solace-*` markers and annotates DKIM-verified SimpleLogin forwards. `tests/test_simplelogin_sieve.py` keeps the script and the MTA plan in sync.
+The DATA stage runs the [SimpleLogin Sieve script](stalwart/sieve/solace-simplelogin.sieve). It strips incoming `X-Solace-*` markers and annotates DKIM-verified SimpleLogin forwards. `tests/simplelogin-sieve.test.mts` keeps the script and the MTA plan in sync.
 
 ## Configuration and rollout
 
