@@ -4,7 +4,7 @@ import { describe, expect, it } from "@jest/globals";
 
 const repoRoot = path.resolve(__dirname, "../../../..");
 const requireFromRoot = createRequire(path.join(repoRoot, "package.json"));
-const { findReactCompilerFailures } = requireFromRoot("./jest.react-compiler.cjs") as {
+const { findReactCompilerFailures } = requireFromRoot("./jest.react-compiler.cts") as {
   findReactCompilerFailures: (dirs: string[], root: string) => string[];
 };
 

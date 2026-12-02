@@ -1,6 +1,6 @@
 const path = require("path");
-const { createReactDedupeMapper } = require("../../jest.react-dedupe.cjs");
-const { REACT_COMPILER_JEST_OPTIONS } = require("../../jest.react-compiler.cjs");
+const { createReactDedupeMapper } = require("../../jest.react-dedupe.cts");
+const { REACT_COMPILER_JEST_OPTIONS } = require("../../jest.react-compiler.cts");
 
 const repoRoot = path.join(__dirname, "../..");
 
@@ -28,7 +28,7 @@ module.exports = {
   moduleFileExtensions: ["ts", "tsx", "js", "jsx", "json", "node"],
   moduleNameMapper: {
     ...createReactDedupeMapper(repoRoot),
-    "^\\./solace-mark\\.png$": path.join(repoRoot, "jest.image-mock.cjs"),
+    "^\\./solace-mark\\.png$": path.join(repoRoot, "jest.image-mock.cts"),
     "^@/lib/auth-client$": "<rootDir>/__tests__/mocks/auth-client.ts",
     "^\\.\\./auth-client$": "<rootDir>/__tests__/mocks/auth-client.ts",
     "^(\\.\\./)+lib/auth-client$": "<rootDir>/__tests__/mocks/auth-client.ts",
@@ -50,10 +50,10 @@ module.exports = {
     "^@workspace/runtime$": "<rootDir>/../../packages/runtime/src/index.ts",
     "^@workspace/runtime/(.*)$": "<rootDir>/../../packages/runtime/src/$1",
     "^@workspace/ui$": "<rootDir>/../../packages/ui/src/index.ts",
-    "^@workspace/ui/solace/theme\\.css$": "<rootDir>/__tests__/mocks/styleMock.js",
+    "^@workspace/ui/solace/theme\\.css$": "<rootDir>/__tests__/mocks/styleMock.ts",
     "^@workspace/ui/(.*)$": "<rootDir>/../../packages/ui/src/$1",
     "^(\\.{1,2}/.*)\\.js$": "$1",
-    "\\.css$": "<rootDir>/__tests__/mocks/styleMock.js",
-    "^motion/react$": "<rootDir>/__tests__/mocks/motion.js",
+    "\\.css$": "<rootDir>/__tests__/mocks/styleMock.ts",
+    "^motion/react$": "<rootDir>/__tests__/mocks/motion.ts",
   },
 };

@@ -4,11 +4,11 @@
   "type": "module",
   "private": true,
   "exports": {
-    "./base": "./base.js",
-    "./next-js": "./next.js",
-    "./react-doctor": "./react-doctor.js",
-    "./react-internal": "./react-internal.js",
-    "./safe-logging": "./safe-logging.js"
+    "./base": "./base.mts",
+    "./next-js": "./next.mts",
+    "./react-doctor": "./react-doctor.mts",
+    "./react-internal": "./react-internal.mts",
+    "./safe-logging": "./safe-logging.mts"
   },
   "devDependencies": {
     "@eslint/js": "^9.31.0",

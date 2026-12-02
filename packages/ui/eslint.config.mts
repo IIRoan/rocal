@@ -7,7 +7,7 @@ export default [
     ignores: ["coverage/**"],
   },
   {
-    files: ["jest.config.cjs"],
+    files: ["jest.config.cts"],
     rules: {
       "no-undef": "off",
     },

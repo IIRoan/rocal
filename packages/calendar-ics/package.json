@@ -5,8 +5,8 @@
   "private": true,
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "jest -c jest.config.cjs",
-    "test:coverage": "jest -c jest.config.cjs --coverage --runInBand"
+    "test": "jest -c jest.config.cts",
+    "test:coverage": "jest -c jest.config.cts --coverage --runInBand"
   },
   "dependencies": {
     "date-fns": "^4.4.0",

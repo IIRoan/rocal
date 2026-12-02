@@ -1,10 +1,4 @@
 apiVersion: v1
-kind: ServiceAccount
-metadata:
-  name: solace-tunnel-ingress
-  namespace: solace-mail
----
-apiVersion: v1
 kind: ConfigMap
 metadata:
   name: app-pg-ca

@@ -23,10 +23,10 @@
     "update:master": "bun run ./scripts/publish-update.ts production",
     "submit:ios": "eas submit --platform ios --profile production",
     "submit:android": "eas submit --platform android --profile production",
-    "lint": "eslint .",
+    "lint": "eslint --flag unstable_native_nodejs_ts_config .",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.jest.json",
-    "test": "jest -c jest.config.cjs",
-    "test:coverage": "jest -c jest.config.cjs --coverage",
+    "test": "jest -c jest.config.cts",
+    "test:coverage": "jest -c jest.config.cts --coverage",
     "android": "APP_VARIANT=development expo run:android",
     "ios": "APP_VARIANT=development expo run:ios"
   },

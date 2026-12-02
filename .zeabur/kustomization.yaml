@@ -9,6 +9,4 @@ resources:
   - solace-mail/public-certificate.yaml
   - solace-mail/app-postgres.yaml
   - solace-mail/app-database.yaml
-  - solace-mail/public-ingress.yaml
   - solace-mail/releases
-  - tunnels/solace
