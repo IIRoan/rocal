@@ -198,7 +198,10 @@ export function getMailSecurityNotice(input: MailSecurityNoticeInput): {
       isVerifiedMailSignature(input.signatureVerificationState)
         ? { kind: "unavailable" as const, reason: "history" as const }
         : undefined);
-    const trustNotice = getMailSenderTrustNotice(trust);
+    const trustNotice = getMailSenderTrustNotice(
+      trust,
+      input.signatureVerificationState,
+    );
     const signatureLabel = getMailSignatureVerificationLabel(
       input.signatureVerificationState ?? "not_signed",
       trust,
@@ -245,7 +248,7 @@ export function getMailSecurityNotice(input: MailSecurityNoticeInput): {
         tone: "plain",
       };
     }
-    const verified = isVerifiedMailSignature(input.signatureVerificationState);
+    const verified = input.signatureVerificationState === "verified";
     return {
       label:
         verified && trust

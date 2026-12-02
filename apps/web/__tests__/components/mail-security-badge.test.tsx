@@ -8,11 +8,11 @@ import { MailSecurityBadge } from "@/components/mail/message-reader/mail-securit
 jest.mock("@workspace/ui/lib/toast", () => ({ toast: { info: jest.fn(), error: jest.fn() } }));
 
 jest.mock("lucide-react", () => ({
-  Shield: () => null,
-  ShieldCheck: () => null,
-  ShieldAlert: () => null,
-  Lock: () => null,
-  Info: () => null,
+  Shield: () => <span data-icon="shield" />,
+  ShieldCheck: () => <span data-icon="shield-check" />,
+  ShieldAlert: () => <span data-icon="shield-alert" />,
+  Lock: () => <span data-icon="lock" />,
+  Info: () => <span data-icon="info" />,
 }));
 
 const mockReview = jest
@@ -29,8 +29,11 @@ jest.mock("@/lib/mail/mail-trust", () => ({
     mockReview(...args),
 }));
 jest.mock("@workspace/ui/solace", () => ({
-  DropdownPanel: ({ children }: { children: ReactNode }) => (
-    <div>{children}</div>
+  DropdownPanel: ({ trigger, children }: { trigger: ReactNode; children: ReactNode }) => (
+    <div>
+      {trigger}
+      {children}
+    </div>
   ),
 }));
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -99,7 +102,9 @@ it("opens explicit changed-sender review from the reader notice and does not cla
   );
   expect(container.textContent).toContain("Signature does not match saved key");
   expect(mockReview).not.toHaveBeenCalled();
-  const button = container.querySelector("button");
+  const button = Array.from(container.querySelectorAll("button")).find((item) =>
+    item.textContent?.includes("Review sender key"),
+  );
   if (!button) throw new Error("Sender review action missing");
   await act(async () => {
     button.click();
@@ -141,11 +146,11 @@ it.each([
 );
 
 it.each([
-  ["verified", { kind: "self" }, "PGP encrypted: signed with your local key", "Signature verified"],
-  ["verified_previous", { kind: "pinned" }, "PGP encrypted: signature matches previous saved key", "does not prove"],
-  ["verified_previous", { kind: "self" }, "PGP encrypted: signed with your previous local key", "does not prove"],
-  ["attached_key", { kind: "not_applicable" }, "PGP encrypted, signed with an unconfirmed key", "not who owns it"],
-] as const)("shows a %s signature as a quiet notice", (signatureVerificationState, senderKeyTrustState, label, detail) => {
+  ["verified", { kind: "self" }, "PGP encrypted: signed with your local key", "Signature verified", "shield-check"],
+  ["verified_previous", { kind: "pinned" }, "PGP encrypted: signature matches previous saved key", "does not prove", "shield"],
+  ["verified_previous", { kind: "self" }, "PGP encrypted: signed with your previous local key", "does not prove", "shield"],
+  ["attached_key", { kind: "not_applicable" }, "PGP encrypted, signed with an unconfirmed key", "not who owns it", "shield"],
+] as const)("shows a %s signature as a quiet notice", (signatureVerificationState, senderKeyTrustState, label, detail, icon) => {
   const container = document.createElement("div");
   const root = createRoot(container);
   act(() =>
@@ -159,6 +164,7 @@ it.each([
       />,
     ),
   );
+  expect(container.querySelector(`[data-icon="${icon}"]`)).not.toBeNull();
   expect(container.textContent).toContain(label);
   expect(container.textContent).toContain(detail);
   act(() => root.unmount());

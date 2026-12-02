@@ -140,6 +140,42 @@ describe("verifyMailMimeSignature", () => {
     expect(parseDecryptedMailContent(result.plaintext).text).toBe("Hello there  \r\nFrom here on");
   });
 
+  it("rejects hard-revoked previous keys even when backdated, and handles soft revocation without promoting to current", async () => {
+    const previous = await generate("sender@solace.test", new Date("2025-01-01T00:00:00Z"));
+    const revokeDate = new Date("2026-01-01T00:00:00Z");
+    const current = await generate("sender@solace.test", revokeDate);
+    const signed = signedParts(entity);
+    const signAt = async (date: Date) =>
+      openpgp.sign({
+        message: await openpgp.createMessage({ binary: new TextEncoder().encode(signed.signedText) }),
+        signingKeys: previous.privateKey,
+        detached: true,
+        date,
+      });
+    const backdated = await signAt(new Date("2025-06-01T00:00:00Z"));
+    const postRevoke = await signAt(new Date("2026-06-01T00:00:00Z"));
+    const compromised = await previous.privateKey.revoke(
+      { flag: openpgp.enums.reasonForRevocation.keyCompromised, string: "compromised" },
+      revokeDate,
+    );
+    const superseded = await previous.privateKey.revoke(
+      { flag: openpgp.enums.reasonForRevocation.keySuperseded, string: "rotated" },
+      revokeDate,
+    );
+    await expect(verifyMailMimeSignature({
+      signed: { ...signed, armoredSignature: backdated },
+      senderPublicKeyArmored: `${current.publicKeyArmored}\n${compromised.toPublic().armor()}`,
+    }, openpgp)).resolves.toBe("failed");
+    await expect(verifyMailMimeSignature({
+      signed: { ...signed, armoredSignature: postRevoke },
+      senderPublicKeyArmored: `${current.publicKeyArmored}\n${superseded.toPublic().armor()}`,
+    }, openpgp)).resolves.toBe("failed");
+    await expect(verifyMailMimeSignature({
+      signed: { ...signed, armoredSignature: backdated },
+      senderPublicKeyArmored: `${current.publicKeyArmored}\n${superseded.toPublic().armor()}`,
+    }, openpgp)).resolves.toBe("verified_previous");
+  });
+
   it("does not promote a previous key because the signature claims a date before rotation", async () => {
     const previous = await generate("sender@solace.test", new Date("2025-01-01T00:00:00Z"));
     const current = await generate("sender@solace.test", new Date("2026-01-01T00:00:00Z"));

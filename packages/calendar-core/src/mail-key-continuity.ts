@@ -272,13 +272,16 @@ export type MailSenderTrustNotice = {
 
 export function getMailSenderTrustNotice(
   state: MailSenderKeyTrustState | undefined,
+  signature?: PgpSignatureVerificationState,
 ): MailSenderTrustNotice | null {
+  const previousKey = signature === "verified_previous";
   switch (state?.kind) {
     case "key_changed":
       return {
         label: "Sender key changed",
-        description:
-          "The directory offers a different key. This message was checked against the previously saved key. Reading does not approve the replacement.",
+        description: previousKey
+          ? "The directory offers a different key. This message was checked against an older saved key. Reading does not approve the replacement."
+          : "The directory offers a different key. This message was checked against the previously saved key. Reading does not approve the replacement.",
         tone: "warning",
       };
     case "unpinned":
@@ -313,15 +316,17 @@ export function getMailSenderTrustNotice(
       if (state.reason === "local")
         return {
           label: "Local key-history protection unavailable",
-          description:
-          "The signature was checked with the saved key, but this device could not save or check its local history revision. After restarting, older server history cannot be checked against that unsaved revision.",
+          description: previousKey
+            ? "The signature was checked with a previous saved key, but this device could not save or check its local history revision. After restarting, older server history cannot be checked against that unsaved revision."
+            : "The signature was checked with the saved key, but this device could not save or check its local history revision. After restarting, older server history cannot be checked against that unsaved revision.",
           tone: "warning",
         };
       return state.reason === "directory"
         ? {
             label: "Sender key status unavailable",
-            description:
-              "The signature was checked with the saved key, but the current directory key could not be checked.",
+            description: previousKey
+              ? "The signature was checked with a previous saved key, but the current directory key could not be checked."
+              : "The signature was checked with the saved key, but the current directory key could not be checked.",
             tone: "warning",
           }
         : {
@@ -345,23 +350,27 @@ export function getMailSignatureVerificationLabel(
   if (signature === "unverified") return "Signature not verified";
   if (signature === "attached_key") return "Signed with a key attached to the message";
   if (!isVerifiedMailSignature(signature)) return null;
-  if (signature === "verified_previous")
-    return trust?.kind === "self"
+  const previous = signature === "verified_previous";
+  if (trust?.kind === "self")
+    return previous
       ? "Signed with your previous local key"
-      : "Signature matches previous saved key";
-  if (trust?.kind === "self") return "Signed with your local key";
+      : "Signed with your local key";
   if (trust?.kind === "key_changed")
-    return "Signature matches previous saved key";
+    return previous
+      ? "Signature matches an older saved key"
+      : "Signature matches previous saved key";
   if (
     trust?.kind === "pinned" ||
     (trust?.kind === "unavailable" && trust.reason !== "history")
   )
-    return "Signature matches saved key";
-  if (trust?.kind === "unpinned")
+    return previous
+      ? "Signature matches previous saved key"
+      : "Signature matches saved key";
+  if (!previous && trust?.kind === "unpinned")
     return "Signature matches the sender's published key";
   if (trust || MAIL_KEY_CONTINUITY_ENABLED)
     return "Earlier signature check, key history unconfirmed";
-  return "Signature verified";
+  return previous ? "Signed with a previous key" : "Signature verified";
 }
 
 export const mailSenderKeyTrustStateSchema = z.union([

@@ -15,7 +15,12 @@ const mail = {
 
 describe("mail encryption notices", () => {
   it("distinguishes a previous signing key without treating its claimed date as proof", () => {
-    for (const senderKeyTrustState of [{ kind: "pinned" }, { kind: "self" }, { kind: "unavailable", reason: "directory" }] as const) {
+    for (const senderKeyTrustState of [
+      { kind: "pinned" },
+      { kind: "self" },
+      { kind: "unavailable", reason: "directory" },
+      { kind: "unavailable", reason: "local" },
+    ] as const) {
       const notice = getMailSecurityNotice({
         ...mail,
         messageState: "pgp_mime",
@@ -24,7 +29,55 @@ describe("mail encryption notices", () => {
       });
       expect(notice.description).toContain("does not prove this message was sent before key rotation");
       expect(notice.description).toMatch(/previous (saved|local) key/);
+      expect(notice.description).not.toContain("checked with the saved key");
       expect(notice.label).not.toContain("& verified");
+    }
+  });
+
+  it("distinguishes an older rotated key from the current saved pin on key_changed", () => {
+    const changed = {
+      kind: "key_changed" as const,
+      oldFingerprint: "A".repeat(40),
+      newFingerprint: "B".repeat(40),
+    };
+    const current = getMailSecurityNotice({
+      ...mail,
+      messageState: "pgp_mime",
+      signatureVerificationState: "verified",
+      senderKeyTrustState: changed,
+    });
+    const previous = getMailSecurityNotice({
+      ...mail,
+      messageState: "pgp_mime",
+      signatureVerificationState: "verified_previous",
+      senderKeyTrustState: changed,
+    });
+    expect(current.description).toContain("Signature matches previous saved key.");
+    expect(previous.description).toContain("Signature matches an older saved key.");
+    expect(previous.description).toContain("checked against an older saved key");
+    expect(previous.description).toContain("does not prove this message was sent before key rotation");
+    expect(previous.tone).toBe("warning");
+  });
+
+  it("does not claim a previous saved key match when key history is unconfirmed", () => {
+    for (const senderKeyTrustState of [
+      undefined,
+      { kind: "unavailable", reason: "history" },
+      { kind: "missing" },
+      { kind: "rollback" },
+      { kind: "update_required" },
+      { kind: "unpinned" },
+      { kind: "not_applicable" },
+    ] as const) {
+      const notice = getMailSecurityNotice({
+        ...mail,
+        messageState: "pgp_mime",
+        signatureVerificationState: "verified_previous",
+        senderKeyTrustState,
+      });
+      expect(notice.description).toContain("Earlier signature check, key history unconfirmed.");
+      expect(notice.description).toContain("does not prove this message was sent before key rotation");
+      expect(notice.description).not.toContain("Signature matches previous saved key");
     }
   });
   it("does not treat a mailbox setting as proof that a plaintext message is encrypted", () => {

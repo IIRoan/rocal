@@ -8,7 +8,11 @@ import {
 } from "./mail-crypto";
 import type { UserKeyVault } from "./native-vault-crypto";
 import type { MailRuntime } from "./mail-runtime";
-import { resolveSenderVerificationKey, clearSenderKeyCache } from "./mail-sender-key";
+import {
+  decryptEncryptedMessage,
+  resolveSenderVerificationKey,
+  clearSenderKeyCache,
+} from "./mail-sender-key";
 import { StalwartJmapClient } from "./jmap-client";
 import { resolveMailServerPolicy, signOutgoingMailContent } from "@workspace/calendar-core";
 import * as openpgp from "openpgp";
@@ -84,7 +88,7 @@ jest.mock("./native-vault-crypto", () => ({
 }));
 jest.mock("./mail-password-cache", () => ({
   loadCachedPrivateKey: async () => mockCachedPrivateKey,
-  saveCachedPrivateKey: jest.fn(),
+  saveCachedPrivateKey: jest.fn(async () => undefined),
 }));
 
 const client = new StalwartJmapClient({
@@ -251,6 +255,87 @@ it("keeps old encrypted mail readable and distinguishes current, previous, revok
   for (const keys of [`${current.publicKey.armor()}\n${revoked}`, current.publicKey.armor()]) {
     expect(await decryptPgpMimeMessage(runtime, record.message.id, record.message.bodyStructure, keys)).toMatchObject({ signatureVerificationState: "failed", hasVerifiedSignature: false, plaintext: fixtures.expected.text });
   }
+});
+
+it("verifies own rotated mail with earlier vault keys as verified_previous without lending them to another sender", async () => {
+  clearVaultCache();
+  clearSenderKeyCache();
+  const sender = fixtures.keyFor("sender");
+  const rotated = await openpgp.generateKey({
+    type: "ecc",
+    curve: "curve25519Legacy",
+    userIDs: [{ email: sender.email }],
+    passphrase: "SYNTHETIC-secret",
+    format: "object",
+  });
+  const encryptedPrevious = await openpgp.encryptKey({
+    privateKey: await openpgp.readPrivateKey({ armoredKey: sender.privateKeyArmored }),
+    passphrase: "SYNTHETIC-secret",
+  });
+  mockVault = {
+    userId: "synthetic-user",
+    email: sender.email,
+    publicKeyArmored: rotated.publicKey.armor(),
+    publicKeyFingerprint: rotated.publicKey.getFingerprint().toUpperCase(),
+    encryptedPrivateKeyArmored: rotated.privateKey.armor(),
+    previousKeys: [{
+      publicKeyFingerprint: sender.fingerprint.toUpperCase(),
+      privateKeyArmored: encryptedPrevious.armor(),
+    }],
+    kdf: "argon2id",
+    kdfParams: { saltB64: "synthetic-salt", memoryKiB: 8192, iterations: 1, parallelism: 1 },
+    vaultVersion: 1,
+    createdAt: "2026-11-10T00:00:00.000Z",
+  };
+  mockCachedPrivateKey = "";
+  const ownRuntime: MailRuntime = {
+    ...runtime,
+    session: { ...runtime.session, username: sender.email },
+    config: { ...runtime.config, defaultDomain: "mime-probe-6e3bc9.solace.test" },
+  };
+  await ensureVaultLoaded(ownRuntime);
+  mockRecipientLookup.mockReset().mockResolvedValue({ publicKeyArmored: rotated.publicKey.armor() });
+  const record = fixtures.records.find((candidate) => candidate.name === "sender-structured");
+  if (!record) throw new Error("Own-message fixture missing");
+  mockCiphertext = fixtures.readCiphertext(record);
+
+  const historical = await decryptEncryptedMessage(ownRuntime, {
+    ...record.message,
+    from: [{ email: sender.email }],
+  });
+  expect(historical).toMatchObject({
+    signatureVerificationState: "verified_previous",
+    hasVerifiedSignature: true,
+    senderKeyTrustState: { kind: "self" },
+    plaintext: fixtures.expected.text,
+  });
+  expect(mockRecipientLookup).not.toHaveBeenCalled();
+
+  const currentSigned = await openpgp.encrypt({
+    message: await openpgp.createMessage({ text: "Current own signed mail" }),
+    encryptionKeys: rotated.publicKey,
+    signingKeys: await openpgp.decryptKey({ privateKey: rotated.privateKey, passphrase: "SYNTHETIC-secret" }),
+    format: "armored",
+  });
+  const fresh = await decryptEncryptedMessage(ownRuntime, {
+    id: "own-current-inline",
+    from: [{ email: sender.email }],
+    bodyValues: { text: { value: currentSigned } },
+    textBody: [{ partId: "text" }],
+  });
+  expect(fresh).toMatchObject({
+    signatureVerificationState: "verified",
+    hasVerifiedSignature: true,
+    senderKeyTrustState: { kind: "self" },
+    plaintext: "Current own signed mail",
+  });
+
+  const borrowed = await decryptEncryptedMessage(ownRuntime, {
+    ...record.message,
+    from: [{ email: fixtures.keyFor("unrelated").email }],
+  });
+  expect(mockRecipientLookup).toHaveBeenCalledTimes(1);
+  expect(borrowed.signatureVerificationState).toBe("failed");
 });
 
 it("verifies own primary and alias signatures locally despite a foreign directory key", async () => {
