@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability privately
+    url: https://github.com/IIRoan/rocal/security/policy
+    about: Follow the security policy instead of opening a public vulnerability report.
+  - name: Private account support
+    url: https://solace.onl/support
+    about: Keep account identities and private content out of the public issue tracker.

@@ -1,3 +1,5 @@
+GitHub issues and PRs follow [CONTRIBUTING.md](../../CONTRIBUTING.md) and root AGENTS §5: use native issue Type, Priority and Stage, relevant milestones and relationships, and one or two PR labels chosen by outcome. Keep metadata current and verify it after changes.
+
 Subscribed calendar names are sealed in the shared client. Background sealing sends the subscription's opaque `nameRevision` as `expectedNameRevision`; the API compares it under row locks so a newer rename wins, and database triggers discard search tokens from older API instances during deployment.
 
 Auth uses rolling 14-day app and passkey sessions; Better Auth checks hourly and on focus/reconnect, with renewal cookies forwarded by the API.

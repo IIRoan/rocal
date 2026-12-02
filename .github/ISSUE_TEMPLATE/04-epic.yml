@@ -1,0 +1,34 @@
+name: Epic
+description: Plan a larger outcome through linked native sub-issues.
+type: Epic
+body:
+  - type: markdown
+    attributes:
+      value: "After creation, add delivery issues through GitHub's sub-issues control. Keep account lists and user information out of plans and rollout reports."
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Outcome
+      description: Describe the user or engineering outcome this epic delivers.
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope and exclusions
+    validations:
+      required: true
+  - type: textarea
+    id: work
+    attributes:
+      label: Delivery breakdown
+      description: Outline the sub-issues to create or link. Each should have its own acceptance criteria.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Completion and rollout gates
+      description: State how the whole outcome is verified, including deployment, compatibility and recovery where applicable.
+    validations:
+      required: true

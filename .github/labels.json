@@ -1,0 +1,32 @@
+[
+  {
+    "name": "feature",
+    "color": "0e8a16",
+    "description": "A new capability or workflow."
+  },
+  {
+    "name": "improvement",
+    "color": "a2eeef",
+    "description": "Improve existing behavior, performance or usability."
+  },
+  {
+    "name": "bug",
+    "color": "d73a4a",
+    "description": "Fix broken or incorrect behavior."
+  },
+  {
+    "name": "maintenance",
+    "color": "6a737d",
+    "description": "Routine dependency updates, mechanical refactoring or cleanup."
+  },
+  {
+    "name": "documentation",
+    "color": "0075ca",
+    "description": "Documentation or contributor guidance."
+  },
+  {
+    "name": "security",
+    "color": "b60205",
+    "description": "Agreed public hardening; report vulnerabilities privately."
+  }
+]

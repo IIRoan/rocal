@@ -1,0 +1,32 @@
+name: Improvement
+description: Improve an existing experience, performance or accessibility.
+type: Improvement
+body:
+  - type: markdown
+    attributes:
+      value: "Describe behavior using invented data. Remove user information from screenshots and measurements."
+  - type: textarea
+    id: current
+    attributes:
+      label: Current behavior
+    validations:
+      required: true
+  - type: textarea
+    id: improvement
+    attributes:
+      label: Desired improvement
+      description: Explain the benefit and affected workflow.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: How we will verify it
+      description: Give concrete behavior, measurements or accessibility outcomes.
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope and constraints
+      description: Include relevant platform, privacy and backward compatibility constraints.
