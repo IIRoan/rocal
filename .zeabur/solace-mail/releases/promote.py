@@ -13,6 +13,7 @@ from urllib.request import Request, urlopen
 GITOPS = "/api/v1/namespaces/solace-gitops/configmaps/"
 BUILDS = "/apis/builder.zeabur.com/v1alpha1/namespaces/solace-mail/builds/"
 DEPLOYMENTS = "/apis/apps/v1/namespaces/solace-mail/deployments/"
+FRONTEND = "/apis/apps/v1/namespaces/solace-mail/statefulsets/solace-web"
 SOURCE = "/apis/source.toolkit.fluxcd.io/v1/namespaces/solace-gitops/gitrepositories/solace-release-requests"
 ARTIFACT_ROOT = "gitrepository/solace-gitops/solace-release-requests/"
 ARTIFACT_PATH = re.compile(ARTIFACT_ROOT + r"[a-f0-9]{40}\.tar\.gz")
@@ -34,7 +35,8 @@ def kube(path, patch=None):
         f"https://{host}:{os.environ['KUBERNETES_SERVICE_PORT_HTTPS']}{path}",
         data=json.dumps(patch).encode() if patch is not None else None,
         method="PATCH" if patch is not None else "GET",
-        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/merge-patch+json"},
+        headers={"Authorization": f"Bearer {token}", "Content-Type":
+                 "application/json-patch+json" if isinstance(patch, list) else "application/merge-patch+json"},
     )
     with urlopen(request, context=context, timeout=15) as response:
         return json.load(response)
@@ -79,6 +81,8 @@ def ready(deployment, container, image):
 
 
 def candidate(api, component, revision):
+    if component in IMAGES:
+        return None
     if not revision:
         return None
     if not REVISION.fullmatch(revision):
@@ -105,6 +109,63 @@ def candidate(api, component, revision):
     if not separator or not DIGEST.fullmatch(digest) or repository != f"zot.zot.svc:5000/solace-mail/{component}":
         raise ValueError("Builder returned an unexpected image reference")
     return repository + "@" + digest
+
+
+def native_image(build, component, revision):
+    status = build.get("status", {})
+    if (build["spec"].get("suspend")
+            or build["spec"]["source"]["git"]["ref"] != "refs/heads/master"
+            or status.get("observedGeneration") != build["metadata"]["generation"]
+            or status.get("remoteRevision") != revision
+            or status.get("latestRevision") != revision
+            or not any(c["type"] == "Ready" and c["status"] == "True"
+                       for c in status.get("conditions", []))):
+        return None
+    image = status.get("latestImage", "")
+    repository = f"zot.zot.svc:5000/solace-mail/{component}"
+    if not re.fullmatch(re.escape(repository) + r"(?::[\w.-]+)?@sha256:[a-f0-9]{64}", image):
+        raise ValueError("Builder returned an unexpected native image reference")
+    return image
+
+
+def image_references(image):
+    reference, _, digest = image.rpartition("@")
+    repository = reference.rsplit("/", 1)[0] + "/" + reference.rsplit("/", 1)[1].split(":")[0]
+    return {image, reference, repository + "@" + digest}
+
+
+def promote_frontend(api=kube):
+    build = api(BUILDS + "frontend")
+    revision = build.get("status", {}).get("remoteRevision", "")
+    if not REVISION.fullmatch(revision):
+        return
+    image = native_image(build, "frontend", revision)
+    if not image:
+        return
+    frontend = api(FRONTEND)
+    if deployed_image(frontend, "frontend") in image_references(image):
+        return
+    if build["spec"].get("notify") or frontend["metadata"].get("annotations", {}).get("keel.sh/policy"):
+        raise ValueError("Frontend deployment must be delegated to the release controller")
+    for component, (_, deployment, container) in IMAGES.items():
+        backend_image = native_image(api(BUILDS + component), component, revision)
+        backend = api(DEPLOYMENTS + deployment)
+        status = backend.get("status", {})
+        deployed = deployed_image(backend, container)
+        if (not backend_image or deployed not in image_references(backend_image)
+                or not ready(backend, container, deployed)
+                or any(status.get(field, 0) != backend["spec"]["replicas"]
+                       for field in ("replicas", "readyReplicas"))
+                or status.get("terminatingReplicas", 0)):
+            print(f"Frontend {revision[:12]} waits for {component} rollout", flush=True)
+            return
+    containers = frontend["spec"]["template"]["spec"]["containers"]
+    index = next(i for i, container in enumerate(containers) if container["name"] == "frontend")
+    api(FRONTEND, [
+        {"op": "test", "path": "/metadata/resourceVersion", "value": frontend["metadata"]["resourceVersion"]},
+        {"op": "replace", "path": f"/spec/template/spec/containers/{index}/image", "value": image},
+    ])
+    print(f"Released frontend {revision[:12]} after both backend rollouts", flush=True)
 
 
 def promote(api=kube, requests_from=read_requests):
@@ -151,4 +212,5 @@ def promote(api=kube, requests_from=read_requests):
 
 
 if __name__ == "__main__":
+    promote_frontend()
     promote()

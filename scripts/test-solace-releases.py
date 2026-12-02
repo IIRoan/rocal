@@ -1,6 +1,7 @@
 """Regression checks for selective builds and staged mail rollout."""
 
 import hashlib
+from copy import deepcopy
 import importlib.util
 from io import BytesIO
 import json
@@ -125,20 +126,19 @@ class SelectiveReleaseTests(unittest.TestCase):
         return [patch["data"] for path, patch in self.reconcile(*args, **kwargs)
                 if path == controller.GITOPS + "solace-release-images"]
 
-    def test_only_requested_image_is_promoted(self):
-        self.assertEqual(self.promoted({"api": REVISION}, builds={"api": build("api")}),
-                         [{API: image("api")}])
+    def test_native_backend_builds_remain_owned_by_zeabur(self):
+        self.assertEqual(self.reconcile({"api": REVISION, "notifications": REVISION}), [])
         self.assertEqual(self.reconcile({}), [])
 
     def test_old_build_status_cannot_be_promoted(self):
-        for result in (build("api", revision="b" * 40), build("api", observed_generation=1)):
-            self.assertEqual(self.reconcile({"api": REVISION}, builds={"api": result}), [])
+        for result in (build("stalwart", revision="b" * 40), build("stalwart", observed_generation=1)):
+            self.assertEqual(self.reconcile({"stalwart": REVISION}, builds={"stalwart": result}), [])
 
     def test_reconciler_requests_the_exact_tag(self):
-        current = build("api")
+        current = build("stalwart")
         current["spec"]["suspend"] = True
-        self.assertEqual(self.reconcile({"api": REVISION}, builds={"api": current}), [
-            (controller.BUILDS + "api", {
+        self.assertEqual(self.reconcile({"stalwart": REVISION}, builds={"stalwart": current}), [
+            (controller.BUILDS + "stalwart", {
                 "metadata": {"resourceVersion": "7"},
                 "spec": {"suspend": False, "source": {"git": {"ref": "refs/tags/solace-build-" + REVISION}}},
             }),
@@ -154,6 +154,100 @@ class SelectiveReleaseTests(unittest.TestCase):
         self.assertEqual(self.promoted(requests, builds=builds, b_healthy=False), [])
         self.assertEqual(self.promoted(requests, pins={**PINS, A: image("stalwart", "2")}, builds=builds,
                                       a_healthy=False), [{A: image("stalwart")}])
+
+
+class FrontendReleaseTests(unittest.TestCase):
+    def setUp(self):
+        self.resources = {}
+        self.writes = []
+        for component in ("api", "notifications", "frontend"):
+            result = build(component)
+            result["spec"]["source"]["git"]["ref"] = "refs/heads/master"
+            result["status"]["remoteRevision"] = REVISION
+            result["status"]["latestImage"] = image(component).replace("@", ":master-123-aaaaaaa@")
+            self.resources[controller.BUILDS + component] = result
+        for component, (_, deployment, container) in controller.IMAGES.items():
+            result = replica(self.resources[controller.BUILDS + component]["status"]["latestImage"].split("@")[0])
+            result["spec"]["template"]["spec"]["containers"][0]["name"] = container
+            result["status"].update(replicas=1, readyReplicas=1)
+            self.resources[controller.DEPLOYMENTS + deployment] = result
+        self.resources[controller.FRONTEND] = {
+            "metadata": {"resourceVersion": "17"},
+            "spec": {"template": {"spec": {"containers": [{"name": "frontend", "image": image("frontend", "0")}]}}},
+        }
+
+    def kube(self, path, patch=None):
+        if patch is None:
+            return self.resources[path]
+        self.writes.append((path, patch))
+
+    def test_promotes_only_frontend_image_after_matching_backend_rollouts(self):
+        controller.promote_frontend(self.kube)
+        self.assertEqual(self.writes, [(controller.FRONTEND, [
+            {"op": "test", "path": "/metadata/resourceVersion", "value": "17"},
+            {"op": "replace", "path": "/spec/template/spec/containers/0/image",
+             "value": self.resources[controller.BUILDS + "frontend"]["status"]["latestImage"]},
+        ])])
+
+    def test_old_failed_or_superseded_build_cannot_release_frontend(self):
+        original = deepcopy(self.resources)
+        for component in ("frontend", "api", "notifications"):
+            for key, value in (("latestRevision", "b" * 40), ("remoteRevision", "b" * 40),
+                               ("observedGeneration", 1), ("conditions", [])):
+                with self.subTest(component=component, key=key):
+                    self.resources = deepcopy(original)
+                    self.resources[controller.BUILDS + component]["status"][key] = value
+                    controller.promote_frontend(self.kube)
+                    self.assertEqual(self.writes, [])
+
+    def test_waits_for_every_backend_replica_and_generation(self):
+        original = deepcopy(self.resources)
+        for deployment in ("solace-api", "notifications"):
+            for key, value in (("observedGeneration", 0), ("availableReplicas", 0),
+                               ("updatedReplicas", 0), ("readyReplicas", 0),
+                               ("replicas", 2), ("terminatingReplicas", 1), ("conditions", [])):
+                with self.subTest(deployment=deployment, key=key):
+                    self.resources = deepcopy(original)
+                    self.resources[controller.DEPLOYMENTS + deployment]["status"][key] = value
+                    controller.promote_frontend(self.kube)
+                    self.assertEqual(self.writes, [])
+
+    def test_healthy_old_backend_image_does_not_pass(self):
+        original = deepcopy(self.resources)
+        for deployment in ("solace-api", "notifications"):
+            self.resources = deepcopy(original)
+            self.resources[controller.DEPLOYMENTS + deployment]["spec"]["template"]["spec"]["containers"][0]["image"] = image("api", "0")
+            controller.promote_frontend(self.kube)
+            self.assertEqual(self.writes, [])
+
+    def test_current_frontend_is_not_restarted(self):
+        self.resources[controller.FRONTEND]["spec"]["template"]["spec"]["containers"][0]["image"] = image("frontend")
+        controller.promote_frontend(self.kube)
+        self.assertEqual(self.writes, [])
+
+    def test_rejects_images_from_other_repositories(self):
+        self.resources[controller.BUILDS + "frontend"]["status"]["latestImage"] = image("api")
+        with self.assertRaisesRegex(ValueError, "unexpected native image"):
+            controller.promote_frontend(self.kube)
+        self.assertEqual(self.writes, [])
+
+    def test_refuses_competing_keel_deployment(self):
+        self.resources[controller.FRONTEND]["metadata"]["annotations"] = {"keel.sh/policy": "force"}
+        with self.assertRaisesRegex(ValueError, "delegated"):
+            controller.promote_frontend(self.kube)
+        self.assertEqual(self.writes, [])
+
+    def test_suspended_or_retargeted_build_blocks_frontend(self):
+        original = deepcopy(self.resources)
+        for component in ("frontend", "api", "notifications"):
+            self.resources = deepcopy(original)
+            self.resources[controller.BUILDS + component]["spec"]["suspend"] = True
+            controller.promote_frontend(self.kube)
+            self.assertEqual(self.writes, [])
+            self.resources[controller.BUILDS + component]["spec"]["suspend"] = False
+            self.resources[controller.BUILDS + component]["spec"]["source"]["git"]["ref"] = "refs/heads/other"
+            controller.promote_frontend(self.kube)
+            self.assertEqual(self.writes, [])
 
 
 if __name__ == "__main__":

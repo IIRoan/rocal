@@ -20,7 +20,15 @@ metadata:
 rules:
   - apiGroups: [builder.zeabur.com]
     resources: [builds]
-    resourceNames: [api, notifications, stalwart]
+    resourceNames: [stalwart]
+    verbs: [get, patch]
+  - apiGroups: [builder.zeabur.com]
+    resources: [builds]
+    resourceNames: [api, notifications, frontend]
+    verbs: [get]
+  - apiGroups: [apps]
+    resources: [statefulsets]
+    resourceNames: [solace-web]
     verbs: [get, patch]
   - apiGroups: [apps]
     resources: [deployments]
@@ -89,12 +97,18 @@ metadata:
 spec:
   builderRef: dockerfile
   concurrency: Replace
-  suspend: true
+  suspend: false
+  triggers:
+    pollInterval: 1m
+  notify:
+    - type: keel
+      url: http://keel.keel.svc.cluster.local:9300/v1/webhooks/native
   source:
+    type: git
+    dockerfile: apps/backend/Dockerfile
     git:
       url: https://github.com/IIRoan/rocal.git
-      ref: master
-      dockerfile: apps/backend/Dockerfile
+      ref: refs/heads/master
 ---
 apiVersion: builder.zeabur.com/v1alpha1
 kind: Build
@@ -104,12 +118,37 @@ metadata:
 spec:
   builderRef: dockerfile
   concurrency: Replace
-  suspend: true
+  suspend: false
+  triggers:
+    pollInterval: 1m
+  notify:
+    - type: keel
+      url: http://keel.keel.svc.cluster.local:9300/v1/webhooks/native
   source:
+    type: git
+    dockerfile: apps/notifications/Dockerfile
     git:
       url: https://github.com/IIRoan/rocal.git
-      ref: master
-      dockerfile: apps/notifications/Dockerfile
+      ref: refs/heads/master
+---
+apiVersion: builder.zeabur.com/v1alpha1
+kind: Build
+metadata:
+  name: frontend
+  namespace: solace-mail
+spec:
+  builderRef: dockerfile
+  concurrency: Replace
+  suspend: false
+  triggers:
+    pollInterval: 1m
+  notify: []
+  source:
+    type: git
+    dockerfile: apps/web/Dockerfile
+    git:
+      url: https://github.com/IIRoan/rocal.git
+      ref: refs/heads/master
 ---
 apiVersion: builder.zeabur.com/v1alpha1
 kind: Build
