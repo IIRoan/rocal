@@ -4,4 +4,4 @@ Preferred-Languages: en
 Canonical: https://solace.onl/.well-known/security.txt
 Canonical: https://api.solace.onl/.well-known/security.txt
 Canonical: https://mail.solace.onl/.well-known/security.txt
-Policy: https://github.com/IIRoan/rocal/blob/master/SECURITY.md
+Policy: https://github.com/IIRoan/solace/blob/master/SECURITY.md
