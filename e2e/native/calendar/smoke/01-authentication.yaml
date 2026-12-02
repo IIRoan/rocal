@@ -1,0 +1,14 @@
+appId: ${APP_ID}
+---
+- launchApp:
+    clearState: true
+    clearKeychain: true
+    permissions:
+      notifications: allow
+- extendedWaitUntil:
+    visible: Welcome back
+    timeout: 120000
+- runFlow: ../../common/sign-in.yaml
+- runFlow: ../../common/open-app.yaml
+- assertNotVisible: Welcome back
+- takeScreenshot: ${SCREENSHOT_DIR}/smoke-authenticated-and-restored

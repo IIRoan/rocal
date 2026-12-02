@@ -1,4 +1,5 @@
 import React, { useRef, useState } from "react";
+import { Platform } from "react-native";
 import { CATEGORY_NAME_MAX_LENGTH, validateCategoryName, type EventColor } from "@workspace/calendar-core";
 import { useSheetPageNavigator } from "@workspace/native-core/components/sheet/SheetPageStack";
 import {
@@ -39,7 +40,8 @@ export function CategoryCreatePage() {
               setNameError(undefined);
             }}
             placeholder="Category name"
-            autoFocus
+            // Android focuses by touch after the drawer page has entered.
+            autoFocus={Platform.OS !== "android"}
             maxLength={CATEGORY_NAME_MAX_LENGTH}
             returnKeyType="done"
             onSubmitEditing={handleCreate}

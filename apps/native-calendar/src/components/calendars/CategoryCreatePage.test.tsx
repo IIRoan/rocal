@@ -2,10 +2,11 @@
 
 import React, { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import type { TextInputProps } from "react-native";
+import { Platform, type TextInputProps } from "react-native";
 import { CategoryCreatePage } from "./CategoryCreatePage";
 
 const mockMutate = jest.fn();
+jest.mock("react-native", () => ({ Platform: { OS: "android" } }));
 let mockField: TextInputProps | undefined;
 let mockCreate: (() => void) | undefined;
 
@@ -43,6 +44,7 @@ let root: Root;
 afterEach(() => {
   act(() => root.unmount());
   mockMutate.mockClear();
+  jest.restoreAllMocks();
 });
 
 it("leaves the name field uncontrolled and still creates with what was typed", () => {
@@ -51,9 +53,17 @@ it("leaves the name field uncontrolled and still creates with what was typed", (
 
   expect(mockField).toBeDefined();
   expect(mockField).not.toHaveProperty("value");
+  expect(mockField?.autoFocus).toBe(false);
 
   act(() => mockField?.onChangeText?.("Travel"));
   act(() => mockCreate?.());
 
   expect(mockMutate).toHaveBeenCalledWith({ name: "Travel", color: "blue" }, expect.anything());
+});
+
+it("keeps autofocus on iOS", () => {
+  jest.replaceProperty(Platform, "OS", "ios");
+  root = createRoot(document.createElement("div"));
+  act(() => root.render(<CategoryCreatePage />));
+  expect(mockField?.autoFocus).toBe(true);
 });
