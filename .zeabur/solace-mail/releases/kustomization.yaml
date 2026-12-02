@@ -8,3 +8,5 @@ configMapGenerator:
     files: [promote.mts]
     options:
       immutable: true
+      annotations:
+        kustomize.toolkit.fluxcd.io/substitute: disabled
