@@ -1,0 +1,245 @@
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { get, type IncomingMessage } from "node:http";
+import { request } from "node:https";
+import { json } from "node:stream/consumers";
+
+export const GITOPS = "/api/v1/namespaces/solace-gitops/configmaps/";
+export const BUILDS = "/apis/builder.zeabur.com/v1alpha1/namespaces/solace-mail/builds/";
+export const DEPLOYMENTS = "/apis/apps/v1/namespaces/solace-mail/deployments/";
+export const FRONTEND = "/apis/apps/v1/namespaces/solace-mail/statefulsets/solace-web";
+export const SOURCE = "/apis/source.toolkit.fluxcd.io/v1/namespaces/solace-gitops/gitrepositories/solace-release-requests";
+export const ARTIFACT_ROOT = "gitrepository/solace-gitops/solace-release-requests/";
+const ARTIFACT_PATH = new RegExp(`^${ARTIFACT_ROOT}[a-f0-9]{40}\\.tar\\.gz$`);
+const MAX_ARTIFACT_SIZE = 64 * 1024;
+const REVISION = /^[a-f0-9]{40}$/;
+const DIGEST = /^sha256:[a-f0-9]{64}$/;
+export const IMAGES = {
+  api: ["SOLACE_API_IMAGE", "solace-api", "api"],
+  notifications: ["SOLACE_NOTIFICATIONS_IMAGE", "notifications", "worker"],
+} as const;
+const A = "SOLACE_STALWART_A_IMAGE";
+const B = "SOLACE_STALWART_B_IMAGE";
+
+export type Kubernetes = <T>(path: string, patch?: object) => Promise<T>;
+type Conditions = { type: string; status: string }[];
+type Metadata = { resourceVersion: string; generation?: number; annotations?: Record<string, string> };
+export type Build = {
+  metadata: Metadata;
+  spec: { suspend?: boolean; notify?: unknown[]; source: { git: { ref: string } } };
+  status?: { observedGeneration?: number; latestRevision?: string; remoteRevision?: string; latestImage?: string; conditions?: Conditions };
+};
+export type Workload = {
+  metadata: Metadata;
+  spec: { replicas?: number; template: { spec: { containers: { name: string; image: string }[] } } };
+  status?: {
+    observedGeneration?: number; availableReplicas?: number; updatedReplicas?: number; readyReplicas?: number;
+    replicas?: number; terminatingReplicas?: number; conditions?: Conditions;
+  };
+};
+type Requests = Record<string, string>;
+
+function kubeClient(): Kubernetes {
+  const credentials = "/var/run/secrets/kubernetes.io/serviceaccount";
+  const ca = readFileSync(`${credentials}/ca.crt`);
+  const token = readFileSync(`${credentials}/token`, "utf8").trim();
+  return async <T,>(path: string, patch?: object) => {
+    const response = await new Promise<IncomingMessage>((resolve, reject) => {
+      const call = request(new URL(path, "https://kubernetes.default.svc"), {
+        ca,
+        method: patch ? "PATCH" : "GET",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": Array.isArray(patch) ? "application/json-patch+json" : "application/merge-patch+json",
+        },
+        signal: AbortSignal.timeout(15000),
+      }, resolve);
+      call.on("error", reject).end(patch ? JSON.stringify(patch) : undefined);
+    });
+    if (response.statusCode !== 200) {
+      response.resume();
+      throw Error(`Kubernetes request failed (${response.statusCode})`);
+    }
+    return await json(response) as T;
+  };
+}
+
+async function downloadArtifact(url: string) {
+  const response = await new Promise<IncomingMessage>((resolve, reject) => {
+    get(url, { signal: AbortSignal.timeout(10000) }, resolve).on("error", reject);
+  });
+  if (response.statusCode !== 200) {
+    response.resume();
+    throw Error(`Flux artifact request failed (${response.statusCode})`);
+  }
+  const chunks: Buffer[] = [];
+  let bytes = 0;
+  for await (const chunk of response) {
+    bytes += chunk.length;
+    if (bytes > MAX_ARTIFACT_SIZE) throw Error("Flux release artifact is too large");
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
+export async function readRequests(api: Kubernetes, download: (url: string) => Promise<Buffer> = downloadArtifact): Promise<Requests> {
+  const { status } = await api<{ status?: { artifact?: { path: string; size: number; digest: string } } }>(SOURCE);
+  const artifact = status?.artifact;
+  if (!artifact) return {};
+  if (!ARTIFACT_PATH.test(artifact.path) || !Number.isSafeInteger(artifact.size) || artifact.size > MAX_ARTIFACT_SIZE) {
+    throw Error("Flux returned an unexpected release artifact");
+  }
+  const archive = await download(`http://source-controller.solace-gitops.svc.cluster.local./${artifact.path}`);
+  const digest = `sha256:${createHash("sha256").update(archive).digest("hex")}`;
+  if (archive.length > MAX_ARTIFACT_SIZE || digest !== artifact.digest) {
+    throw Error("Flux release artifact failed its integrity check");
+  }
+  const options = { input: archive, maxBuffer: 4096, timeout: 5000 };
+  const listing = execFileSync("tar", ["-tvzf", "-", "--", "requests.json"], options).toString();
+  if (!/^-[^\n]*\n$/.test(listing)) throw Error("Flux release request is not a single regular file");
+  const body = execFileSync("tar", ["-xOzf", "-", "--", "requests.json"], options);
+  const { data } = JSON.parse(body.toString()) as { data: Requests };
+  if (!data || typeof data !== "object" || Array.isArray(data) || Object.values(data).some((value) => typeof value !== "string")) {
+    throw Error("Flux release request is not a revision map");
+  }
+  return data;
+}
+
+function deployedImage(workload: Workload, container: string) {
+  const image = workload.spec.template.spec.containers.find(({ name }) => name === container)?.image;
+  if (!image) throw Error(`Release workload has no ${container} image`);
+  return image;
+}
+
+function ready(workload: Workload, container: string, image: string) {
+  const status = workload.status ?? {};
+  const replicas = workload.spec.replicas ?? 0;
+  return deployedImage(workload, container) === image &&
+    status.observedGeneration === workload.metadata.generation && replicas > 0 &&
+    status.availableReplicas === replicas && status.updatedReplicas === replicas &&
+    status.conditions?.some(({ type, status }) => type === "Available" && status === "True");
+}
+
+function imageRepository(reference: string) {
+  const colon = reference.lastIndexOf(":");
+  return colon > reference.lastIndexOf("/") ? reference.slice(0, colon) : reference;
+}
+
+async function candidate(api: Kubernetes, revision?: string) {
+  if (!revision) return;
+  if (!REVISION.test(revision)) throw Error("Release request has an invalid Git revision");
+  const path = `${BUILDS}stalwart`;
+  const build = await api<Build>(path);
+  const ref = `refs/tags/solace-build-${revision}`;
+  if (build.spec.suspend || build.spec.source.git.ref !== ref) {
+    await api(path, {
+      metadata: { resourceVersion: build.metadata.resourceVersion },
+      spec: { suspend: false, source: { git: { ref } } },
+    });
+    console.info(`Requested stalwart at ${revision.slice(0, 12)}`);
+    return;
+  }
+  const status = build.status ?? {};
+  if (status.observedGeneration !== build.metadata.generation || status.latestRevision !== revision ||
+      !status.conditions?.some(({ type, status }) => type === "Ready" && status === "True")) return;
+  const [refWithTag, digest, extra] = (status.latestImage ?? "").split("@");
+  const repository = imageRepository(refWithTag);
+  if (extra !== undefined || !DIGEST.test(digest) || repository !== "zot.zot.svc:5000/solace-mail/stalwart") {
+    throw Error("Builder returned an unexpected image reference");
+  }
+  return `${repository}@${digest}`;
+}
+
+function nativeImage(build: Build, component: string, revision: string) {
+  const status = build.status ?? {};
+  if (build.spec.suspend || build.spec.source.git.ref !== "refs/heads/master" ||
+      status.observedGeneration !== build.metadata.generation || status.remoteRevision !== revision ||
+      status.latestRevision !== revision || !status.conditions?.some(({ type, status }) => type === "Ready" && status === "True")) return;
+  const image = status.latestImage ?? "";
+  const repository = `zot.zot.svc:5000/solace-mail/${component}`;
+  if (!image.startsWith(repository) || !/^(?::[\w.-]+)?@sha256:[a-f0-9]{64}$/.test(image.slice(repository.length))) {
+    throw Error("Builder returned an unexpected native image reference");
+  }
+  return image;
+}
+
+function imageReferences(image: string) {
+  const [tag, digest] = image.split("@");
+  return [image, tag, `${imageRepository(tag)}@${digest}`];
+}
+
+export async function promoteFrontend(api: Kubernetes) {
+  const build = await api<Build>(`${BUILDS}frontend`);
+  const revision = build.status?.remoteRevision ?? "";
+  if (!REVISION.test(revision)) return;
+  const image = nativeImage(build, "frontend", revision);
+  if (!image) return;
+  const frontend = await api<Workload>(FRONTEND);
+  if (imageReferences(image).includes(deployedImage(frontend, "frontend"))) return;
+  const annotations = frontend.metadata.annotations ?? {};
+  if (build.spec.notify?.length || annotations["keel.sh/policy"]) {
+    throw Error("Frontend deployment must be delegated to the release controller");
+  }
+  const release: Record<string, string> = { revision, frontend: image };
+  for (const [component, [, deployment, container]] of Object.entries(IMAGES)) {
+    const backendImage = nativeImage(await api<Build>(`${BUILDS}${component}`), component, revision);
+    const backend = await api<Workload>(`${DEPLOYMENTS}${deployment}`);
+    const status = backend.status ?? {};
+    const deployed = deployedImage(backend, container);
+    if (!backendImage || !imageReferences(backendImage).includes(deployed) || !ready(backend, container, deployed) ||
+        status.replicas !== backend.spec.replicas || status.readyReplicas !== backend.spec.replicas ||
+        (status.terminatingReplicas ?? 0) > 0) {
+      console.info(`Frontend ${revision.slice(0, 12)} waits for ${component} rollout`);
+      return;
+    }
+    release[component] = deployed;
+  }
+  const index = frontend.spec.template.spec.containers.findIndex(({ name }) => name === "frontend");
+  await api(FRONTEND, [
+    { op: "test", path: "/metadata/resourceVersion", value: frontend.metadata.resourceVersion },
+    { op: "replace", path: `/spec/template/spec/containers/${index}/image`, value: image },
+    { op: "add", path: "/metadata/annotations", value: { ...annotations, "solace.onl/release": JSON.stringify(release) } },
+  ]);
+  console.info(`Released frontend ${revision.slice(0, 12)} after both backend rollouts`);
+}
+
+export async function promote(api: Kubernetes, getRequests = readRequests) {
+  const requests = await getRequests(api);
+  const path = `${GITOPS}solace-release-images`;
+  const current = await api<{ metadata: Metadata; data?: Record<string, string> }>(path);
+  const pins = current.data ?? {};
+  const write = (data: Record<string, string>) => api(path, {
+    metadata: { resourceVersion: current.metadata.resourceVersion }, data,
+  });
+  if (!Object.keys(pins).length) {
+    const images: Record<string, string> = {};
+    for (const [key, deployment, container] of [...Object.values(IMAGES), [A, "stalwart-a", "stalwart"], [B, "stalwart-b", "stalwart"]]) {
+      images[key] = deployedImage(await api<Workload>(`${DEPLOYMENTS}${deployment}`), container);
+      if (!DIGEST.test(images[key].split("@")[1])) throw Error("Cannot seed releases from an unpinned workload");
+    }
+    await write(images);
+    console.info("Recorded the currently deployed immutable images.");
+    return;
+  }
+  const a = pins[A];
+  const b = pins[B];
+  const image = await candidate(api, requests.stalwart);
+  if (a === b && (!image || image === a)) return;
+  const aReady = ready(await api<Workload>(`${DEPLOYMENTS}stalwart-a`), "stalwart", a);
+  const bReady = ready(await api<Workload>(`${DEPLOYMENTS}stalwart-b`), "stalwart", b);
+  if (!bReady) return;
+  let changes: Record<string, string> | undefined;
+  if (a !== b && aReady) changes = { [B]: a };
+  else if (image && image !== a && (aReady || a !== b)) changes = { [A]: image };
+  if (changes) {
+    await write(changes);
+    console.info("Updated release inputs:", Object.keys(changes).sort().join(", "));
+  }
+}
+
+if ((import.meta as ImportMeta & { main: boolean }).main) {
+  const api = kubeClient();
+  await promoteFrontend(api);
+  await promote(api);
+}

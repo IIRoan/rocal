@@ -3,7 +3,7 @@ import path from "node:path";
 
 const repoRoot = path.resolve(__dirname, "../../../..");
 const requireFromRoot = createRequire(path.join(repoRoot, "package.json"));
-const { findReactCompilerFailures } = requireFromRoot("./jest.react-compiler.cjs") as {
+const { findReactCompilerFailures } = requireFromRoot("./jest.react-compiler.cts") as {
   findReactCompilerFailures: (dirs: string[], root: string) => string[];
 };
 

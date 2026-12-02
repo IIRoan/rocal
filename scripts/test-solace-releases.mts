@@ -1,0 +1,231 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { affected, stalwartFiles } from "./solace-release-request.mts";
+import {
+  ARTIFACT_ROOT, BUILDS, DEPLOYMENTS, FRONTEND, GITOPS, IMAGES, SOURCE, promote, promoteFrontend, readRequests,
+  type Build, type Kubernetes, type Workload,
+} from "../.zeabur/solace-mail/releases/promote.mts";
+
+const revision = "a".repeat(40);
+const A = "SOLACE_STALWART_A_IMAGE";
+const B = "SOLACE_STALWART_B_IMAGE";
+const pinsPath = `${GITOPS}solace-release-images`;
+const pins = { SOLACE_API_IMAGE: "api-old", SOLACE_NOTIFICATIONS_IMAGE: "worker-old", [A]: "mail-old", [B]: "mail-old" };
+const image = (component: string, char = "1") => `zot.zot.svc:5000/solace-mail/${component}@sha256:${char.repeat(64)}`;
+
+function build(component: string) {
+  return {
+    metadata: { resourceVersion: "7", generation: 2 },
+    spec: { suspend: false as boolean, source: { git: { ref: `refs/tags/solace-build-${revision}` } } },
+    status: {
+      observedGeneration: 2, latestRevision: revision, remoteRevision: revision,
+      latestImage: image(component), conditions: [{ type: "Ready", status: "True" }],
+    },
+  } satisfies Build;
+}
+
+function workload(pin: string, healthy = true, name = "stalwart") {
+  return {
+    metadata: { generation: 1, resourceVersion: "17", annotations: {} as Record<string, string> },
+    spec: { replicas: 1, template: { spec: { containers: [{ name, image: pin }] } } },
+    status: {
+      observedGeneration: 1, availableReplicas: Number(healthy), updatedReplicas: 1, replicas: 1,
+      readyReplicas: Number(healthy), terminatingReplicas: 0,
+      conditions: [{ type: "Available", status: healthy ? "True" : "False" }],
+    },
+  } satisfies Workload;
+}
+
+function fixture(resources: Record<string, unknown>) {
+  const writes: [string, object][] = [];
+  const api: Kubernetes = async <T,>(path: string, patch?: object) => {
+    assert.ok(path in resources, path);
+    if (patch) writes.push([path, patch]);
+    return resources[path] as T;
+  };
+  return { api, writes };
+}
+
+test("verify the Flux artifact digest before extracting its release request", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "solace-release-test-"));
+  let archive: Buffer;
+  try {
+    writeFileSync(join(directory, "requests.json"), JSON.stringify({ data: { notifications: revision } }));
+    archive = execFileSync("tar", ["-czf", "-", "-C", directory, "requests.json"]);
+  } finally {
+    rmSync(directory, { recursive: true });
+  }
+  const artifact = {
+    path: `${ARTIFACT_ROOT}${revision}.tar.gz`, size: archive.length,
+    digest: `sha256:${createHash("sha256").update(archive).digest("hex")}`,
+  };
+  const { api } = fixture({ [SOURCE]: { status: { artifact } } });
+  const download = async (url: string) => {
+    assert.equal(url, `http://source-controller.solace-gitops.svc.cluster.local./${artifact.path}`);
+    return archive;
+  };
+  assert.deepEqual(await readRequests(api, download), { notifications: revision });
+  artifact.digest = `sha256:${"0".repeat(64)}`;
+  await assert.rejects(readRequests(api, download), /integrity check/);
+});
+
+test("only changes in production build inputs request images", () => {
+  for (const path of stalwartFiles) assert.ok(existsSync(new URL(`../apps/stalwart/${path}`, import.meta.url)), path);
+  for (const [paths, expected] of [
+    [["apps/backend/src/main.rs"], ["api"]],
+    [["apps/backend/Dockerfile"], ["api"]],
+    [["apps/notifications/src/event_reminder.html"], ["notifications"]],
+    [["apps/backend/src/integrations/stalwart/mailer.rs"], ["api", "notifications"]],
+    [["Cargo.lock"], ["api", "notifications"]],
+    [["apps/stalwart/stalwart/plan/00-stores.ndjson"], ["stalwart"]],
+    [["apps/stalwart/scripts/healthcheck.sh"], ["stalwart"]],
+    [["apps/stalwart/test-env/Dockerfile.gateway", "apps/stalwart/tests/test_healthcheck.py", "apps/stalwart/backend-gate.cfg", "apps/stalwart/admin-gate.lua"], []],
+    [[".zeabur/solace-mail/data.yaml", "apps/stalwart/README.md", "apps/web/app/page.tsx"], []],
+    [["apps/backend/Dockerfile", "apps/stalwart/scripts/healthcheck.sh"], ["api", "stalwart"]],
+  ]) {
+    assert.deepEqual(affected(paths), new Set(expected), paths.join(", "));
+  }
+});
+
+async function reconcile(requests: Record<string, string>, options: {
+  pins?: typeof pins; build?: Build; aHealthy?: boolean; bHealthy?: boolean;
+} = {}) {
+  const current = options.pins ?? pins;
+  const { api, writes } = fixture({
+    [pinsPath]: { metadata: { resourceVersion: "4" }, data: current },
+    [`${DEPLOYMENTS}stalwart-a`]: workload(current[A], options.aHealthy),
+    [`${DEPLOYMENTS}stalwart-b`]: workload(current[B], options.bHealthy),
+    ...options.build && { [`${BUILDS}stalwart`]: options.build },
+  });
+  await promote(api, async () => requests);
+  return writes;
+}
+
+test("the controller leaves native backend builds to Zeabur and refuses stale mail build status", async () => {
+  assert.deepEqual(await reconcile({ api: revision, notifications: revision }), []);
+  assert.deepEqual(await reconcile({}), []);
+  for (const patch of [{ latestRevision: "b".repeat(40) }, { observedGeneration: 1 }]) {
+    const current = build("stalwart");
+    Object.assign(current.status, patch);
+    assert.deepEqual(await reconcile({ stalwart: revision }, { build: current }), []);
+  }
+});
+
+test("request the exact Stalwart source tag", async () => {
+  const current = build("stalwart");
+  current.spec.suspend = true;
+  assert.deepEqual(await reconcile({ stalwart: revision }, { build: current }), [[`${BUILDS}stalwart`, {
+    metadata: { resourceVersion: "7" },
+    spec: { suspend: false, source: { git: { ref: `refs/tags/solace-build-${revision}` } } },
+  }]]);
+});
+
+test("advance Stalwart replica A first and wait for its readiness before B", async () => {
+  const updated = image("stalwart");
+  for (const [overrides, expected] of [
+    [{}, { [A]: updated }],
+    [{ pins: { ...pins, [A]: updated }, aHealthy: false }, undefined],
+    [{ pins: { ...pins, [A]: updated } }, { [B]: updated }],
+    [{ bHealthy: false }, undefined],
+    [{ pins: { ...pins, [A]: image("stalwart", "2") }, aHealthy: false }, { [A]: updated }],
+  ] as const) {
+    const writes = await reconcile({ stalwart: revision }, { build: build("stalwart"), ...overrides });
+    assert.deepEqual(writes, expected ? [[pinsPath, { metadata: { resourceVersion: "4" }, data: expected }]] : []);
+  }
+});
+
+function frontendFixture() {
+  const builds = Object.fromEntries(["api", "notifications", "frontend"].map((component) => {
+    const current = build(component);
+    current.spec.source.git.ref = "refs/heads/master";
+    current.status.latestImage = image(component).replace("@", ":master-123-aaaaaaa@");
+    return [component, current] as const;
+  }));
+  const backends = Object.fromEntries(Object.entries(IMAGES).map(([component, [, deployment, container]]) =>
+    [deployment, workload(builds[component].status.latestImage.split("@")[0], true, container)] as const));
+  const frontend = workload(image("frontend", "0"), true, "frontend");
+  frontend.metadata.annotations["kustomize.toolkit.fluxcd.io/ssa"] = "Ignore";
+  return {
+    builds, backends, frontend,
+    ...fixture({
+      ...Object.fromEntries(Object.entries(builds).map(([name, current]) => [`${BUILDS}${name}`, current])),
+      ...Object.fromEntries(Object.entries(backends).map(([name, current]) => [`${DEPLOYMENTS}${name}`, current])),
+      [FRONTEND]: frontend,
+    }),
+  };
+}
+
+test("promote the frontend and record the approved images together", async () => {
+  const { api, writes, builds, backends } = frontendFixture();
+  const frontend = builds.frontend.status.latestImage;
+  const approved = {
+    revision, frontend,
+    api: backends["solace-api"].spec.template.spec.containers[0].image,
+    notifications: backends.notifications.spec.template.spec.containers[0].image,
+  };
+  await promoteFrontend(api);
+  assert.deepEqual(writes, [[FRONTEND, [
+    { op: "test", path: "/metadata/resourceVersion", value: "17" },
+    { op: "replace", path: "/spec/template/spec/containers/0/image", value: frontend },
+    { op: "add", path: "/metadata/annotations", value: {
+      "kustomize.toolkit.fluxcd.io/ssa": "Ignore", "solace.onl/release": JSON.stringify(approved),
+    } },
+  ]]]);
+});
+
+test("do not release the frontend for old, failed, suspended or retargeted builds", async () => {
+  for (const component of ["api", "notifications", "frontend"]) {
+    for (const patch of [
+      { latestRevision: "b".repeat(40) }, { remoteRevision: "b".repeat(40) }, { observedGeneration: 1 }, { conditions: [] },
+    ]) {
+      const { api, builds, writes } = frontendFixture();
+      Object.assign(builds[component].status, patch);
+      await promoteFrontend(api);
+      assert.deepEqual(writes, []);
+    }
+    const { api, builds, writes } = frontendFixture();
+    builds[component].spec.suspend = true;
+    await promoteFrontend(api);
+    assert.deepEqual(writes, []);
+    builds[component].spec.suspend = false;
+    builds[component].spec.source.git.ref = "refs/heads/other";
+    await promoteFrontend(api);
+    assert.deepEqual(writes, []);
+  }
+});
+
+test("wait for the ready API and notification replicas on the same revision", async () => {
+  for (const deployment of ["solace-api", "notifications"]) {
+    for (const patch of [
+      { observedGeneration: 0 }, { availableReplicas: 0 }, { updatedReplicas: 0 }, { readyReplicas: 0 },
+      { replicas: 2 }, { terminatingReplicas: 1 }, { conditions: [] },
+    ]) {
+      const { api, backends, writes } = frontendFixture();
+      Object.assign(backends[deployment].status, patch);
+      await promoteFrontend(api);
+      assert.deepEqual(writes, []);
+    }
+    const { api, backends, writes } = frontendFixture();
+    backends[deployment].spec.template.spec.containers[0].image = image("api", "0");
+    await promoteFrontend(api);
+    assert.deepEqual(writes, []);
+  }
+});
+
+test("preserve the current frontend and reject other sources and deployers", async () => {
+  const { api, builds, frontend, writes } = frontendFixture();
+  frontend.spec.template.spec.containers[0].image = image("frontend");
+  await promoteFrontend(api);
+  assert.deepEqual(writes, []);
+  builds.frontend.status.latestImage = image("api");
+  await assert.rejects(promoteFrontend(api), /unexpected native image/);
+  builds.frontend.status.latestImage = image("frontend", "2");
+  frontend.metadata.annotations["keel.sh/policy"] = "force";
+  await assert.rejects(promoteFrontend(api), /delegated/);
+  assert.deepEqual(writes, []);
+});

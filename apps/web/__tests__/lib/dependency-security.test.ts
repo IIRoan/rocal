@@ -76,6 +76,12 @@ describe("dependency compatibility", () => {
   });
 
   it("serves the PDF worker shipped with the installed PDF.js release", () => {
+    const result = spawnSync(process.execPath, [path.join(repoRoot, "apps/web/scripts/prepare-pdf-worker.mts")], {
+      encoding: "utf8",
+      timeout: 15_000,
+    });
+    expect(result.error).toBeUndefined();
+    expect(result.status).toBe(0);
     const installedWorker = path.join(
       path.dirname(requireFromRoot.resolve("pdfjs-dist/package.json")),
       "build/pdf.worker.min.mjs",

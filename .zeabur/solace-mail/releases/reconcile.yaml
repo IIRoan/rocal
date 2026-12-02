@@ -28,15 +28,15 @@ spec:
               type: RuntimeDefault
           containers:
             - name: reconcile
-              image: cgr.dev/chainguard/python:latest@sha256:d2711a21a494fa5c2efbfcf4226268395bad5d03406083ed0f3e7bed5199cfb2
-              args: ["-B", "/release/promote.py"]
+              image: cgr.dev/chainguard/node:latest@sha256:d33f3c8d96a230358551e4fe707ea41aad4869cee6d139315e888daa455cda05
+              command: [node, /release/promote.mts]
               resources:
                 requests:
                   cpu: 10m
-                  memory: 24Mi
+                  memory: 48Mi
                 limits:
                   cpu: 100m
-                  memory: 64Mi
+                  memory: 128Mi
               securityContext:
                 allowPrivilegeEscalation: false
                 capabilities:

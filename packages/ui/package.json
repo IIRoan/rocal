@@ -4,11 +4,11 @@
   "type": "module",
   "private": true,
   "scripts": {
-    "lint": "eslint . --max-warnings 0",
-    "lint:react-doctor": "eslint . --config eslint.react-doctor.config.js",
+    "lint": "eslint --flag unstable_native_nodejs_ts_config . --max-warnings 0",
+    "lint:react-doctor": "eslint --flag unstable_native_nodejs_ts_config . --config eslint.react-doctor.config.mts",
     "typecheck": "tsc --noEmit",
-    "test": "jest -c jest.config.cjs",
-    "test:coverage": "jest -c jest.config.cjs --coverage --runInBand"
+    "test": "jest -c jest.config.cts",
+    "test:coverage": "jest -c jest.config.cts --coverage --runInBand"
   },
   "dependencies": {
     "@blobatar/react": "^2.7.0",
@@ -48,7 +48,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./globals.css": "./src/styles/globals.css",
-    "./postcss.config": "./postcss.config.mjs",
+    "./postcss.config": "./postcss.config.mts",
     "./lib": "./src/lib/index.ts",
     "./lib/*": "./src/lib/*.ts",
     "./components": "./src/components/index.ts",
