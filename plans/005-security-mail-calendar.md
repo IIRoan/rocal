@@ -715,7 +715,7 @@ Today some of these sit in jobs, or appear at steps, where `bun install` lifecyc
 - There is no `SECURITY.md` anywhere. `.github/SECURITY-SCANNING.md` covers scanning only.
 - `apps/stalwart/backend-gate.cfg:47`, `ft_public_jmap`, has:
   `http-request return status 200 content-type "text/plain; charset=utf-8" lf-string "Contact: mailto:postmaster@solace.onl\nExpires: 2027-08-26T00:00:00.000Z\nPreferred-Languages: en\nCanonical: https://mail.solace.onl/.well-known/security.txt\n" if { path /.well-known/security.txt }`.
-- Contact constants in `packages/calendar-core/src/product-info.json`: `supportEmail: "support@solace.onl"`, `issuesUrl`, `sourceUrl: "https://github.com/IIRoan/rocal"`. There is no security-specific address, and none should be invented.
+- Contact constants in `packages/calendar-core/src/product-info.json`: `supportEmail: "support@solace.onl"`, `issuesUrl`, `sourceUrl: "https://github.com/IIRoan/solace"`. There is no security-specific address, and none should be invented.
 - How the web serves `.well-known` today: `apps/web/app/.well-known/apple-app-site-association/route.ts`, a route handler. `apps/web/public/` has no `.well-known/`. Production web origin: `apps/web/.env.production` `NEXT_PUBLIC_APP_URL=https://solace.onl`.
 - Backend: non-OpenAPI routes are added in `apps/backend/src/lib.rs:89-92` (`.route("/api", get(health::root_redirect))`), handlers in `apps/backend/src/health.rs`.
 - The API and notifications Docker images copy only `apps/backend`, `apps/notifications`, `crates`, `xtask` and one JSON from packages (`apps/backend/Dockerfile:8-15`, `apps/notifications/Dockerfile:8-13`; notifications compiles the API crate). A file `include_str!`'d from `apps/backend/` needs no Docker change.
@@ -724,13 +724,13 @@ Today some of these sit in jobs, or appear at steps, where `bun install` lifecyc
 - **One RFC 9116 body, identical on all three hosts.** RFC 9116 allows several `Canonical` lines, so one file lists every location:
   ```
   Contact: mailto:support@solace.onl
-  Contact: https://github.com/IIRoan/rocal/security/advisories/new
+  Contact: https://github.com/IIRoan/solace/security/advisories/new
   Expires: 2027-11-01T00:00:00.000Z
   Preferred-Languages: en
   Canonical: https://solace.onl/.well-known/security.txt
   Canonical: https://api.solace.onl/.well-known/security.txt
   Canonical: https://mail.solace.onl/.well-known/security.txt
-  Policy: https://github.com/IIRoan/rocal/blob/master/SECURITY.md
+  Policy: https://github.com/IIRoan/solace/blob/master/SECURITY.md
   ```
   - `Expires` is under a year ahead, as RFC 9116 recommends.
   - The second `Contact` line depends on D1.

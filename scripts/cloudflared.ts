@@ -5,7 +5,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, networkInterfaces } from "node:os";
 import { basename, dirname, extname, join, win32 } from "node:path";
 
-const DEFAULT_CLOUDFLARED_TUNNEL_NAME = "rocal";
+const DEFAULT_CLOUDFLARED_TUNNEL_NAME = "solace";
 const STARTUP_GRACE_PERIOD_MS = 2_000;
 const log = createLogger("cloudflared");
 
