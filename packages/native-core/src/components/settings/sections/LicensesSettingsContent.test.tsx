@@ -91,7 +91,7 @@ describe("open source licenses page", () => {
     );
     await act(async () => source?.click());
     expect(Linking.openURL).toHaveBeenCalledWith(
-      "https://github.com/IIRoan/rocal",
+      "https://github.com/IIRoan/solace",
     );
   });
 

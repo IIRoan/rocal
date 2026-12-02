@@ -76,7 +76,7 @@ it("publishes the AGPL notice, the source and the bundled packages' licenses", (
   const page = render(<LicensesPage />);
   expect(page.textContent).toContain("GNU Affero General Public License");
   expect(
-    page.querySelector('a[href="https://github.com/IIRoan/rocal"]'),
+    page.querySelector('a[href="https://github.com/IIRoan/solace"]'),
   ).not.toBeNull();
   expect(page.textContent).toContain("openpgp");
   expect(page.textContent).toContain("Permission is hereby granted");

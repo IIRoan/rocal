@@ -85,7 +85,7 @@ metadata:
   namespace: solace-gitops
 spec:
   interval: 1m
-  url: https://github.com/IIRoan/rocal.git
+  url: https://github.com/IIRoan/solace.git
   ref:
     branch: solace-release-requests
 ---
@@ -107,7 +107,7 @@ spec:
     type: git
     dockerfile: apps/backend/Dockerfile
     git:
-      url: https://github.com/IIRoan/rocal.git
+      url: https://github.com/IIRoan/solace.git
       ref: refs/heads/master
 ---
 apiVersion: builder.zeabur.com/v1alpha1
@@ -128,7 +128,7 @@ spec:
     type: git
     dockerfile: apps/notifications/Dockerfile
     git:
-      url: https://github.com/IIRoan/rocal.git
+      url: https://github.com/IIRoan/solace.git
       ref: refs/heads/master
 ---
 apiVersion: builder.zeabur.com/v1alpha1
@@ -149,7 +149,7 @@ spec:
     type: git
     dockerfile: apps/web/Dockerfile
     git:
-      url: https://github.com/IIRoan/rocal.git
+      url: https://github.com/IIRoan/solace.git
       ref: refs/heads/master
 ---
 apiVersion: builder.zeabur.com/v1alpha1
@@ -163,6 +163,6 @@ spec:
   suspend: true
   source:
     git:
-      url: https://github.com/IIRoan/rocal.git
+      url: https://github.com/IIRoan/solace.git
       ref: master
       contextDir: apps/stalwart

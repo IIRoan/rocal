@@ -94,14 +94,14 @@ URL you set in `CLOUDFLARED_PUBLIC_URL` (required) by:
 - setting `APP_VARIANT=development` and starting the Expo **dev client**
 - exporting `EXPO_PUBLIC_API_URL`, `EXPO_PUBLIC_APP_URL`, and `PASSKEY_ORIGIN`
   to the Cloudflare URL for the Expo process
-- auto-starting `cloudflared tunnel run rocal` using `~/.cloudflared/config.yml`
+- auto-starting `cloudflared tunnel run solace` using `~/.cloudflared/config.yml`
   by default
 
 Required, plus optional overrides:
 
 ```env
 CLOUDFLARED_PUBLIC_URL=https://tunnel.example.com
-CLOUDFLARED_TUNNEL_NAME=rocal
+CLOUDFLARED_TUNNEL_NAME=solace
 # CLOUDFLARED_CONFIG=/absolute/path/to/config.yml
 # CLOUDFLARED_TUNNEL_TOKEN=your-cloudflare-tunnel-token
 ```
