@@ -231,6 +231,7 @@ it.each([false, true])(
         e2ee,
         "https://api.solace.test",
         "existing-password",
+        "owner@example.test",
         stored,
         { accountKey, blindIndexKey },
       );

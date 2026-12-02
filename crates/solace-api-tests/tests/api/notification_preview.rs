@@ -1,6 +1,6 @@
 use reqwest::Method;
 use serde_json::json;
-use solace_api_tests::client::ApiResponse;
+use solace_api_tests::client::{ApiResponse, ResponseResult};
 use solace_api_types::push_devices::{NotificationPreviewAuthorization, PushDeviceRegistration};
 
 use crate::helpers::{TestApp, TestUser, hex, ok};
@@ -309,4 +309,51 @@ async fn adding_a_passkey_invalidates_a_preview_grant_issued_without_step_up() {
         )
         .await)
     .expect_status(200));
+}
+
+#[tokio::test]
+async fn a_migrated_account_can_unregister_push_without_unlocked_keys() {
+    let app = TestApp::spawn().await;
+    let mut owner = app.user().await;
+    let token = hex(32);
+    register(&mut owner, &token, "onl.solace.mail").await;
+    ok(owner.put("/api/e2ee/password", json!({"kdfSalt":"AAAAAAAAAAAAAAAAAAAAAA==","wrappedAccountKey":solace_api_tests::seed::fake_envelope(),"wrappedSearchKey":solace_api_tests::seed::fake_envelope()})).await.expect_status(200));
+    sqlx::query("UPDATE user_encryption_password SET key_version=2 WHERE user_id=$1")
+        .bind(&owner.id)
+        .execute(&app.db)
+        .await
+        .unwrap();
+    ok(owner.put("/api/push/devices", json!({"token":token,"platform":"ios","bundleId":"onl.solace.mail","environment":"sandbox"})).await.expect_status(409));
+    ok(owner
+        .agent
+        .send(
+            Method::DELETE,
+            "/api/push/devices",
+            Some(json!({"token":token})),
+            &[],
+        )
+        .await
+        .expect_status(200));
+}
+
+#[tokio::test]
+async fn revoked_preview_grants_are_rate_limited_before_repeated_owner_lookups() {
+    let app = TestApp::spawn().await;
+    let mut owner = app.user().await;
+    let token = hex(32);
+    let device = register(&mut owner, &token, "onl.solace.mail").await;
+    let grant = authorize(&mut owner, &token).await;
+    sqlx::query("UPDATE push_device SET is_enabled=false WHERE id=$1")
+        .bind(&device.device_id.0)
+        .execute(&app.db)
+        .await
+        .unwrap();
+    for _ in 0..120 {
+        ok(preview(&mut owner, &grant.token, "synthetic-job")
+            .await
+            .expect_status(401));
+    }
+    ok(preview(&mut owner, &grant.token, "synthetic-job")
+        .await
+        .expect_status(429));
 }

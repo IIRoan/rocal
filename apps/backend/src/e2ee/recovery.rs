@@ -210,6 +210,10 @@ async fn upsert<C: ConnectionTrait>(
 pub async fn remove(state: &AppState, user: &RouteUser) -> Result<SuccessMessage, AppError> {
     let transaction = state.db.begin().await?;
     super::migration::lock_account(&transaction, &user.id).await?;
+    let generation = service::account_key_version(&transaction, &user.id).await?;
+    if !status_of(kit(&transaction, &user.id).await?.as_ref(), generation).exists {
+        return Err(AppError::NotFound("Recovery kit not found".into()));
+    }
     let deleted = user_recovery_kit::Entity::delete_by_id(&user.id)
         .exec(&transaction)
         .await?
@@ -289,9 +293,11 @@ pub async fn verified_user(
     db: &DatabaseConnection,
     email: &str,
     recovery_auth_key: &str,
+    key_version: i32,
 ) -> Result<Option<user::Model>, sea_orm::DbErr> {
     Ok(verified(db, email, recovery_auth_key, false)
         .await?
+        .filter(|(_, kit)| kit.key_version == key_version)
         .map(|(user, _)| user))
 }
 

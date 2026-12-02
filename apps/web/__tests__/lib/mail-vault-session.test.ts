@@ -210,9 +210,25 @@ describe("ensureMailKeyUpgraded", () => {
       passphrase: "new-secret",
       vault: { publicKeyFingerprint: "PQ-FINGERPRINT", vaultVersion: 2 },
     });
-    await expect(ensureMailKeyUpgraded()).resolves.toBe(first);
-    expect(migrationStatus).toHaveBeenCalledTimes(2);
+    await expect(ensureMailKeyUpgraded()).resolves.toBeNull();
+    expect(migrationStatus).toHaveBeenCalledTimes(3);
     expect(retries).toEqual([]);
+  });
+
+  it("does not reopen or publish a backup if the account changes during failed-rotation recovery", async () => {
+    await startSession();
+    const listener = jest.fn();
+    const unsubscribe = subscribeMailKeyUpgrade(listener);
+    rotate.mockRejectedValueOnce(new Error("Synthetic rejected rotation"));
+    vaultBackup.mockReset();
+    vaultBackup.mockResolvedValueOnce(backupV1).mockImplementationOnce(async () => {
+      mockSession = { ...(mockSession as FakeSession), userId: "user-2" };
+      return backupV2;
+    });
+    await expect(ensureMailKeyUpgraded()).resolves.toBeNull();
+    expect(unlockVault).toHaveBeenCalledTimes(1);
+    expect(listener).not.toHaveBeenCalled();
+    unsubscribe();
   });
 
   it("hands the stored new key to an open mailbox, then resumes the unfinished activation on a bounded retry", async () => {
@@ -388,7 +404,7 @@ describe("openMailVaultBackup", () => {
       onKey?.(derivedKey);
       return vaultV1;
     });
-    await openMailVaultBackup(backupV1, "user-1");
+    await expect(openMailVaultBackup(backupV1, "user-1")).rejects.toThrow("session changed");
     expect(putStoredDerivedVaultKey).not.toHaveBeenCalled();
 
     await startSession();

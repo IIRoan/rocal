@@ -54,32 +54,25 @@ async function withStore<T>(
     return null;
   }
 
-  return new Promise((resolve, reject) => {
-    const transaction = database.transaction(STORE_NAME, mode);
-    const store = transaction.objectStore(STORE_NAME);
-    const request = callback(store);
-
-    let result: T | null = null;
-    request.onsuccess = () => {
-      result = (request.result as T | undefined) ?? null;
-    };
-
-    request.onerror = () => {
-      reject(request.error ?? new Error("IndexedDB request failed"));
-    };
-
-    transaction.oncomplete = () => {
-      database.close();
-      resolve(result);
-    };
-
-    const failed = () => {
-      database.close();
-      reject(transaction.error ?? new Error("IndexedDB transaction failed"));
-    };
-    transaction.onerror = failed;
-    transaction.onabort = failed;
-  });
+  try {
+    return await new Promise((resolve, reject) => {
+      const transaction = database.transaction(STORE_NAME, mode);
+      let result: T | null = null;
+      transaction.oncomplete = () => resolve(result);
+      const failed = () =>
+        reject(transaction.error ?? new Error("IndexedDB transaction failed"));
+      transaction.onerror = failed;
+      transaction.onabort = failed;
+      const request = callback(transaction.objectStore(STORE_NAME));
+      request.onsuccess = () => {
+        result = (request.result as T | undefined) ?? null;
+      };
+      request.onerror = () =>
+        reject(request.error ?? new Error("IndexedDB request failed"));
+    });
+  } finally {
+    database.close();
+  }
 }
 
 export async function getStoredE2eeDevice(
@@ -97,9 +90,11 @@ export async function putStoredE2eeDevice(
     const request = store.get(record.userId);
     request.onsuccess = () => {
       const current = request.result as StoredE2eeDeviceRecord | undefined;
-      store.put(current?.userId === record.userId && current.eventContentBound === true
-        ? { ...record, eventContentBound: true }
-        : record);
+      store.put(
+        current?.userId === record.userId && current.eventContentBound === true
+          ? { ...record, eventContentBound: true }
+          : record,
+      );
     };
   });
 }
@@ -109,24 +104,25 @@ export async function deleteStoredE2eeDevice(userId: string): Promise<void> {
 }
 
 /** Runs reads and the writes they decide in one readwrite transaction, so concurrent updates never write back a stale copy. */
-async function readWriteStore(run: (store: IDBObjectStore) => void): Promise<void> {
+async function readWriteStore(
+  run: (store: IDBObjectStore) => void,
+): Promise<void> {
   const database = await openDatabase();
   if (!database) return;
 
-  await new Promise<void>((resolve, reject) => {
-    const transaction = database.transaction(STORE_NAME, "readwrite");
-    run(transaction.objectStore(STORE_NAME));
-    transaction.oncomplete = () => {
-      database.close();
-      resolve();
-    };
-    const failed = () => {
-      database.close();
-      reject(transaction.error ?? new Error("IndexedDB transaction failed"));
-    };
-    transaction.onerror = failed;
-    transaction.onabort = failed;
-  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const transaction = database.transaction(STORE_NAME, "readwrite");
+      transaction.oncomplete = () => resolve();
+      const failed = () =>
+        reject(transaction.error ?? new Error("IndexedDB transaction failed"));
+      transaction.onerror = failed;
+      transaction.onabort = failed;
+      run(transaction.objectStore(STORE_NAME));
+    });
+  } finally {
+    database.close();
+  }
 }
 
 async function updateStoredE2eeDevice(
@@ -149,13 +145,16 @@ export async function rememberStoredDeviceEnvelopeSalt(
   envelopeSalt: string | null,
 ): Promise<void> {
   await updateStoredE2eeDevice(userId, (record) =>
-    record.deviceId === deviceId && (record.envelopeSalt ?? null) !== envelopeSalt
+    record.deviceId === deviceId &&
+    (record.envelopeSalt ?? null) !== envelopeSalt
       ? { ...record, envelopeSalt: envelopeSalt ?? undefined }
       : null,
   );
 }
 
-export async function markStoredEventContentBound(userId: string): Promise<void> {
+export async function markStoredEventContentBound(
+  userId: string,
+): Promise<void> {
   await updateStoredE2eeDevice(userId, (record) =>
     record.eventContentBound ? null : { ...record, eventContentBound: true },
   );

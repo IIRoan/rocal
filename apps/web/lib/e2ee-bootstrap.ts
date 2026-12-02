@@ -282,7 +282,7 @@ async function retainUnverifiedDevice(
   return { ...local, envelopeSalt: undefined };
 }
 
-/** The sign-in password's auth key, sent only with a first envelope to prove the envelope is wrapped with that password; never stored. */
+/** Enrollment and migration prove the current sign-in password without sending or storing it. */
 async function enrollmentProof(
   password: string,
 ): Promise<{ enrollmentAuthKey?: string }> {
@@ -404,12 +404,15 @@ async function activateFromPasswordEnvelope(
     );
     if (!isBootstrapCurrent(userId, generation))
       return createAttempt(false, bootstrap);
+    const proof = await enrollmentProof(password);
+    if (!isBootstrapCurrent(userId, generation))
+      return createAttempt(false, bootstrap);
     activeEnvelope = await e2eeApiService
       .migrateAccountKeys(
         {
           expectedKdfSalt: envelope.kdfSalt,
           expectedWrappedAccountKey: envelope.wrappedAccountKey,
-          passwordEnvelope: nextEnvelope,
+          passwordEnvelope: { ...nextEnvelope, ...proof },
         },
         { isCurrent: () => isBootstrapCurrent(userId, generation) },
       )
@@ -753,8 +756,8 @@ export async function unlockWithSignInPassword(
     if (
       opened &&
       shouldUpgradePasswordEnvelope({
-        envelope,
-        deviceEnvelopeSalt: envelope.kdfSalt,
+        envelope: unlocked.bootstrap?.passwordEnvelope ?? envelope,
+        deviceEnvelopeSalt: unlocked.bootstrap?.passwordEnvelope?.kdfSalt ?? envelope.kdfSalt,
       })
     ) {
       await rewrapWithSignInPassword(userId, password);

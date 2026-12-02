@@ -241,7 +241,7 @@ export class MailTrustClient {
     if (!saved) {
       const published = await this.checked(lookupDirectory)
         .then((armored) =>
-          this.checked(() => this.options.inspectKey(armored, undefined, "send")),
+          this.checked(() => this.options.inspectKey(armored, undefined, "send", address)),
         )
         .catch(() => {
           this.assertCurrent();

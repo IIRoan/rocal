@@ -239,7 +239,9 @@ export function isEncryptedJsonPayload(
     record.algorithm === "AES-GCM" &&
     typeof record.iv === "string" &&
     typeof record.ciphertext === "string" &&
-    typeof record.version === "number"
+    typeof record.version === "number" &&
+    Number.isInteger(record.version) &&
+    record.version >= 1
   );
 }
 
@@ -267,7 +269,11 @@ export async function decryptEntityName(
 
   try {
     const parsed = parseEncryptedJsonPayload(record.encryptedName);
-    if (!parsed) {
+    if (
+      !parsed ||
+      ((record.encryptionKeyVersion ?? CONTENT_ENCRYPTION_KEY_VERSION) >= 2 &&
+        parsed.version < 2)
+    ) {
       return null;
     }
 

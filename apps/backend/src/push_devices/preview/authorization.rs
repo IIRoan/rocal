@@ -64,6 +64,9 @@ pub async fn issue(
     if let Some(step_up) = &step_up {
         expires = expires.min(step_up.e);
     }
+    if expires <= instant::unix_seconds(instant::now()) {
+        return Err(AppError::Unauthenticated);
+    }
     let claims = Claims {
         session: active.session.id,
         device: device_id.to_owned(),
@@ -103,6 +106,11 @@ async fn reader(state: &AppState, headers: &HeaderMap) -> Result<PreviewReader, 
     if claims.expires <= instant::unix_seconds(instant::now()) {
         return Err(AppError::Unauthenticated);
     }
+    rate_limit::enforce(
+        "notification-preview",
+        &claims.device,
+        Limit::per_minute(120),
+    )?;
     let user_id = current_owner(state, &claims.session, &claims.device, claims.stepped_up)
         .await?
         .ok_or(AppError::Unauthenticated)?;
@@ -122,13 +130,7 @@ impl FromRequestParts<AppState> for PreviewReader {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
-        let reader = reader(state, &parts.headers).await?;
-        rate_limit::enforce(
-            "notification-preview",
-            &reader.device_id,
-            Limit::per_minute(120),
-        )?;
-        Ok(reader)
+        reader(state, &parts.headers).await
     }
 }
 

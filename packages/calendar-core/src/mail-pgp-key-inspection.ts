@@ -1,3 +1,4 @@
+import { isPostQuantumMailKey } from "./mail-key-rotation";
 import { normalizeEmailAddress } from "./mail-addresses";
 import {
   MAIL_TRUST_MAX_PREVIOUS_KEYS,
@@ -14,6 +15,9 @@ const PUBLIC_KEY_BEGIN = "-----BEGIN PGP PUBLIC KEY BLOCK-----";
 type KeyIdentity = { equals(other: KeyIdentity): boolean };
 
 type InspectablePublicKey<Key> = {
+  keyPacket: { algorithm: number; version: number };
+  subkeys: { keyPacket: { algorithm: number } }[];
+  verifyPrimaryKey(): Promise<void>;
   isPrivate(): boolean;
   getFingerprint(): string;
   getKeyID(): KeyIdentity;
@@ -44,15 +48,18 @@ export function readSenderPublicKeys<Key>(
   readKey: (input: { armoredKey: string }) => Promise<Key>,
 ): Promise<Key[]> {
   return Promise.all(
-    splitArmoredPublicKeys(armored).map((armoredKey) => readKey({ armoredKey })),
+    splitArmoredPublicKeys(armored).map((armoredKey) =>
+      readKey({ armoredKey }),
+    ),
   );
 }
 
 /** The address a user ID names: the whole ID or one terminal `<address>`, as the API's rotation check reads it. */
 export function userIdAddress(userID: string): string | null {
-  const match = /^(?:[^<>]*<([^\s@<>]+@[^\s@<>]+)>|([^\s@<>]+@[^\s@<>]+))$/.exec(
-    userID.trim(),
-  );
+  const match =
+    /^(?:[^<>]*<([^\s@<>]+@[^\s@<>]+)>|([^\s@<>]+@[^\s@<>]+))$/.exec(
+      userID.trim(),
+    );
   const address = match?.[1] ?? match?.[2];
   return address ? normalizeEmailAddress(address) : null;
 }
@@ -70,6 +77,8 @@ async function isCertifiedSuccessor<Key extends InspectablePublicKey<Key>>(
   known: Key,
   address: string,
 ): Promise<boolean> {
+  await known.verifyPrimaryKey();
+  if (isPostQuantumMailKey(known) && !isPostQuantumMailKey(key)) return false;
   const [own, vouched] = await Promise.all([
     key.verifyAllUsers(),
     key.verifyAllUsers([known]),
@@ -127,6 +136,20 @@ export async function inspectMailPublicKey<
         known,
         input.certifiedAddress,
       ).catch(() => false);
+  }
+  await key.verifyPrimaryKey();
+  const address = input.certifiedAddress;
+  if (address && !input.knownArmoredKey) {
+    const users = await key.verifyAllUsers();
+    if (
+      !users.some(
+        (user) =>
+          user.valid === true &&
+          user.keyID.equals(key.getKeyID()) &&
+          namesAddress(user.userID, address),
+      )
+    )
+      throw new Error("The mail key does not name this address.");
   }
   if (input.forEncryption) await key.getEncryptionKey();
   if (key.getFingerprint().toUpperCase() !== fingerprint)

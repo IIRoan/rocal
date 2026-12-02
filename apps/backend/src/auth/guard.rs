@@ -41,7 +41,7 @@ impl FromRequestParts<AppState> for RouteUser {
             state,
             &parts.headers,
             &active.user.id,
-            !parts.method.is_safe(),
+            &parts.method,
             parts.uri.path(),
         )
         .await?;
@@ -135,9 +135,17 @@ pub async fn encryption_protocol(
     state: &AppState,
     headers: &axum::http::HeaderMap,
     user_id: &str,
-    writing: bool,
+    method: &axum::http::Method,
     path: &str,
 ) -> Result<(), AppError> {
+    let path = path.trim_end_matches('/');
+    let writing = !method.is_safe();
+    let issuing_mail_token = path == "/api/mail/oauth/access-token";
+    if (*method == axum::http::Method::DELETE && path == "/api/push/devices")
+        || (!writing && !issuing_mail_token && !path.starts_with("/api/e2ee/"))
+    {
+        return Ok(());
+    }
     let version = crate::e2ee::service::account_key_version(&state.db, user_id).await?;
     if version < 2 {
         return Ok(());
@@ -149,7 +157,6 @@ pub async fn encryption_protocol(
             .and_then(|value| value.parse::<i32>().ok())
             .unwrap_or(0)
     };
-    let issuing_mail_token = path.trim_end_matches('/') == "/api/mail/oauth/access-token";
     if (writing || issuing_mail_token || path.starts_with("/api/e2ee/"))
         && header_version("x-solace-encryption-version") < 2
     {
@@ -157,7 +164,10 @@ pub async fn encryption_protocol(
             "Update Solace to open this account's encryption format.".into(),
         ));
     }
-    let unlocking = path.starts_with("/api/e2ee/");
+    let unlocking = matches!(
+        path,
+        "/api/e2ee/password" | "/api/e2ee/device" | "/api/e2ee/migrate"
+    ) || path.starts_with("/api/e2ee/devices/");
     if (writing || issuing_mail_token)
         && !unlocking
         && header_version("x-solace-account-key-version") < version

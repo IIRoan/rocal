@@ -91,7 +91,7 @@ pub async fn change_password(
             &state,
             &headers,
             &active.user.id,
-            true,
+            &axum::http::Method::POST,
             "/api/auth/change-password",
         )
         .await
@@ -125,7 +125,9 @@ pub async fn change_password(
             })?;
         if let Some(keys) = &envelope {
             let version = e2ee::service::account_key_version(&state.db, &active.user.id).await?;
-            if keys.key_version < version {
+            if e2ee::service::has_password_envelope(&state.db, &active.user.id).await?
+                && keys.key_version != version
+            {
                 return Err(ApiError::message(
                     StatusCode::CONFLICT,
                     "Sign in again to update this device's encryption keys.",
@@ -153,6 +155,12 @@ pub async fn change_password(
             store::PasswordChange::InvalidCredential => return Err(codes::invalid_password()),
             store::PasswordChange::EnvelopeRequired => {
                 return Err(codes::password_envelope_required());
+            }
+            store::PasswordChange::KeyVersionMismatch => {
+                return Err(ApiError::message(
+                    StatusCode::CONFLICT,
+                    "Sign in again to update this device's encryption keys.",
+                ));
             }
             store::PasswordChange::RecoveryRequired => {
                 return Err(ApiError::message(

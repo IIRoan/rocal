@@ -51,6 +51,7 @@ pub enum PasswordChange {
     InvalidCredential,
     EnvelopeRequired,
     RecoveryRequired,
+    KeyVersionMismatch,
 }
 
 /// The new hash and, when the client sent one, the envelope wrapped with the new password, both or neither.
@@ -73,10 +74,14 @@ pub async fn change_password(
     if envelope.is_none() && e2ee::service::has_password_envelope(&transaction, &user_id).await? {
         return Ok(PasswordChange::EnvelopeRequired);
     }
-    if let Some(keys) = &envelope
-        && e2ee::service::requires_key_recovery(&transaction, &user_id, keys.key_version).await?
-    {
+    if envelope.is_some() && e2ee::service::requires_key_recovery(&transaction, &user_id).await? {
         return Ok(PasswordChange::RecoveryRequired);
+    }
+    if let Some(keys) = &envelope
+        && e2ee::service::has_password_envelope(&transaction, &user_id).await?
+        && e2ee::service::account_key_version(&transaction, &user_id).await? != keys.key_version
+    {
+        return Ok(PasswordChange::KeyVersionMismatch);
     }
     set_password(&transaction, credential, hash).await?;
     if let Some(keys) = envelope {

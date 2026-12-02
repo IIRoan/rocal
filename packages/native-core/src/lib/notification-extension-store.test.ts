@@ -5,6 +5,7 @@ import {
   resolveNotificationExtensionOptions,
   writeNotificationExtensionReminderFormat,
   writeNotificationExtensionKeyRing,
+  writeNotificationExtensionKey,
   writeNotificationExtensionMailPreviewAuth,
   clearLegacyNotificationMailAuth,
 } from "./notification-extension-store";
@@ -180,5 +181,11 @@ it("discards a queued credential when its account switches during the keychain r
   current = false;
   release();
   await storing;
+  expect(SecureStore.setItemAsync).not.toHaveBeenCalled();
+});
+
+
+it("does not write a reminder key after its account scope has ended", async () => {
+  await writeNotificationExtensionKey("stale-key", () => false);
   expect(SecureStore.setItemAsync).not.toHaveBeenCalled();
 });

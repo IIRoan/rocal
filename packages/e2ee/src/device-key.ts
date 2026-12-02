@@ -44,8 +44,8 @@ export function isUnchangedLegacyEnvelope(
     expected.keyVersion === 1 &&
     latest?.keyVersion === 1 &&
     expected.kdfAlgorithm === latest.kdfAlgorithm &&
-    expected.kdfMemoryKiB === latest.kdfMemoryKiB &&
-    expected.kdfParallelism === latest.kdfParallelism &&
+    (expected.kdfMemoryKiB ?? null) === (latest.kdfMemoryKiB ?? null) &&
+    (expected.kdfParallelism ?? null) === (latest.kdfParallelism ?? null) &&
     expected.kdfSalt === latest.kdfSalt &&
     expected.kdfIterations === latest.kdfIterations &&
     expected.wrappedAccountKey === latest.wrappedAccountKey &&

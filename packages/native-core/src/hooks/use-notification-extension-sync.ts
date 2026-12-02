@@ -41,9 +41,12 @@ export function useNotificationExtensionSync({
 
   useEffect(() => {
     clearLegacyNotificationMailAuth().catch(() => undefined);
-    clearNotificationExtensionMailPreviewAuth().catch(() => undefined);
+    let previous = captureSessionDataScope();
     return subscribeSessionDataScope(() => {
-      clearNotificationExtensionMailPreviewAuth().catch(() => undefined);
+      const current = captureSessionDataScope();
+      if (previous && current?.accountId !== previous.accountId)
+        clearNotificationExtensionMailPreviewAuth().catch(() => undefined);
+      previous = current;
     });
   }, []);
 
@@ -85,17 +88,21 @@ export function useNotificationExtensionSync({
       Platform.OS !== "ios" ||
       !isAuthenticated ||
       !isReady ||
-      !isEnabled
+      !isEnabled ||
+      !user
     ) {
       return;
     }
     let cancelled = false;
+    const scope = captureSessionDataScope(user.id);
+    const isCurrent = () => !cancelled && isSessionDataScopeCurrent(scope);
     void runWithAccountKey(async (accountKey) => {
       const keys = await exportNotificationKeyRing(accountKey);
       const current = keys[0];
-      if (!cancelled && current) {
-        await writeNotificationExtensionKeyRing(keys);
-        if (!cancelled) await writeNotificationExtensionKey(current);
+      if (isCurrent() && current) {
+        await writeNotificationExtensionKeyRing(keys, isCurrent);
+        if (isCurrent())
+          await writeNotificationExtensionKey(current, isCurrent);
       }
     }).catch(() => undefined);
     return () => {
@@ -107,16 +114,22 @@ export function useNotificationExtensionSync({
     isReady,
     notificationKey,
     runWithAccountKey,
-    user?.id,
+    user,
   ]);
 
   useEffect(() => {
-    if (!notificationKey || Platform.OS !== "ios" || !isAuthenticated) {
+    if (
+      !notificationKey ||
+      Platform.OS !== "ios" ||
+      !isAuthenticated ||
+      !user
+    ) {
       return;
     }
-    void writeNotificationExtensionReminderFormat({
-      timeZone,
-      timeFormat,
-    }).catch(() => undefined);
-  }, [isAuthenticated, notificationKey, timeFormat, timeZone]);
+    const scope = captureSessionDataScope(user.id);
+    void writeNotificationExtensionReminderFormat(
+      { timeZone, timeFormat },
+      () => isSessionDataScopeCurrent(scope),
+    ).catch(() => undefined);
+  }, [isAuthenticated, notificationKey, timeFormat, timeZone, user]);
 }

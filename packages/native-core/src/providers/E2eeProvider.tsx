@@ -244,6 +244,7 @@ export function E2eeProvider({
                 e2ee,
                 apiBaseUrl,
                 signInPassword,
+                email,
                 envelope,
                 passwordKeys,
                 () => !isStale(),
@@ -328,7 +329,7 @@ export function E2eeProvider({
           setActiveE2eeSession(session);
           const pendingPassword = signInPassword;
           // Keys minted while another key's envelope existed must survive sign-out, so a changed envelope is checked again.
-          const verifiedSalt = await resolveDeviceEnvelopeSalt(e2ee, {
+          let verifiedSalt = await resolveDeviceEnvelopeSalt(e2ee, {
             storedSalt:
               getAccountKeyVersion(accountKey) === envelope?.keyVersion
                 ? envelopeSalt
@@ -358,6 +359,7 @@ export function E2eeProvider({
               e2ee,
               apiBaseUrl,
               pendingPassword,
+              email,
               envelope,
               undefined,
               () => !isStale(),
@@ -381,12 +383,14 @@ export function E2eeProvider({
               sessionRef.current = upgradedSession;
               setActiveE2eeSession(upgradedSession);
             }
+            envelope = upgraded.envelope;
+            verifiedSalt = upgraded.envelope.kdfSalt;
           }
           if (isStale()) {
             return null;
           }
           await upgradePasswordEnvelope({
-            envelope: bootstrapData.passwordEnvelope,
+            envelope,
             deviceEnvelopeSalt: verifiedSalt,
             password: pendingPassword,
             userId,
@@ -461,6 +465,7 @@ export function E2eeProvider({
               e2ee,
               apiBaseUrl,
               pendingPassword,
+              email,
               envelope,
               keys,
               () => !isStale(),
@@ -549,6 +554,7 @@ export function E2eeProvider({
             e2ee,
             apiBaseUrl,
             pendingPassword,
+            email,
             committed.passwordEnvelope,
             undefined,
             () => !isStale(),

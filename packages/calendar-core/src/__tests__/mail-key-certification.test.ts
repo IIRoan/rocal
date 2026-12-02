@@ -106,9 +106,9 @@ describe("key rotation certification", () => {
     const certified = (await next.privateKey.signAllUsers([old.privateKey]))
       .toPublic()
       .armor();
-    await expect(certifiedByKnown(certified, old.publicKey.armor())).resolves.toBe(
-      true,
-    );
+    await expect(
+      certifiedByKnown(certified, old.publicKey.armor()),
+    ).resolves.toBe(true);
   }, 60_000);
 
   it("has every earlier vault key certify the key a rotation creates", async () => {
@@ -167,4 +167,89 @@ describe("sender key values", () => {
     );
     expect(mailVerificationKeys(keys, [current.privateKey], true)).toBe(keys);
   }, 60_000);
+});
+
+it("does not silently approve a post-quantum to classical successor", async () => {
+  const old = await postQuantum(ALICE);
+  const next = await classical(ALICE);
+  const signed = await next.privateKey.signAllUsers([old.privateKey]);
+  await expect(
+    certifiedByKnown(signed.toPublic().armor(), old.publicKey.armor()),
+  ).resolves.toBe(false);
+}, 60_000);
+
+it("checks primary-key revocation even for signature-only inspection", async () => {
+  const key = await classical(ALICE);
+  const revoked = await openpgp.revokeKey({
+    key: key.privateKey,
+    format: "object",
+  });
+  await expect(
+    inspectMailPublicKey(
+      { armoredKey: revoked.publicKey.armor(), forEncryption: false },
+      openpgp,
+    ),
+  ).rejects.toThrow();
+});
+
+it("retains an expired historical private key without making it block rotation", async () => {
+  const active = await classical(ALICE);
+  const expired = await openpgp.generateKey({
+    ...MAIL_PGP_KEY_GENERATION_PROFILE,
+    userIDs: [{ email: ALICE }],
+    date: new Date("2020-01-01T00:00:00.000Z"),
+    keyExpirationTime: 60,
+    format: "object",
+  });
+  const rotated = await rekeyMailKeys(
+    {
+      vault: {
+        publicKeyArmored: active.publicKey.armor(),
+        publicKeyFingerprint: active.publicKey.getFingerprint(),
+        encryptedPrivateKeyArmored: active.privateKey.armor(),
+        vaultVersion: 1,
+        createdAt: new Date().toISOString(),
+        previousKeys: [
+          {
+            publicKeyFingerprint: expired.publicKey.getFingerprint(),
+            privateKeyArmored: expired.privateKey.armor(),
+          },
+        ],
+      },
+      passphrase: "unused-unprotected-fixture",
+      newPassphrase: "synthetic-new-secret",
+      userIDs: [{ email: ALICE, name: "Synthetic" }],
+    },
+    openpgp,
+  );
+  expect(rotated.previousKeys).toHaveLength(2);
+  await expect(
+    certifiedByKnown(rotated.publicKeyArmored, active.publicKey.armor()),
+  ).resolves.toBe(true);
+  const retained = rotated.previousKeys.find(
+    (key) =>
+      key.publicKeyFingerprint ===
+      expired.publicKey.getFingerprint().toUpperCase(),
+  );
+  if (!retained) throw new Error("Missing retained key");
+  const privateKey = await openpgp.readPrivateKey({
+    armoredKey: retained.privateKeyArmored,
+  });
+  await expect(
+    openpgp.decryptKey({ privateKey, passphrase: "synthetic-new-secret" }),
+  ).resolves.toBeDefined();
+}, 60_000);
+
+it("binds a first-contact key to the claimed sender address", async () => {
+  const key = await classical(BOB);
+  await expect(
+    inspectMailPublicKey(
+      {
+        armoredKey: key.publicKey.armor(),
+        certifiedAddress: ALICE,
+        forEncryption: true,
+      },
+      openpgp,
+    ),
+  ).rejects.toThrow("does not name");
 });

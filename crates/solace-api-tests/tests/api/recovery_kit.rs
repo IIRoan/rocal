@@ -104,6 +104,7 @@ async fn migrating_keys_retires_the_old_kit_and_a_retry_keeps_its_replacement() 
     ).bind(&user.id).fetch_one(&app.db).await.expect("account snapshot");
     let mut next = password_envelope();
     next["keyVersion"] = json!(2);
+    next["enrollmentAuthKey"] = json!(crate::helpers::auth_key(&user.password, &user.email));
     let migration = json!({
         "expectedKdfSalt": old["kdfSalt"],
         "expectedWrappedAccountKey": old["wrappedAccountKey"],
@@ -145,6 +146,17 @@ async fn migrating_keys_retires_the_old_kit_and_a_retry_keeps_its_replacement() 
         .and_then(|response| response.value()));
     assert_eq!(status["exists"], false);
     assert_eq!(status["requiresRenewal"], true);
+    ok(user
+        .agent
+        .send(Method::DELETE, "/api/e2ee/recovery-kit", None, &headers)
+        .await
+        .expect_status(404));
+    let retained = ok(user
+        .agent
+        .send(Method::GET, "/api/e2ee/recovery-kit", None, &headers)
+        .await
+        .value());
+    assert_eq!(retained["requiresRenewal"], true);
     let replacement_key = recovery_auth_key();
     let mut replacement = kit_request(&user, &replacement_key);
     ok(user
@@ -223,6 +235,7 @@ async fn key_migration_and_recovery_cannot_commit_over_each_other() {
         let key = create_kit(&mut user).await;
         let mut next = password_envelope();
         next["keyVersion"] = json!(2);
+        next["enrollmentAuthKey"] = json!(crate::helpers::auth_key(&user.password, &user.email));
         let migration = json!({"expectedKdfSalt":old["kdfSalt"], "expectedWrappedAccountKey":old["wrappedAccountKey"], "passwordEnvelope":next});
         let reset = complete_body(&user, &key, &fake_token());
         let mut owner = user.agent.clone();
@@ -495,6 +508,19 @@ async fn a_kit_only_account_keeps_its_original_keys_until_recovery() {
     envelope["enrollmentAuthKey"] = json!(auth_key(&user.password, &user.email));
     ok(user
         .put("/api/e2ee/password", envelope.clone())
+        .await
+        .expect_status(409));
+    let mut legacy = envelope.clone();
+    legacy["keyVersion"] = json!(1);
+    ok(user
+        .put("/api/e2ee/password", legacy)
+        .await
+        .expect_status(409));
+    ok(user
+        .put(
+            "/api/e2ee/device",
+            json!({"deviceId":"legacy-device", "publicKey":"legacy-key", "keyVersion":1}),
+        )
         .await
         .expect_status(409));
     let (mut authenticator, _) = register(&app, &mut user, "Synthetic authenticator").await;

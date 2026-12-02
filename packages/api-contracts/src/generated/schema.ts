@@ -2436,7 +2436,7 @@ export interface components {
         };
         PasswordEnvelopeRequest: {
             createOnly?: boolean;
-            /** @description The derived ak1 auth key for the exact first-envelope password; never persisted or returned. */
+            /** @description The current derived ak1 auth key for initial enrollment or key migration; never persisted or returned. */
             enrollmentAuthKey?: string;
             kdfAlgorithm?: string;
             /** Format: int32 */

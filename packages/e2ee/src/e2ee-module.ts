@@ -815,6 +815,8 @@ export function createE2eeModule(
     payload: EncryptedJsonPayload,
     additionalData?: string,
   ): Promise<T> {
+    if (!Number.isInteger(payload.version) || payload.version < 1)
+      throw new Error("Invalid encrypted content version.");
     if (payload.version >= 2 && payload.version !== getAccountKeyVersion(key))
       throw new Error("Encrypted content requires the current account key.");
     const candidates =

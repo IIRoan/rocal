@@ -183,3 +183,11 @@ describe("mail vault crypto", () => {
     ).rejects.toThrow("Failed to decrypt mail vault");
   });
 });
+
+
+it("does not cache a derived key when the vault cannot be authenticated", async () => {
+  const encrypted = await createEncryptedMailVault(sampleVault, "synthetic-correct", { memoryKiB: 8192, iterations: 1, parallelism: 1 });
+  const cache = jest.fn();
+  await expect(unlockEncryptedMailVault(encrypted.encryptedVaultB64, "synthetic-wrong", encrypted.kdfParams, cache)).rejects.toThrow();
+  expect(cache).not.toHaveBeenCalled();
+});

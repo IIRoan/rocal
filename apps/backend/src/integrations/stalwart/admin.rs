@@ -740,12 +740,12 @@ impl<'a> Admin<'a> {
                 "reset",
             )
             .await?;
-        if result["destroyed"].as_array()
-            != Some(&ids.iter().map(|id| json!(id)).collect::<Vec<_>>())
-            || result
-                .get("notDestroyed")
-                .and_then(Value::as_object)
-                .is_some_and(|errors| !errors.is_empty())
+        if !result["destroyed"].as_array().is_some_and(|destroyed| {
+            destroyed.len() == ids.len() && ids.iter().all(|id| destroyed.contains(&json!(id)))
+        }) || result
+            .get("notDestroyed")
+            .and_then(Value::as_object)
+            .is_some_and(|errors| !errors.is_empty())
         {
             return Err(AdminError::Failed(unacknowledged.into()));
         }

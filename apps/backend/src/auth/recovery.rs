@@ -80,8 +80,13 @@ pub async fn complete(
             ApiError::message(StatusCode::BAD_REQUEST, "Invalid encryption envelope")
         })?;
         // Checked before hashing, so a wrong key cannot spend one of the hashing slots sign-ins share.
-        let Some(found) =
-            recovery::verified_user(&state.db, &body.email, &body.recovery_auth_key).await?
+        let Some(found) = recovery::verified_user(
+            &state.db,
+            &body.email,
+            &body.recovery_auth_key,
+            envelope.key_version,
+        )
+        .await?
         else {
             return Err(invalid_kit());
         };

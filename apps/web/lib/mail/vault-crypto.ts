@@ -233,7 +233,7 @@ export async function unlockEncryptedMailVault(
     const envelope = parseVaultEnvelope(
       decodeUtf8(base64ToBytes(encryptedVaultB64)),
     );
-    const key = await deriveVaultKey(passphrase, kdfParams, onDerivedKey);
+    const key = await deriveVaultKey(passphrase, kdfParams);
     const plaintext = await cryptoRef.subtle.decrypt(
       {
         name: "AES-GCM",
@@ -243,7 +243,9 @@ export async function unlockEncryptedMailVault(
       toBufferSource(base64ToBytes(envelope.ciphertextB64)),
     );
 
-    return parseUserKeyVault(decodeUtf8(new Uint8Array(plaintext)), envelope);
+    const vault = parseUserKeyVault(decodeUtf8(new Uint8Array(plaintext)), envelope);
+    onDerivedKey?.(key);
+    return vault;
   } catch {
     throw new Error("Failed to decrypt mail vault");
   }

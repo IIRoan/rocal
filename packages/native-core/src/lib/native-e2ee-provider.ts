@@ -379,6 +379,7 @@ export async function migratePasswordAccountKeys(
   e2ee: E2eeModule,
   apiBaseUrl: string,
   password: string,
+  email: string | undefined,
   envelope: NonNullable<E2eeBootstrapResponse["passwordEnvelope"]>,
   suppliedKeys?: { accountKey: CryptoKey; blindIndexKey: CryptoKey },
   isCurrent: () => boolean = () => true,
@@ -391,6 +392,8 @@ export async function migratePasswordAccountKeys(
     suppliedKeys ??
     (await unwrapSignInPasswordEnvelope(e2ee, password, envelope));
   if (envelope.keyVersion >= 2) return { ...opened, envelope };
+  if (!email) throw new Error("Sign in again before migrating encryption.");
+  const enrollmentAuthKey = await e2ee.deriveAuthKey(password, email);
   const next = await e2ee.migrateAccountKey(opened.accountKey);
   const sealed = await e2ee.createPasswordEnvelope(
     next,
@@ -404,7 +407,7 @@ export async function migratePasswordAccountKeys(
       {
         expectedKdfSalt: envelope.kdfSalt,
         expectedWrappedAccountKey: envelope.wrappedAccountKey,
-        passwordEnvelope: sealed,
+        passwordEnvelope: { ...sealed, enrollmentAuthKey },
       },
       { isCurrent },
     )

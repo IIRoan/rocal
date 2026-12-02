@@ -42,32 +42,25 @@ async function withStore<T>(
     return null;
   }
 
-  return new Promise((resolve, reject) => {
-    const transaction = database.transaction(STORE_NAME, mode);
-    const store = transaction.objectStore(STORE_NAME);
-    const request = callback(store);
-
-    request.onsuccess = () => {
-      resolve((request.result as T | undefined) ?? null);
-    };
-
-    request.onerror = () => {
-      reject(
-        request.error ?? new Error("Mail vault IndexedDB request failed."),
-      );
-    };
-
-    transaction.oncomplete = () => {
-      database.close();
-    };
-
-    transaction.onerror = () => {
-      reject(
-        transaction.error ??
-          new Error("Mail vault IndexedDB transaction failed."),
-      );
-    };
-  });
+  try {
+    return await new Promise((resolve, reject) => {
+      const transaction = database.transaction(STORE_NAME, mode);
+      let result: T | null = null;
+      transaction.oncomplete = () => resolve(result);
+      const failed = () =>
+        reject(transaction.error ?? new Error("IndexedDB transaction failed"));
+      transaction.onerror = failed;
+      transaction.onabort = failed;
+      const request = callback(transaction.objectStore(STORE_NAME));
+      request.onsuccess = () => {
+        result = (request.result as T | undefined) ?? null;
+      };
+      request.onerror = () =>
+        reject(request.error ?? new Error("IndexedDB request failed"));
+    });
+  } finally {
+    database.close();
+  }
 }
 
 export async function getStoredMailVault(

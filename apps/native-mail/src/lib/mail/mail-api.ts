@@ -42,17 +42,21 @@ export async function mailFetch(
   input: string,
   init?: RequestInit,
 ): Promise<Response> {
-  const headers: Record<string, string> = {
-    ...((init?.headers as Record<string, string> | undefined) ?? {}),
-    ...getAuthHeaders(),
-  };
+  const sameOrigin = new URL(input).origin === new URL(backendBaseUrl).origin;
+  const headers = new Headers(init?.headers);
+  if (sameOrigin) {
+    for (const [name, value] of Object.entries(getAuthHeaders()))
+      headers.set(name, value);
+  } else {
+    headers.delete("cookie");
+  }
   // repo-rules-allow client-api-boundary: Solace mail API + JMAP transport with native Better Auth headers.
   const response = await fetch(input, {
     ...init,
     headers,
     credentials: "omit",
   });
-  await persistRenewedSessionCookie(response.headers, new Headers(headers));
+  if (sameOrigin) await persistRenewedSessionCookie(response.headers, headers);
   return response;
 }
 

@@ -216,7 +216,7 @@ async fn device_key_material_is_stored_byte_for_byte() {
     body.public_key = format!("{}+/=", "A".repeat(32765));
     body.public_key_algorithm = Some("RSA-OAEP-256".into());
     body.wrap_algorithm = Some("RSA-OAEP-256".into());
-    body.key_version = Some(7);
+    body.key_version = Some(1);
 
     let stored = register(&mut user, &body).await;
     assert_eq!(stored.user_id.0, user.id);
@@ -234,7 +234,7 @@ async fn device_key_material_is_stored_byte_for_byte() {
             body.wrapped_search_key.as_ref().expect("search key")
         )
     );
-    assert_eq!(stored.key_version, 7);
+    assert_eq!(stored.key_version, 1);
     assert_eq!(
         device_row(&app, &user, "phone-1").await,
         (
@@ -244,7 +244,7 @@ async fn device_key_material_is_stored_byte_for_byte() {
             body.wrapped_account_key.clone().expect("account key"),
             body.wrapped_search_key.clone().expect("search key"),
             "RSA-OAEP-256".into(),
-            7
+            1
         )
     );
     let (created_at, last_seen_at): (String, String) = sqlx::query_as(
@@ -494,7 +494,7 @@ async fn device_fields_are_validated() {
         ),
         (
             with("keyVersion", json!(1001)),
-            "Number must be less than or equal to 1000",
+            "Number must be less than or equal to 2",
             "keyVersion",
         ),
         (
@@ -1225,6 +1225,7 @@ async fn account_key_migration_is_owned_compare_and_replace_and_cannot_be_downgr
         .expect_status(200));
     let next = PasswordEnvelopeRequest {
         key_version: Some(2),
+        enrollment_auth_key: Some(crate::helpers::auth_key(&owner.password, &owner.email)),
         ..envelope()
     };
     let body = json!({
@@ -1348,7 +1349,7 @@ async fn account_key_migration_is_owned_compare_and_replace_and_cannot_be_downgr
             "/api/auth/change-password",
             Some(json!({
                 "currentPassword":owner.password,
-                "newPassword":"new-test-password-123",
+                "newPassword":solace_api_tests::seed::fake_token(),
                 "passwordEnvelope":old,
             })),
             &headers,
@@ -1369,5 +1370,91 @@ async fn account_key_migration_is_owned_compare_and_replace_and_cannot_be_downgr
             .unwrap()
             .key_version,
         1
+    );
+}
+
+#[tokio::test]
+async fn account_key_migration_requires_the_current_password_proof() {
+    let app = TestApp::spawn().await;
+    let mut owner = app.user().await;
+    let old = envelope();
+    ok(owner
+        .put("/api/e2ee/password", json_body(&old))
+        .await
+        .expect_status(200));
+    let before = bootstrap(&mut owner).await.password_envelope;
+    for proof in [
+        None,
+        Some(crate::helpers::auth_key("wrong-password", &owner.email)),
+    ] {
+        let next = PasswordEnvelopeRequest {
+            key_version: Some(2),
+            enrollment_auth_key: proof,
+            ..envelope()
+        };
+        ok(owner
+            .put(
+                "/api/e2ee/migrate",
+                json!({
+                    "expectedKdfSalt": old.kdf_salt,
+                    "expectedWrappedAccountKey": old.wrapped_account_key,
+                    "passwordEnvelope": next,
+                }),
+            )
+            .await
+            .expect_status(409));
+        assert_eq!(bootstrap(&mut owner).await.password_envelope, before);
+    }
+}
+
+#[tokio::test]
+async fn encryption_writes_refuse_unsupported_and_mismatched_generations() {
+    let app = TestApp::spawn().await;
+    let mut owner = app.user().await;
+    let old = envelope();
+    ok(owner
+        .put("/api/e2ee/password", json_body(&old))
+        .await
+        .expect_status(200));
+    for version in [3, 1000] {
+        let mut next = old.clone();
+        next.key_version = Some(version);
+        ok(owner
+            .put("/api/e2ee/password", json_body(&next))
+            .await
+            .expect_status(400));
+        let mut next = device("future-device");
+        next.key_version = Some(version);
+        ok(owner
+            .put("/api/e2ee/device", json_body(&next))
+            .await
+            .expect_status(400));
+    }
+    let mut next_device = device("future-device");
+    next_device.key_version = Some(2);
+    ok(owner
+        .put("/api/e2ee/device", json_body(&next_device))
+        .await
+        .expect_status(409));
+    let mut next = old.clone();
+    next.key_version = Some(2);
+    ok(owner
+        .post(
+            "/api/auth/change-password",
+            json!({
+                "currentPassword": owner.password,
+                "newPassword": solace_api_tests::seed::fake_token(),
+                "passwordEnvelope": next,
+            }),
+        )
+        .await
+        .expect_status(409));
+    assert_eq!(
+        bootstrap(&mut owner)
+            .await
+            .password_envelope
+            .unwrap()
+            .wrapped_account_key,
+        old.wrapped_account_key
     );
 }

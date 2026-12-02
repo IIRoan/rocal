@@ -59,10 +59,21 @@ fn display_text(value: Option<&Value>, max: usize) -> Option<String> {
     let text: String = value?
         .as_str()?
         .chars()
-        .filter(|c| !c.is_control())
+        .filter(|c| c.is_whitespace() || !c.is_control())
+        .scan(true, |space, character| {
+            let whitespace = character.is_whitespace();
+            let next = if whitespace {
+                (!*space).then_some(' ')
+            } else {
+                Some(character)
+            };
+            *space = whitespace;
+            Some(next)
+        })
+        .flatten()
         .take(max)
         .collect();
-    let text = text.trim();
+    let text = text.trim_end();
     (!text.is_empty()).then(|| text.to_owned())
 }
 
@@ -207,7 +218,7 @@ mod tests {
         assert_eq!(preview.preview.unwrap().len(), 256);
         assert_eq!(
             display_text(Some(&json!("  Hello\n\r\tworld  ")), 256).as_deref(),
-            Some("Helloworld")
+            Some("Hello world")
         );
         assert!(display_text(Some(&json!(false)), 256).is_none());
     }

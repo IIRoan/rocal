@@ -89,31 +89,39 @@ async function writeItem(
 /** Raw 32-byte notification key (base64url), never the account key. */
 export async function writeNotificationExtensionKey(
   notificationKey: string,
+  isCurrent: () => boolean = () => true,
 ): Promise<void> {
   await writeItem(
     NOTIFICATION_EXTENSION_ITEMS.notificationKey,
     notificationKey,
+    isCurrent,
   );
 }
 
 /** Only derived notification keys reach the extension, including one retired generation for pending reminders. */
 export async function writeNotificationExtensionKeyRing(
   keys: string[],
+  isCurrent: () => boolean = () => true,
 ): Promise<void> {
   await writeItem(
     NOTIFICATION_EXTENSION_ITEMS.notificationKeys,
     JSON.stringify(keys),
+    isCurrent,
   );
 }
 
 /** The account's zone and 12/24-hour choice, so a reminder's start reads as it does in the app. */
-export async function writeNotificationExtensionReminderFormat(format: {
-  timeZone: string;
-  timeFormat: TimeFormat;
-}): Promise<void> {
+export async function writeNotificationExtensionReminderFormat(
+  format: {
+    timeZone: string;
+    timeFormat: TimeFormat;
+  },
+  isCurrent: () => boolean = () => true,
+): Promise<void> {
   await writeItem(
     NOTIFICATION_EXTENSION_ITEMS.reminderFormat,
     JSON.stringify(format),
+    isCurrent,
   );
 }
 
@@ -132,7 +140,10 @@ export async function clearNotificationExtensionMailPreviewAuth(): Promise<void>
   const options = sharedOptions();
   if (options)
     await withStorage(() =>
-      SecureStore.deleteItemAsync(NOTIFICATION_EXTENSION_ITEMS.mailPreviewAuth, options),
+      SecureStore.deleteItemAsync(
+        NOTIFICATION_EXTENSION_ITEMS.mailPreviewAuth,
+        options,
+      ),
     );
 }
 

@@ -21,6 +21,33 @@ pub async fn migrate(
     owner: &RouteUser,
     request: MigrateAccountKeysRequest,
 ) -> Result<PasswordEnvelope, AppError> {
+    let credential = crate::auth::store::credential_account(&state.db, &owner.id)
+        .await?
+        .and_then(|account| account.password);
+    let verified = match (
+        request.password_envelope.enrollment_auth_key.as_deref(),
+        credential.as_deref(),
+    ) {
+        (Some(proof), Some(stored))
+            if matches!(
+                crate::auth::password::Presented::of(proof),
+                crate::auth::password::Presented::AuthKey(_)
+            ) =>
+        {
+            matches!(
+                crate::auth::password::verify(stored, proof, &owner.email)
+                    .await
+                    .map_err(AppError::internal)?,
+                crate::auth::password::Verdict::Match { .. }
+            )
+        }
+        _ => false,
+    };
+    if !verified {
+        return Err(AppError::Conflict(
+            "Sign in again before migrating encryption.".into(),
+        ));
+    }
     let keys = service::password_keys(request.password_envelope)?;
     if keys.key_version != 2 {
         return Err(AppError::validation(
@@ -29,6 +56,15 @@ pub async fn migrate(
     }
     let transaction = state.db.begin().await?;
     lock_account(&transaction, &owner.id).await?;
+    if crate::auth::store::credential_account(&transaction, &owner.id)
+        .await?
+        .and_then(|account| account.password)
+        != credential
+    {
+        return Err(AppError::Conflict(
+            "Sign in again before migrating encryption.".into(),
+        ));
+    }
     let current = queries::password_envelope(&transaction, &owner.id)
         .await?
         .ok_or_else(|| AppError::Conflict("Sign in again before migrating encryption.".into()))?;

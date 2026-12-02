@@ -63,6 +63,8 @@ export async function openMailVaultBackup(
   accountUserId: string | null | undefined,
 ): Promise<OpenedWebMailVault> {
   const session = getActiveE2eeSession();
+  if (!session || session.userId !== accountUserId)
+    throw new Error("Mail encryption session changed.");
   if (!backup.wrappedSecret) {
     throw new Error(
       "This mail vault is not sealed to your encryption key and cannot be opened.",
@@ -105,6 +107,8 @@ export async function openMailVaultBackup(
         ).catch(() => undefined);
       },
     ));
+  if (getActiveE2eeSession() !== session || vault.userId !== accountUserId)
+    throw new Error("Mail encryption session changed.");
   assertMailVaultGeneration(backup.vaultVersion, vault);
   return { vault, passphrase, stored: backup };
 }
@@ -199,13 +203,16 @@ export async function upgradeMailVault(input: {
     const latest = await mailDemoApiService
       .getAccountVaultBackup()
       .catch(() => null);
+    if (!isCurrent()) throw error;
     if (
       !latest ||
       latest.encryptedVaultB64 === input.opened.stored.encryptedVaultB64
     )
       return input.opened;
     await putStoredMailVault(latest);
-    return openMailVaultBackup(latest, session.userId);
+    const opened = await openMailVaultBackup(latest, session.userId);
+    if (!isCurrent()) throw error;
+    return opened;
   }
 }
 
@@ -225,7 +232,7 @@ const UPGRADE_RETRY_DELAYS_MS = [30_000, 120_000, 600_000];
 
 let releasesOnSessionChange = false;
 
-/** A finished flight holds the vault passphrase and both hold the session's keys, so they go when the session does. */
+/** Drop retries and in-flight work when their encryption session ends. */
 function releaseStaleUpgrade(): void {
   const session = getActiveE2eeSession();
   if (upgradeFlight && upgradeFlight.session !== session) upgradeFlight = null;
@@ -300,6 +307,7 @@ export function ensureMailKeyUpgraded(): Promise<OpenedWebMailVault | null> {
   if (upgradeFlight?.session === session) return upgradeFlight.promise;
   const promise = runMailKeyUpgrade(session).then(
     (upgraded) => {
+      if (upgradeFlight?.promise === promise) upgradeFlight = null;
       if (upgradeRetry?.session === session) {
         clearTimeout(upgradeRetry.timer);
         upgradeRetry = null;
@@ -331,7 +339,6 @@ export function subscribeMailKeyUpgrade(
 /** An inbox still on a classical key asks again on each mail sync: a failed upgrade starts over and a finished one is reread. */
 export async function recheckMailKeyUpgrade(): Promise<void> {
   await ensureMailKeyUpgraded();
-  for (const listener of upgradeListeners) listener(null);
 }
 
 function isConflict(error: unknown): boolean {

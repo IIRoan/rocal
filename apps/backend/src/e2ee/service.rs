@@ -179,11 +179,8 @@ pub(super) fn wrapped_keys(
 
 fn key_version(key_version: Option<i32>) -> Result<i32, AppError> {
     let key_version = key_version.unwrap_or(1);
-    if key_version < 1 {
-        return Err(AppError::field(
-            "Key version must be at least 1",
-            "keyVersion",
-        ));
+    if !(1..=2).contains(&key_version) {
+        return Err(AppError::field("Key version must be 1 or 2", "keyVersion"));
     }
     Ok(key_version)
 }
@@ -267,11 +264,11 @@ pub async fn register_device(
     };
     let transaction = state.db.begin().await?;
     super::migration::lock_account(&transaction, &user.id).await?;
-    if requires_key_recovery(&transaction, &user.id, keys.key_version).await? {
+    if requires_key_recovery(&transaction, &user.id).await? {
         return Err(AppError::Conflict(KEY_RECOVERY_REQUIRED.into()));
     }
     if let Some(envelope) = queries::password_envelope(&transaction, &user.id).await? {
-        if keys.key_version < envelope.key_version {
+        if keys.key_version != envelope.key_version {
             return Err(AppError::Conflict(
                 "Sign in again to update this device's encryption keys.".into(),
             ));
@@ -366,7 +363,7 @@ pub async fn store_password_envelope(
             ));
         }
     } else {
-        if requires_key_recovery(&transaction, &user.id, keys.key_version).await? {
+        if requires_key_recovery(&transaction, &user.id).await? {
             return Err(AppError::Conflict(KEY_RECOVERY_REQUIRED.into()));
         }
         let current = crate::auth::store::credential_account(&transaction, &user.id)
@@ -395,10 +392,8 @@ pub async fn has_password_envelope<C: ConnectionTrait>(
 pub async fn requires_key_recovery<C: ConnectionTrait>(
     db: &C,
     user_id: &str,
-    key_version: i32,
 ) -> Result<bool, sea_orm::DbErr> {
-    Ok(key_version >= 2
-        && !has_password_envelope(db, user_id).await?
+    Ok(!has_password_envelope(db, user_id).await?
         && super::recovery::has_legacy_kit(db, user_id).await?)
 }
 

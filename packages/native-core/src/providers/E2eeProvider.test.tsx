@@ -64,6 +64,7 @@ jest.mock("../lib/native-e2ee-provider", () => {
         e2ee: E2eeModule,
         _url: string,
         password: string,
+        _email: string,
         envelope: E2eePasswordRecord,
         keys?: { accountKey: CryptoKey; blindIndexKey: CryptoKey },
       ) => ({

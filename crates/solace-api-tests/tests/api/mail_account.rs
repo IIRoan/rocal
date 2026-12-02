@@ -687,7 +687,7 @@ async fn vault_backups_round_trip_and_keep_the_seal_unless_replaced() {
     let seal = stored.wrapped_secret.clone();
 
     let mut update = MailVaultBackupRequest {
-        vault_version: 2,
+        vault_version: 1,
         encrypted_vault_b64: "  bmV3IHZhdWx0  ".into(),
         kdf: " ARGON2ID ".into(),
         kdf_params: kdf_params(),
@@ -706,7 +706,7 @@ async fn vault_backups_round_trip_and_keep_the_seal_unless_replaced() {
         updated,
         MailVaultBackup {
             email: owner.user.email.clone(),
-            vault_version: 2,
+            vault_version: 1,
             encrypted_vault_b64: "bmV3IHZhdWx0".into(),
             kdf: "argon2id".into(),
             kdf_params: MailVaultKdfParams {
@@ -763,7 +763,7 @@ async fn vault_backups_round_trip_and_keep_the_seal_unless_replaced() {
     assert_eq!(
         row,
         (
-            2,
+            1,
             "argon2id".into(),
             Some(new_seal),
             Some("AES-GCM-256".into())
@@ -1955,7 +1955,7 @@ async fn a_new_post_quantum_mailbox_requires_the_upgraded_account_key() {
     let app = TestApp::spawn().await;
     let mut user = app.user().await;
     let mut request = bootstrap_request(0);
-    request.public_key_armored = rotation_fixture("/next/0/publicKeyArmored");
+    request.public_key_armored = candidate(0, &user.email).armored();
     request.fingerprint = rotation_fingerprint(0);
     request.vault_version = 2;
     request.wrap_algorithm = Some(Some("e2ee-account-key-v2".into()));
@@ -1963,6 +1963,32 @@ async fn a_new_post_quantum_mailbox_requires_the_upgraded_account_key() {
     assert_eq!(count(&app.db, ENTRY_COUNT, &user.id).await, 0);
 
     upgrade_account_key(&app, &user.id).await;
+    for (field, invalid) in [
+        (
+            "fingerprint",
+            json!("0000000000000000000000000000000000000000"),
+        ),
+        ("vaultVersion", json!(1)),
+        ("wrapAlgorithm", json!("e2ee-account-key-v1")),
+        (
+            "publicKeyArmored",
+            json!(candidate(0, "other@solace.test").armored()),
+        ),
+    ] {
+        let mut body = json_body(&request);
+        body[field] = invalid;
+        ok(user
+            .agent
+            .send(
+                Method::POST,
+                "/api/mail/account/bootstrap",
+                Some(body),
+                &CURRENT_CLIENT,
+            )
+            .await
+            .and_then(|response| response.expect_status(400)));
+        assert_eq!(count(&app.db, ENTRY_COUNT, &user.id).await, 0);
+    }
     let response = ok(user
         .agent
         .send(
@@ -1976,6 +2002,7 @@ async fn a_new_post_quantum_mailbox_requires_the_upgraded_account_key() {
         .expect_status(200)
         .and_then(|response| response.dto()));
     assert_eq!(signup.fingerprint, request.fingerprint);
+    assert_eq!(signup.email, user.email);
     assert!(signup.encryption_at_rest_enabled);
     let vault = stored_vault(&mut user).await;
     assert_eq!(vault.vault_version, 2);
@@ -2232,7 +2259,7 @@ async fn key_rotation_stores_the_vault_first_then_switches_the_mailbox_key() {
     let entry = row_json(
         &app.db,
         "SELECT jsonb_build_object('key', public_key_armored, 'fingerprint', public_key_fingerprint, 'algorithm', key_algorithm, \
-         'keyId', stalwart_public_key_id, 'createdAt', key_created_at) FROM mail_directory_entry WHERE user_id = $1",
+         'keyId', stalwart_public_key_id, 'createdAt', extract(epoch from key_created_at)::bigint) FROM mail_directory_entry WHERE user_id = $1",
         &owner.user.id,
     )
     .await;
@@ -2243,7 +2270,7 @@ async fn key_rotation_stores_the_vault_first_then_switches_the_mailbox_key() {
             "fingerprint": fingerprint,
             "algorithm": "openpgp-mlkem768-x25519",
             "keyId": rotated.stalwart_public_key_id,
-            "createdAt": "2026-11-30T12:00:00",
+            "createdAt": rotation_public("next/0").primary_key.created_at().as_secs(),
         })
     );
     let remote = stalwart_account(&app, owner.account_id())
@@ -2553,7 +2580,7 @@ async fn a_version_2_vault_is_only_replaced_by_a_client_that_read_it() {
         kdf: "argon2id".into(),
         kdf_params: kdf_params(),
         wrapped_secret: None,
-        wrap_algorithm: None,
+        wrap_algorithm: Some(Some("e2ee-account-key-v2".into())),
         expected_encrypted_vault_b64: Some("c3RhbGU=".into()),
     };
     let vault_put = "/api/mail/account/vault-backup";
@@ -2590,6 +2617,14 @@ async fn a_version_2_vault_is_only_replaced_by_a_client_that_read_it() {
             .await
             .expect_error(409, "Conflict", upgraded));
     }
+    let mut downgraded = update.clone();
+    downgraded.expected_encrypted_vault_b64 = Some("djI=".into());
+    downgraded.wrap_algorithm = Some(Some("e2ee-account-key-v1".into()));
+    ok(owner
+        .user
+        .put(vault_put, json_body(&downgraded))
+        .await
+        .expect_status(400));
     let reader = MailVaultBackupRequest {
         vault_version: 2,
         encrypted_vault_b64: "djJi".into(),
@@ -2706,5 +2741,44 @@ async fn turning_off_encrypt_on_append_keeps_the_key_a_rotation_installed() {
         assert_eq!(after, installed, "{after}");
         assert_eq!(after["publicKey"], json!(rotated.stalwart_public_key_id));
         assert_eq!(after["encryptOnAppend"], json!(false));
+    }
+}
+
+#[tokio::test]
+async fn key_rotation_rejects_ambiguous_packets_without_changing_the_vault() {
+    let app = TestApp::spawn().await;
+    let mut owner = rotation_mailbox(&app).await;
+    upgrade_account_key(&app, &owner.user.id).await;
+    let before = stored_vault(&mut owner.user).await;
+    let next = candidate(0, &owner.signup.email).certify(
+        &rotation_secret("origin"),
+        SignatureType::CertGeneric,
+        now(),
+        None,
+    );
+    let mut misplaced = revoked_key(&next.secret, next.key.clone());
+    let revocation = misplaced
+        .details
+        .revocation_signatures
+        .pop()
+        .expect("revocation");
+    misplaced.details.users[0]
+        .signatures
+        .push(revocation.clone());
+    let mut misplaced_subkey = next.key.clone();
+    misplaced_subkey.public_subkeys[0]
+        .signatures
+        .push(revocation);
+    for key in [
+        format!("{}{}", next.armored(), fixture_key("test1.asc")),
+        armored(&misplaced),
+        armored(&misplaced_subkey),
+    ] {
+        let mut request = rotation_request(&owner.signup.email, 0, &before.encrypted_vault_b64);
+        request.public_key_armored = key;
+        ok(rotate(&mut owner.user, json_body(&request))
+            .await
+            .expect_status(400));
+        assert_eq!(stored_vault(&mut owner.user).await, before);
     }
 }

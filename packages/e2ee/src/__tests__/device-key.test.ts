@@ -2,6 +2,7 @@ import { describe, expect, it, jest } from "@jest/globals";
 import { registerAccountKeyRing } from "../account-key-ring";
 import {
   lockWithoutDeviceKeys,
+  isUnchangedLegacyEnvelope,
   resolveDeviceEnvelopeSalt,
   shouldUpgradePasswordEnvelope,
   unwrapSignInPasswordEnvelope,
@@ -191,4 +192,12 @@ describe("lockWithoutDeviceKeys", () => {
     expect(lockWithoutDeviceKeys(noEnvelope)).toBe("cannot-open");
     expect(lockWithoutDeviceKeys({ ...noEnvelope, hasOtherDevices: false })).toBeNull();
   });
+});
+
+it("treats omitted legacy KDF parameters as the null values returned by the API", async () => {
+  const { envelope } = await envelopeFor("synthetic-password");
+  const legacy = { ...envelope, kdfMemoryKiB: undefined, kdfParallelism: undefined };
+  const stored = { ...legacy, kdfMemoryKiB: null, kdfParallelism: null };
+  expect(isUnchangedLegacyEnvelope(legacy, stored)).toBe(true);
+  expect(isUnchangedLegacyEnvelope(envelope, { ...stored, wrappedAccountKey: "different" })).toBe(false);
 });

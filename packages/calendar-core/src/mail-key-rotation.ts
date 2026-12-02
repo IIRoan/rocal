@@ -1,3 +1,4 @@
+import { MAIL_TRUST_MAX_PREVIOUS_KEYS } from "./mail-key-continuity";
 import type { Schema } from "@workspace/api-contracts";
 import type { MailVaultKdfParams } from "./mail-types";
 
@@ -252,8 +253,12 @@ export async function rekeyMailKeys<
   const generatedKey = await provider.readPrivateKey({
     armoredKey: generated.privateKey,
   });
-  // Every key this address used vouches for the new one, so a correspondent who saved any of them accepts the rotation.
-  const created = await generatedKey.signAllUsers(certifiers);
+  // The current key must certify its successor; expired historical keys remain available only for decryption.
+  const [current, ...history] = certifiers;
+  if (!current) throw new Error("The current mail key is missing.");
+  let created = await generatedKey.signAllUsers([current]);
+  for (const key of history.slice(0, MAIL_TRUST_MAX_PREVIOUS_KEYS))
+    created = await created.signAllUsers([key]).catch(() => created);
   if (!isPostQuantumMailKey(created))
     throw new Error("The new mail key is not post-quantum.");
   return {

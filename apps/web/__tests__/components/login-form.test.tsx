@@ -550,6 +550,25 @@ describe("LoginForm", () => {
     expect(document.cookie).not.toContain("solace_enc_pw");
   });
 
+  it("clears the sign-in secret and releases the form when signup rejects", async () => {
+    mockEmailSignUp.mockRejectedValueOnce(new Error("Synthetic signup failure"));
+    await renderForm();
+    await act(async () => {
+      Array.from(container.querySelectorAll("button")).find((button) => button.textContent === "Sign up")?.click();
+    });
+    await act(async () => {
+      for (const [selector, value] of [["#name", "Avery"], ["#desired-email", "avery"], ["#invite-token", "valid-invite-token"], ["#password", "Secret123!"]]) {
+        const input = container.querySelector<HTMLInputElement>(selector);
+        if (!input) throw new Error("Missing signup input");
+        setInputValue(input, value);
+      }
+      Array.from(container.querySelectorAll("button")).find((button) => button.textContent?.includes("Create account"))?.click();
+    });
+    expect(mockEmailSignUp).toHaveBeenCalled();
+    expect(mockPendingPassword.current).toBeNull();
+    expect(container.textContent).not.toContain("Creating account…");
+  });
+
   it("shows the availability error and skips sign-up when the Solace email is taken", async () => {
     mockCheckEmailAvailability.mockResolvedValueOnce({
       email: "avery",

@@ -15,7 +15,7 @@ let mockAuth = {
   session: { token: "session-a" },
 };
 let mockReady = false;
-let mockScope = { accountId: "account-a", generation: 1 };
+let mockScope: { accountId: string; generation: number } | null = { accountId: "account-a", generation: 1 };
 let mockScopeListener: (() => void) | null = null;
 let mockRegistrationListener: (() => void) | null = null;
 const mockRemove = jest.fn();
@@ -64,8 +64,8 @@ jest.mock("../lib/session-data-lifecycle", () => ({
       mockScopeListener = null;
     };
   },
-  captureSessionDataScope: (owner: string) =>
-    mockScope.accountId === owner ? mockScope : null,
+  captureSessionDataScope: (owner?: string) =>
+    !owner || mockScope?.accountId === owner ? mockScope : null,
   isSessionDataScopeCurrent: (scope: unknown) => scope === mockScope,
 }));
 
@@ -137,7 +137,17 @@ it("cancels the registration subscription and late grant writes when unmounted",
 
 it("erases the previous preview credential immediately when the session scope ends", async () => {
   await act(async () => root.render(<Consumer />));
-  expect(clearNotificationExtensionMailPreviewAuth).toHaveBeenCalledTimes(1);
+  expect(clearNotificationExtensionMailPreviewAuth).not.toHaveBeenCalled();
+  mockScope = null;
   await act(async () => mockScopeListener?.());
-  expect(clearNotificationExtensionMailPreviewAuth).toHaveBeenCalledTimes(2);
+  expect(clearNotificationExtensionMailPreviewAuth).toHaveBeenCalledTimes(1);
+});
+
+
+it("keeps a saved preview grant through offline startup and first session activation", async () => {
+  mockScope = null;
+  await act(async () => root.render(<Consumer />));
+  mockScope = { accountId: "account-a", generation: 2 };
+  await act(async () => mockScopeListener?.());
+  expect(clearNotificationExtensionMailPreviewAuth).not.toHaveBeenCalled();
 });

@@ -327,7 +327,10 @@ export function LoginFormBody({ loginSearchParams }: LoginFormBodyProps) {
     };
   }
 
+  useEffect(() => () => clearPendingAuthPassword(), []);
+
   function switchMode(mode: AuthMode) {
+    clearPendingAuthPassword();
     dispatchFields({ type: "switch-mode", mode });
     dispatchChrome({ type: "clear-messages" });
     dispatchEmailAvailability({ type: "reset", checking: false });
@@ -791,9 +794,8 @@ export function LoginFormBody({ loginSearchParams }: LoginFormBodyProps) {
     return true;
   }
 
-  async function handleEmailAuth(e: React.FormEvent) {
+  async function submitEmailAuth(e: React.FormEvent) {
     e.preventDefault();
-    if (emailLoading) return;
     const normalizedEmail = normalizeFormValue(email);
     const trimmedName = name.trim();
     let authEmail = normalizedEmail;
@@ -808,7 +810,6 @@ export function LoginFormBody({ loginSearchParams }: LoginFormBodyProps) {
     if (isSignUp) {
       if (!trimmedName) {
         failField("name", "Enter your name.");
-        dispatchChrome({ type: "finish-email-auth" });
         return;
       }
 
@@ -817,18 +818,15 @@ export function LoginFormBody({ loginSearchParams }: LoginFormBodyProps) {
           "password",
           "Choose a password that meets every requirement below.",
         );
-        dispatchChrome({ type: "finish-email-auth" });
         return;
       }
 
       const availability = await resolveAvailableSignupEmail(desiredEmail);
       if (!availability) {
-        dispatchChrome({ type: "finish-email-auth" });
         return;
       }
 
       if (!(await claimRequiredInvite(availability.normalizedEmail))) {
-        dispatchChrome({ type: "finish-email-auth" });
         return;
       }
 
@@ -848,7 +846,6 @@ export function LoginFormBody({ loginSearchParams }: LoginFormBodyProps) {
             signUpResult.error.message ||
             "Unable to create your account. Try again.",
         });
-        dispatchChrome({ type: "finish-email-auth" });
         return;
       }
 
@@ -859,7 +856,6 @@ export function LoginFormBody({ loginSearchParams }: LoginFormBodyProps) {
     } else {
       if (!normalizedEmail) {
         failField("email", "Enter your account email address.");
-        dispatchChrome({ type: "finish-email-auth" });
         return;
       }
 
@@ -886,7 +882,6 @@ export function LoginFormBody({ loginSearchParams }: LoginFormBodyProps) {
               "Unable to sign in. Check your connection and try again.",
             ),
           });
-          dispatchChrome({ type: "finish-email-auth" });
           return;
         }
       }
@@ -901,27 +896,33 @@ export function LoginFormBody({ loginSearchParams }: LoginFormBodyProps) {
             type: "set-error",
             error: getSignInErrorMessage(signInResult.error),
           });
-          dispatchChrome({ type: "finish-email-auth" });
           return;
         }
       }
     }
 
-    try {
-      await finalizePasswordAuth(password, authEmail);
-    } catch (err) {
-      log.error("Email auth failed:", err);
-      dispatchChrome({
-        type: "set-error",
-        error: getErrorMessage(
-          err,
-          "Unable to sign in. Check your connection and try again.",
-        ),
-      });
-    }
-
-    dispatchChrome({ type: "finish-email-auth" });
+    await finalizePasswordAuth(password, authEmail);
   };
+
+  async function handleEmailAuth(e: React.FormEvent) {
+    if (emailLoading) {
+      e.preventDefault();
+      return;
+    }
+    await submitEmailAuth(e)
+      .catch((error: unknown) => {
+        clearPendingAuthPassword();
+        log.error("Email auth failed:", error);
+        dispatchChrome({
+          type: "set-error",
+          error: getErrorMessage(
+            error,
+            "Unable to sign in. Check your connection and try again.",
+          ),
+        });
+      })
+      .finally(() => dispatchChrome({ type: "finish-email-auth" }));
+  }
 
   /** A recovered account signs in through the normal submit, so the new password opens the keys as any sign-in does. */
   function signInAfterRecovery(recoveredEmail: string, newPassword: string) {

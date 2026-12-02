@@ -254,13 +254,18 @@ async fn relay(state: &AppState, upstream_path: String, request: Request) -> Res
         );
     }
     let cookies = parts.extensions.get::<ResponseCookies>();
+    let session_started = Instant::now();
+    let active = match optional_session(state, &parts.headers, cookies).await {
+        Ok(active) => active,
+        Err(error) => return error.into_response(),
+    };
     if !parts.method.is_safe()
-        && let Ok(Some(active)) = optional_session(state, &parts.headers, cookies).await
+        && let Some(active) = &active
         && let Err(error) = encryption_protocol(
             state,
             &parts.headers,
             &active.user.id,
-            true,
+            &parts.method,
             parts.uri.path(),
         )
         .await
@@ -277,7 +282,8 @@ async fn relay(state: &AppState, upstream_path: String, request: Request) -> Res
     let attempt = Attempt {
         state,
         headers: &parts.headers,
-        cookies,
+        active,
+        session_time: session_started.elapsed(),
         client_authorization: client_authorization.as_deref(),
         upstream_path: &upstream_path,
         query: parts.uri.query(),
@@ -335,7 +341,8 @@ async fn outgoing_body(method: &Method, headers: &HeaderMap, body: Body) -> Opti
 struct Attempt<'a> {
     state: &'a AppState,
     headers: &'a HeaderMap,
-    cookies: Option<&'a ResponseCookies>,
+    active: Option<crate::auth::session::ActiveSession>,
+    session_time: Duration,
     client_authorization: Option<&'a str>,
     upstream_path: &'a str,
     query: Option<&'a str>,
@@ -358,7 +365,10 @@ enum Sent {
 impl Attempt<'_> {
     /// One upstream try; `retry_after` is the auth source whose token Stalwart just refused.
     async fn send(&self, outgoing: &mut Outgoing, retry_after: Option<AuthSource>) -> Sent {
-        let mut timings = Timings::default();
+        let mut timings = Timings {
+            session: self.session_time,
+            ..Timings::default()
+        };
         let mut authorization = self.client_authorization.map(str::to_owned);
         let mut auth_source = if authorization.is_some() {
             AuthSource::ClientBearer
@@ -446,19 +456,11 @@ impl Attempt<'_> {
         retry_after: Option<AuthSource>,
         timings: &mut Timings,
     ) -> Result<Option<String>, AppError> {
-        let session_started = Instant::now();
-        let active = optional_session(self.state, self.headers, self.cookies)
-            .await
-            .unwrap_or_else(|error| {
-                tracing::debug!(error = %redact_pii(&error.to_string()), "JMAP proxy session lookup failed");
-                None
-            });
-        timings.session = session_started.elapsed();
-        let Some(active) = active else {
+        let Some(active) = &self.active else {
             return Ok(None);
         };
-        step_up(self.state, self.headers, &active).await?;
-        let user = active.user;
+        step_up(self.state, self.headers, active).await?;
+        let user = &active.user;
         let email = user.email.trim();
         if email.is_empty() {
             return Ok(None);

@@ -255,7 +255,7 @@ async fn issue_access_token(
     })
 }
 
-async fn ensure_bridge_password(
+pub(super) async fn ensure_bridge_password(
     state: &AppState,
     admin: &Admin<'_>,
     account_id: &str,
@@ -363,13 +363,30 @@ async fn bootstrap_locked(
             "wrappedSecret",
         ));
     }
-    // A post-quantum key's vault secret is never sealed under an account key from before version 2.
-    if super::rotation::is_post_quantum_key(&request.public_key_armored)
-        && crate::e2ee::service::account_key_version(&state.db, &user.id).await? < 2
-    {
-        return Err(AppError::Conflict(
-            "Upgrade your account encryption key before your mail key.".into(),
-        ));
+    if super::rotation::is_post_quantum_key(&request.public_key_armored) {
+        if crate::e2ee::service::account_key_version(&state.db, &user.id).await? < 2 {
+            return Err(AppError::Conflict(
+                "Upgrade your account encryption key before your mail key.".into(),
+            ));
+        }
+        if request.vault_version != 2
+            || request
+                .wrap_algorithm
+                .as_ref()
+                .and_then(|value| value.as_deref())
+                != Some("e2ee-account-key-v2")
+        {
+            return Err(AppError::field(
+                "The mailbox key requires an upgraded encrypted vault.",
+                "wrapAlgorithm",
+            ));
+        }
+        if !super::rotation::is_usable_mail_key(&request.public_key_armored, &user.email) {
+            return Err(AppError::field(
+                "The mailbox key must be current, unrevoked and name your address.",
+                "publicKeyArmored",
+            ));
+        }
     }
     let address = mailbox_address(&user.email)?;
     let existing = find_or_attach(state, &user.id, &address.email).await?;
@@ -454,7 +471,13 @@ fn provisioning(
     } else {
         algorithm
     };
-    let created_at = key_created_at(&request.created_at)?;
+    key_created_at(&request.created_at)?;
+    let created_at = super::rotation::key_created_at(&public_key_armored).ok_or_else(|| {
+        AppError::field(
+            "The submitted public key could not be parsed as OpenPGP.",
+            "publicKeyArmored",
+        )
+    })?;
     if encrypted_vault_b64.is_empty() {
         return Err(AppError::field(
             "An encrypted vault backup is required.",
@@ -478,7 +501,7 @@ fn provisioning(
     })
 }
 
-pub(super) fn key_created_at(value: &str) -> Result<time::PrimitiveDateTime, AppError> {
+fn key_created_at(value: &str) -> Result<time::PrimitiveDateTime, AppError> {
     instant::parse_js_date(value)
         .and_then(instant::from_unix_millis)
         .ok_or_else(|| AppError::field("Key creation time must be a valid ISO date.", "createdAt"))
@@ -493,6 +516,12 @@ pub(super) fn stored_vault(
     wrapped_secret: String,
     wrap_algorithm: Option<String>,
 ) -> Result<Vault, AppError> {
+    if vault_version >= 2 && wrap_algorithm.as_deref() != Some("e2ee-account-key-v2") {
+        return Err(AppError::field(
+            "The upgraded vault must stay sealed to your upgraded account key.",
+            "wrapAlgorithm",
+        ));
+    }
     let kdf = js_trim(kdf).to_lowercase();
     if kdf != "argon2id" {
         return Err(AppError::field(

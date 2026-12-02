@@ -122,6 +122,7 @@ pub async fn rotate_key(
     State(state): State<AppState>,
     ValidJson(body): ValidJson<MailKeyRotationRequest>,
 ) -> Result<Json<MailSignup>, AppError> {
+    rate_limit::enforce("mail-key-rotation", &user.id, Limit::per_minute(30))?;
     Ok(Json(
         super::rotation::rotate_key(&state, &user, body).await?,
     ))
@@ -134,6 +135,7 @@ pub async fn disable_append_encryption(
     user: RouteUser,
     State(state): State<AppState>,
 ) -> Result<Json<SuccessMessage>, AppError> {
+    rate_limit::enforce("mail-append-encryption", &user.id, Limit::per_minute(30))?;
     Ok(Json(
         super::rotation::disable_append_encryption(&state, &user).await?,
     ))

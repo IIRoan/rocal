@@ -38,10 +38,6 @@ final class NotificationService: UNNotificationServiceExtension {
   }
 
   override func serviceExtensionTimeWillExpire() {
-    lock.lock()
-    let task = mailTask
-    lock.unlock()
-    task?.cancel()
     complete(nil)
   }
 
@@ -53,8 +49,12 @@ final class NotificationService: UNNotificationServiceExtension {
       return
     }
     contentHandler = nil
+    bestAttemptContent = nil
+    let task = mailTask
+    mailTask = nil
     update?(content)
     lock.unlock()
+    task?.cancel()
     handler(content)
   }
 
@@ -66,9 +66,11 @@ final class NotificationService: UNNotificationServiceExtension {
     let rawKeys = SharedKeychain.read(SharedKeychain.notificationKeys)
       .flatMap { $0.data(using: .utf8) }
       .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String] }
-    let strings = rawKeys ?? SharedKeychain.read(SharedKeychain.notificationKey).map { [$0] } ?? []
-    let keys = strings.prefix(2).compactMap { Base64URL.decode($0) }
-      .filter { $0.count == 32 }.map { SymmetricKey(data: $0) }
+    var bytes = (rawKeys ?? []).prefix(2).compactMap { Base64URL.decode($0) }.filter { $0.count == 32 }
+    if bytes.isEmpty, let legacy = SharedKeychain.read(SharedKeychain.notificationKey).flatMap(Base64URL.decode), legacy.count == 32 {
+      bytes = [legacy]
+    }
+    let keys = bytes.map { SymmetricKey(data: $0) }
     guard !keys.isEmpty else {
       complete(nil)
       return
@@ -146,14 +148,9 @@ final class NotificationService: UNNotificationServiceExtension {
     configuration.httpShouldSetCookies = false
     configuration.httpCookieAcceptPolicy = .never
     configuration.urlCache = nil
-    let session = URLSession(configuration: configuration, delegate: NoPreviewRedirects(), delegateQueue: nil)
-
-    let task = session.dataTask(with: request) { [weak self] data, response, error in
-      session.finishTasksAndInvalidate()
+    let receiver = PreviewResponse { [weak self] data in
       guard let self = self else { return }
       guard
-        error == nil,
-        let http = response as? HTTPURLResponse, http.statusCode == 200,
         let data = data,
         let summary = EmailSummary(previewResponse: data)
       else {
@@ -171,14 +168,52 @@ final class NotificationService: UNNotificationServiceExtension {
         }
       }
     }
+    let session = URLSession(configuration: configuration, delegate: receiver, delegateQueue: nil)
+    let task = session.dataTask(with: request)
     lock.lock()
+    guard contentHandler != nil else {
+      lock.unlock()
+      session.invalidateAndCancel()
+      return
+    }
     mailTask = task
-    lock.unlock()
     task.resume()
+    lock.unlock()
   }
 }
 
-final class NoPreviewRedirects: NSObject, URLSessionTaskDelegate {
+final class PreviewResponse: NSObject, URLSessionDataDelegate {
+  private static let limit = 64 * 1024
+  private var body = Data()
+  private var accepted = false
+  private let completion: (Data?) -> Void
+
+  init(completion: @escaping (Data?) -> Void) {
+    self.completion = completion
+  }
+
+  func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                  completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+    accepted = (response as? HTTPURLResponse)?.statusCode == 200 && response.expectedContentLength <= Int64(Self.limit)
+    completionHandler(accepted ? .allow : .cancel)
+  }
+
+  func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+    guard accepted && data.count <= Self.limit - body.count else {
+      accepted = false
+      body.removeAll()
+      dataTask.cancel()
+      return
+    }
+    body.append(data)
+  }
+
+  func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+    completion(error == nil && accepted ? body : nil)
+    body.removeAll()
+    session.finishTasksAndInvalidate()
+  }
+
   func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                   newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
     completionHandler(nil)
@@ -303,13 +338,27 @@ struct MailPreviewAuth {
     guard
       let data = json.data(using: .utf8),
       let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-      let apiBaseUrl = object["apiBaseUrl"] as? String, !apiBaseUrl.isEmpty,
-      let token = object["token"] as? String, token.hasPrefix("np1.")
+      let apiBaseUrl = object["apiBaseUrl"] as? String,
+      let origin = URLComponents(string: apiBaseUrl), origin.scheme == "https",
+      let host = origin.host, !host.isEmpty,
+      origin.user == nil, origin.password == nil, origin.query == nil, origin.fragment == nil,
+      origin.path.isEmpty || origin.path == "/",
+      let expiresAt = object["expiresAt"] as? String,
+      let expiry = Self.expiry(expiresAt), expiry > Date(),
+      let token = object["token"] as? String, token.hasPrefix("np1."), token.count <= 2048
     else {
       return nil
     }
     self.apiBaseUrl = apiBaseUrl
     self.token = token
+  }
+
+  private static func expiry(_ text: String) -> Date? {
+    let formatter = ISO8601DateFormatter()
+    formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    if let date = formatter.date(from: text) { return date }
+    formatter.formatOptions = [.withInternetDateTime]
+    return formatter.date(from: text)
   }
 
   func previewRequest(notificationJobId: String) -> URLRequest? {

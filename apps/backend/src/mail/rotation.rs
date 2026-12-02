@@ -1,7 +1,11 @@
 //! Mail key rotation: the vault holding the new key is stored before Stalwart or the directory switch to it, so a failed step resumes from that vault.
 
-use pgp::composed::{Any, SignedPublicKey};
+use std::io::Read;
+
+use pgp::composed::{Deserializable, SignedPublicKey};
+use pgp::crypto::hash::HashAlgorithm;
 use pgp::packet::{Signature, SignatureType};
+use pgp::ser::Serialize;
 use pgp::types::{Duration, KeyDetails, KeyVersion, SignedUser, Tag, Timestamp};
 use solace_api_types::SuccessMessage;
 use solace_api_types::mail::{MailAccountId, MailKeyRotationRequest, MailSignup};
@@ -25,7 +29,7 @@ const ROTATION_WRAP_ALGORITHM: &str = "e2ee-account-key-v2";
 
 /// Exactly the shape clients generate: a v4 Ed25519 primary and one ML-KEM-768+X25519 subkey, so nothing else can encrypt.
 pub fn is_post_quantum_key(armored: &str) -> bool {
-    let Ok((Any::PublicKey(key), _)) = Any::from_string(armored) else {
+    let Some(key) = read_key(armored) else {
         return false;
     };
     matches!(key.primary_key.version(), KeyVersion::V4)
@@ -73,27 +77,79 @@ pub fn certifies_rotation(next_armored: &str, current_armored: &str, email: &str
 }
 
 fn read_key(armored: &str) -> Option<SignedPublicKey> {
-    match Any::from_string(armored) {
-        Ok((Any::PublicKey(key), _)) => Some(key),
-        _ => None,
+    let armored = armored.trim();
+    if !armored.starts_with("-----BEGIN PGP PUBLIC KEY BLOCK-----")
+        || !armored.ends_with("-----END PGP PUBLIC KEY BLOCK-----")
+        || armored.matches("-----BEGIN ").count() != 1
+        || armored
+            .matches("-----END PGP PUBLIC KEY BLOCK-----")
+            .count()
+            != 1
+    {
+        return None;
     }
+    let mut bytes = Vec::new();
+    pgp::armor::Dearmor::new(armored.as_bytes())
+        .read_to_end(&mut bytes)
+        .ok()?;
+    let key = SignedPublicKey::from_bytes(bytes.as_slice()).ok()?;
+    let user_signature = |signature: &Signature| {
+        is_certification(signature) || signature.typ() == Some(SignatureType::CertRevocation)
+    };
+    if key
+        .details
+        .direct_signatures
+        .iter()
+        .any(|signature| signature.typ() != Some(SignatureType::Key))
+        || !key
+            .details
+            .users
+            .iter()
+            .all(|user| user.signatures.iter().all(user_signature))
+        || !key
+            .details
+            .user_attributes
+            .iter()
+            .all(|user| user.signatures.iter().all(user_signature))
+        || !key.public_subkeys.iter().all(|subkey| {
+            subkey.signatures.iter().all(|signature| {
+                matches!(
+                    signature.typ(),
+                    Some(SignatureType::SubkeyBinding | SignatureType::SubkeyRevocation)
+                )
+            })
+        })
+    {
+        return None;
+    }
+    // Reject dropped or reordered packets before another parser or Stalwart can interpret them differently.
+    (key.to_bytes().ok()? == bytes).then_some(key)
+}
+
+pub(super) fn key_created_at(armored: &str) -> Option<time::PrimitiveDateTime> {
+    let key = read_key(armored)?;
+    crate::instant::from_unix_millis(i64::from(key.primary_key.created_at().as_secs()) * 1000)
 }
 
 /// No authenticated key revocation or expired direct-key signature, and a live self-certified user ID (naming `email`, when given).
 fn live_primary(key: &SignedPublicKey, email: Option<&str>, now: u32) -> bool {
     let created = key.primary_key.created_at().as_secs();
     let verified = |signature: &&Signature| signature.verify_key(&key.primary_key).is_ok();
-    !key.details
-        .revocation_signatures
-        .iter()
-        .filter(verified)
-        .any(|signature| signature.typ() == Some(SignatureType::KeyRevocation))
+    created <= now
+        && !key
+            .details
+            .revocation_signatures
+            .iter()
+            .filter(verified)
+            .any(|signature| signature.typ() == Some(SignatureType::KeyRevocation))
         && key
             .details
             .direct_signatures
             .iter()
             .filter(verified)
-            .all(|signature| within(created, signature.key_expiration_time(), now))
+            .all(|signature| {
+                in_force(signature, now) && within(created, signature.key_expiration_time(), now)
+            })
         && key.details.users.iter().any(|user| {
             email.is_none_or(|email| names(user, email)) && self_certified(key, user, now)
         })
@@ -107,14 +163,19 @@ fn self_certified(key: &SignedPublicKey, user: &SignedUser, now: u32) -> bool {
             .verify_certification(&key.primary_key, Tag::UserId, &user.id)
             .is_ok()
     };
-    user.signatures.iter().any(|signature| {
-        is_certification(signature)
-            && verified(signature)
-            && in_force(signature, now)
-            && within(created, signature.key_expiration_time(), now)
-    }) && !user.signatures.iter().any(|signature| {
-        signature.typ() == Some(SignatureType::CertRevocation) && verified(signature)
-    })
+    let certifications = || {
+        user.signatures
+            .iter()
+            .filter(|signature| is_certification(signature) && verified(signature))
+    };
+    certifications()
+        .max_by_key(|signature| signature.created().map(Timestamp::as_secs))
+        .is_some_and(|signature| {
+            in_force(signature, now) && within(created, signature.key_expiration_time(), now)
+        })
+        && !user.signatures.iter().any(|signature| {
+            signature.typ() == Some(SignatureType::CertRevocation) && verified(signature)
+        })
 }
 
 /// Exactly one subkey, never revoked, whose authenticated bindings all allow encryption, are in force and keep it alive.
@@ -140,7 +201,8 @@ fn bound_subkey(key: &SignedPublicKey, now: u32) -> bool {
         flags.encrypt_comms() || flags.encrypt_storage()
     };
     // OpenPGP.js uses the newest binding, so every authenticated one must allow encryption and still hold.
-    of(SignatureType::SubkeyRevocation).next().is_none()
+    created <= now
+        && of(SignatureType::SubkeyRevocation).next().is_none()
         && of(SignatureType::SubkeyBinding).next().is_some()
         && of(SignatureType::SubkeyBinding).all(|signature| {
             flags(signature)
@@ -151,7 +213,16 @@ fn bound_subkey(key: &SignedPublicKey, now: u32) -> bool {
 
 /// A signature created by `now` and not past its own expiry.
 fn in_force(signature: &Signature, now: u32) -> bool {
-    signature
+    matches!(
+        signature.hash_alg(),
+        Some(
+            HashAlgorithm::Sha256
+                | HashAlgorithm::Sha384
+                | HashAlgorithm::Sha512
+                | HashAlgorithm::Sha3_256
+                | HashAlgorithm::Sha3_512
+        )
+    ) && signature
         .created()
         .map(Timestamp::as_secs)
         .is_some_and(|created| {
@@ -235,7 +306,8 @@ pub async fn rotate_key(
         ));
     }
     let email = service::normalize_email_or_throw(&user.email)?;
-    let created_at = service::key_created_at(&request.created_at)?;
+    let created_at = key_created_at(&public_key_armored)
+        .ok_or_else(|| AppError::field("The mailbox key is invalid.", "publicKeyArmored"))?;
     let encrypted_vault_b64 = js_trim(&request.encrypted_vault_b64).to_owned();
     let vault = service::stored_vault(
         request.vault_version,
@@ -295,10 +367,22 @@ pub async fn rotate_key(
             "publicKeyArmored",
         ));
     }
+    if mailbox.stalwart_account_id.trim().is_empty() {
+        return Err(AppError::Conflict(
+            "Mailbox setup is incomplete. Try again.".into(),
+        ));
+    }
     queries::upsert_vault(&state.db, &mailbox.id, vault).await?;
 
     let admin = Admin::new(state);
-    let token = owner_access_token(state, &admin, &user.id, &mailbox.email).await?;
+    let token = owner_access_token(
+        state,
+        &admin,
+        &user.id,
+        &mailbox.email,
+        &mailbox.stalwart_account_id,
+    )
+    .await?;
     let owner = admin.with_owner_token(&token);
     let account_id = &mailbox.stalwart_account_id;
     let key_id = owner
@@ -349,11 +433,19 @@ pub async fn disable_append_encryption(
     user: &RouteUser,
 ) -> Result<SuccessMessage, AppError> {
     let _lock = queries::acquire_provisioning_lock(state, &user.id).await?;
-    let mailbox = queries::entry_by_user(&state.db, &user.id)
+    let email = service::normalize_email_or_throw(&user.email)?;
+    let mailbox = service::find_or_attach(state, &user.id, &email)
         .await?
         .ok_or_else(|| AppError::NotFound("No mailbox is linked to this account.".into()))?;
     let admin = Admin::new(state);
-    let token = owner_access_token(state, &admin, &user.id, &mailbox.email).await?;
+    let token = owner_access_token(
+        state,
+        &admin,
+        &user.id,
+        &mailbox.email,
+        &mailbox.stalwart_account_id,
+    )
+    .await?;
     admin
         .with_owner_token(&token)
         .disable_append_encryption(&mailbox.stalwart_account_id)
@@ -371,13 +463,20 @@ async fn owner_access_token(
     admin: &Admin<'_>,
     user_id: &str,
     email: &str,
+    account_id: &str,
 ) -> Result<String, AppError> {
     let secret = bridge::secret(state.config.mail_bridge_hmac_key.as_deref(), user_id, email)
         .map_err(AppError::internal)?;
-    Ok(service::owner_token(state, admin, email, &secret)
-        .await
-        .map_err(service::upstream)?
-        .access_token)
+    let token = match service::owner_token(state, admin, email, &secret).await {
+        Err(crate::integrations::stalwart::admin::AdminError::LoginRejected) => {
+            service::ensure_bridge_password(state, admin, account_id, &secret).await?;
+            service::owner_token(state, admin, email, &secret)
+                .await
+                .map_err(service::upstream)?
+        }
+        result => result.map_err(service::upstream)?,
+    };
+    Ok(token.access_token)
 }
 
 #[cfg(test)]

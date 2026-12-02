@@ -3382,8 +3382,14 @@ export function useMailApp() {
     setSelectedMessageId(null);
     setSelectedMessagePlaintext(null);
     setSelectedMessageDecryptedHtml(null);
+    setSelectedMessageRead(null);
+    setSelectedMessageSignatureVerificationState("not_signed");
+    setSelectedMessageSenderKeyTrustState(undefined);
+    setSelectedMessageDecryptError(null);
+    setSelectedMessageIsDecrypting(false);
+    keywordReconciliation.reset();
     setIsBusy(false);
-  }), [accountUserId]);
+  }), [accountUserId, keywordReconciliation]);
 
   const handleSignOut = async () => {
     const finishNavigation = beginAuthNavigation("/");

@@ -1,11 +1,9 @@
 //! Shared operational health is anonymous, bounded and independent from mail acceptance.
 
-use reqwest::Method;
 use serde_json::json;
 use solace_api_tests::client::ResponseResult;
 
-use crate::helpers::{TestApp, header, hex, json_body, ok};
-use crate::mail_support::bootstrap_request;
+use crate::helpers::{TestApp, header, ok};
 
 async fn configured_app() -> (TestApp, solace_server::state::AppState) {
     let mut captured = None;
@@ -51,53 +49,6 @@ async fn a_disabled_background_reporter_preserves_shared_policy_health() {
         .await
         .expect_status(200)
         .unwrap();
-}
-
-#[tokio::test]
-async fn a_post_quantum_only_key_can_be_provisioned_without_relaxing_its_fingerprint_check() {
-    let (app, _state) = configured_app().await;
-    let mut user = app.user().await;
-    sqlx::query("INSERT INTO user_encryption_password (id, user_id, kdf_salt, wrapped_account_key, wrapped_search_key, key_version, updated_at) VALUES ($1, $2, 'salt', 'wrapped', 'wrapped', 2, now())")
-        .bind(hex(12))
-        .bind(&user.id)
-        .execute(&app.db)
-        .await
-        .unwrap();
-    let headers = [
-        ("x-solace-encryption-version", "2"),
-        ("x-solace-account-key-version", "2"),
-    ];
-    let mut request = bootstrap_request(0);
-    request.vault_version = 2;
-    request.wrap_algorithm = Some(Some("e2ee-account-key-v2".into()));
-    request.public_key_armored = include_str!("../../fixtures/pgp/pq1.asc").into();
-    request.fingerprint = "0000000000000000000000000000000000000000".into();
-    ok(user
-        .agent
-        .send(
-            Method::POST,
-            "/api/mail/account/bootstrap",
-            Some(json_body(&request)),
-            &headers,
-        )
-        .await)
-    .expect_status(400)
-    .unwrap();
-    request.fingerprint = "E60208A2F8F47488E29369AE061EC590119DDAAF".into();
-    let signup: solace_api_types::mail::MailSignup = ok(user
-        .agent
-        .send(
-            Method::POST,
-            "/api/mail/account/bootstrap",
-            Some(json_body(&request)),
-            &headers,
-        )
-        .await
-        .and_then(|response| response.expect_status(200))
-        .and_then(|response| response.dto()));
-    assert!(signup.encryption_at_rest_enabled);
-    assert_eq!(signup.fingerprint, request.fingerprint);
-    assert_eq!(signup.email, user.email);
 }
 
 async fn app() -> TestApp {

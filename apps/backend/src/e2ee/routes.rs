@@ -32,7 +32,7 @@ request_schema!(RegisterDeviceRequest => zod::object([
     ("wrappedAccountKey", zod::string().min(1).max(32768).optional()),
     ("wrappedSearchKey", zod::string().min(1).max(32768).optional()),
     ("wrapAlgorithm", zod::string().max(64).optional()),
-    ("keyVersion", zod::number().int().min(1).max(1000).optional()),
+    ("keyVersion", zod::number().int().min(1).max(2).optional()),
 ]).strict());
 
 request_schema!(PasswordEnvelopeRequest => zod::object([
@@ -46,7 +46,7 @@ request_schema!(PasswordEnvelopeRequest => zod::object([
     ("wrappedAccountKey", zod::string().min(1).max(32768)),
     ("wrappedSearchKey", zod::string().min(1).max(32768)),
     ("wrapAlgorithm", zod::string().max(64).optional()),
-    ("keyVersion", zod::number().int().min(1).max(1000).optional()),
+    ("keyVersion", zod::number().int().min(1).max(2).optional()),
 ]).strict());
 
 request_schema!(RecoveryKitRequest => zod::object([
@@ -54,7 +54,7 @@ request_schema!(RecoveryKitRequest => zod::object([
     ("recoveryAuthKey", zod::string().min(1).max(64)),
     ("wrappedAccountKey", zod::string().min(1).max(32768)),
     ("wrappedSearchKey", zod::string().min(1).max(32768)),
-    ("keyVersion", zod::number().int().min(1).max(1000).optional()),
+    ("keyVersion", zod::number().int().min(1).max(2).optional()),
 ]).strict());
 
 request_schema!(MigrateAccountKeysRequest => zod::object([
@@ -195,10 +195,12 @@ pub async fn delete_recovery_kit(
 
 /// Commits a new account-key generation over the legacy envelope the client opened.
 #[utoipa::path(put, path = "/api/e2ee/migrate", operation_id = "migrateE2eeAccountKeys", tag = "E2EE", request_body = MigrateAccountKeysRequest, responses((status = 200, body = PasswordEnvelope)))]
+#[tracing::instrument(skip_all)]
 pub async fn migrate_account_keys(
     user: RouteUser,
     State(state): State<AppState>,
     ValidJson(body): ValidJson<MigrateAccountKeysRequest>,
 ) -> Result<Json<PasswordEnvelope>, AppError> {
+    rate_limit::enforce("encryption-migration", &user.id, CREDENTIAL_PROOF_LIMIT)?;
     Ok(Json(super::migration::migrate(&state, &user, body).await?))
 }

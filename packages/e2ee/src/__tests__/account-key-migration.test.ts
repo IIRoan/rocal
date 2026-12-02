@@ -2,6 +2,11 @@ import { webcrypto } from "node:crypto";
 import { createE2eeModule } from "../e2ee-module";
 import type { CryptoProvider } from "../crypto-provider";
 import { getAccountKeyVersion } from "../account-key-ring";
+import {
+  decryptEntityName,
+  isEncryptedJsonPayload,
+  decryptEventContent,
+} from "../payloads";
 import { accountKeyRingCovers } from "../device-key";
 import { stubArgon2id } from "./envelope-fixtures";
 
@@ -133,4 +138,67 @@ it("still reads RSA device copies and legacy password envelopes", async () => {
   expect(await e2ee.decryptJsonPayload(fromPassword.accountKey, data)).toBe(
     "legacy",
   );
+});
+
+it.each([0, -1, 1.5, NaN, Infinity])(
+  "rejects invalid ciphertext version %s without trying retired keys",
+  async (version) => {
+    const old = await e2ee.generateAccountKey();
+    const current = await e2ee.migrateAccountKey(old);
+    const payload = {
+      ...(await e2ee.encryptJsonPayload(old, "legacy")),
+      version,
+    };
+    expect(isEncryptedJsonPayload(payload)).toBe(false);
+    await expect(e2ee.decryptJsonPayload(current, payload)).rejects.toThrow(
+      "Invalid encrypted content version",
+    );
+  },
+);
+
+it.each(["calendar", "category"] as const)(
+  "keeps legacy %s names readable but refuses a retired key for a new name format",
+  async (kind) => {
+    const old = await e2ee.generateAccountKey();
+    const current = await e2ee.migrateAccountKey(old);
+    for (const [key, version, expected] of [
+      [old, 1, "Private name"],
+      [current, 2, "Private name"],
+      [old, 2, null],
+    ] as const) {
+      const encryptedName = JSON.stringify(
+        await e2ee.encryptJsonPayload(
+          key,
+          { name: "Private name" },
+          `${kind}-name:v${version}`,
+        ),
+      );
+      await expect(
+        decryptEntityName(e2ee, { accountKey: current }, kind, {
+          encryptedName,
+          encryptionKeyVersion: version,
+        }),
+      ).resolves.toBe(expected);
+    }
+  },
+);
+
+it("retains pre-migration row-bound event content", async () => {
+  const old = await e2ee.generateAccountKey();
+  const current = await e2ee.migrateAccountKey(old);
+  const encryptedContent = JSON.stringify(
+    await e2ee.encryptJsonPayload(
+      old,
+      { title: "Legacy event" },
+      "event-content:v2:event-opaque",
+    ),
+  );
+  await expect(
+    decryptEventContent(
+      e2ee,
+      { accountKey: current },
+      { id: "event-opaque", encryptedContent, encryptionKeyVersion: 2 },
+      true,
+    ),
+  ).resolves.toMatchObject({ title: "Legacy event" });
 });

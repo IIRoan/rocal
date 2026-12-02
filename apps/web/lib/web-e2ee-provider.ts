@@ -38,7 +38,10 @@ import {
 const contentDecrypter = { decryptJsonPayload };
 
 export class WebE2eeProvider implements E2eeProvider {
-  private boundUsers = new Map<string, Promise<boolean>>();
+  private boundSessions = new WeakMap<
+    NonNullable<Awaited<ReturnType<typeof getE2eeSession>>>,
+    Promise<boolean>
+  >();
 
   async attachEventEncryptionShadow<
     T extends CreateEventRequest | UpdateEventRequest,
@@ -84,29 +87,33 @@ export class WebE2eeProvider implements E2eeProvider {
     return (await getE2eeSession()) !== null;
   }
 
-  private refusesUnboundContentFor(userId: string): Promise<boolean> {
-    let bound = this.boundUsers.get(userId);
+  private refusesUnboundContentFor(
+    session: NonNullable<Awaited<ReturnType<typeof getE2eeSession>>>,
+  ): Promise<boolean> {
+    let bound = this.boundSessions.get(session);
     if (!bound) {
-      bound = getStoredE2eeDevice(userId).then(
+      bound = getStoredE2eeDevice(session.userId).then(
         (record) => record?.eventContentBound === true,
-        () => false,
+        (error: unknown) => {
+          this.boundSessions.delete(session);
+          throw error;
+        },
       );
-      this.boundUsers.set(userId, bound);
+      this.boundSessions.set(session, bound);
     }
     return bound;
   }
 
   async markEventContentBound(): Promise<void> {
     const session = await getE2eeSession();
-    if (!session || (await this.refusesUnboundContentFor(session.userId)))
-      return;
-    this.boundUsers.set(session.userId, Promise.resolve(true));
+    if (!session || (await this.refusesUnboundContentFor(session))) return;
     await markStoredEventContentBound(session.userId);
+    this.boundSessions.set(session, Promise.resolve(true));
   }
 
   async refusesUnboundContent(): Promise<boolean> {
     const session = await getE2eeSession();
-    return session ? this.refusesUnboundContentFor(session.userId) : false;
+    return session ? this.refusesUnboundContentFor(session) : false;
   }
 
   async hydrateEncryptedEvent(event: CalendarEvent): Promise<CalendarEvent> {
@@ -115,7 +122,7 @@ export class WebE2eeProvider implements E2eeProvider {
       session ? contentDecrypter : null,
       session,
       event,
-      session ? await this.refusesUnboundContentFor(session.userId) : false,
+      session ? await this.refusesUnboundContentFor(session) : false,
     );
   }
 
