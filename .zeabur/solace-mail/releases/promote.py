@@ -81,8 +81,6 @@ def ready(deployment, container, image):
 
 
 def candidate(api, component, revision):
-    if component in IMAGES:
-        return None
     if not revision:
         return None
     if not REVISION.fullmatch(revision):
@@ -188,11 +186,6 @@ def promote(api=kube, requests_from=read_requests):
         print("Recorded the currently deployed immutable images.", flush=True)
         return
     changes = {}
-    for component, (key, _, _) in IMAGES.items():
-        image = candidate(api, component, requests.get(component))
-        if image and image != pins[key]:
-            changes[key] = image
-
     a, b = pins["SOLACE_STALWART_A_IMAGE"], pins["SOLACE_STALWART_B_IMAGE"]
     image = candidate(api, "stalwart", requests.get("stalwart"))
     if a != b or (image and image != a):
