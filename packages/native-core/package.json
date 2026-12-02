@@ -3,10 +3,10 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "lint": "eslint .",
+    "lint": "eslint --flag unstable_native_nodejs_ts_config .",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.jest.json",
-    "test": "jest -c jest.config.cjs",
-    "test:coverage": "jest -c jest.config.cjs --coverage"
+    "test": "jest -c jest.config.cts",
+    "test:coverage": "jest -c jest.config.cts --coverage"
   },
   "dependencies": {
     "@workspace/calendar-client": "workspace:*",

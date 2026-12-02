@@ -1,8 +1,8 @@
 const {
   nativeJestModuleNameMapper,
   nativeJestTransformIgnorePatterns,
-} = require("../../packages/native-core/jest.shared.cjs");
-const { REACT_COMPILER_JEST_OPTIONS } = require("../../jest.react-compiler.cjs");
+} = require("../../packages/native-core/jest.shared.cts");
+const { REACT_COMPILER_JEST_OPTIONS } = require("../../jest.react-compiler.cts");
 
 module.exports = {
   displayName: "native-mail",
