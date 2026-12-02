@@ -10,6 +10,7 @@ import {
   type MailVaultPreviousKey,
 } from "@workspace/calendar-core/mail-key-rotation";
 import type { MailVaultKdfParams } from "@workspace/calendar-core";
+import { mailVaultKdfParamsSchema } from "@workspace/calendar-core/mail-vault-kdf";
 
 const JS_SAFE_ARGON2_MEMORY_KIB = 8192;
 const JS_SAFE_ARGON2_ITERATIONS = 1;
@@ -189,8 +190,9 @@ export function isArgon2SafeToRunLocally(
 export function tryNativeArgon2id(
   passwordBytes: Uint8Array,
   saltBytes: Uint8Array,
-  params: MailVaultKdfParams,
+  kdfParams: MailVaultKdfParams,
 ): Uint8Array | null {
+  const params = mailVaultKdfParamsSchema.parse(kdfParams);
   const argon2Sync = loadQuickCrypto()?.argon2Sync;
   if (typeof argon2Sync !== "function") {
     return null;
@@ -233,8 +235,9 @@ export function deriveArgon2id(
 /** Derives a 32-byte AES-GCM key with argon2id, byte-identical to the web vault-crypto module. */
 async function deriveVaultKeyBytes(
   passphrase: string,
-  params: MailVaultKdfParams,
+  kdfParams: MailVaultKdfParams,
 ): Promise<Uint8Array> {
+  const params = mailVaultKdfParamsSchema.parse(kdfParams);
   log.debug(
     "[vault-crypto] deriveVaultKeyBytes: starting argon2id derivation",
     {

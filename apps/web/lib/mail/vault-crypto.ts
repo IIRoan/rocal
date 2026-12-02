@@ -1,4 +1,5 @@
 import { MAIL_PQ_VAULT_VERSION } from "@workspace/calendar-core/mail-key-rotation";
+import { mailVaultKdfParamsSchema } from "@workspace/calendar-core/mail-vault-kdf";
 import type {
   EncryptedMailVaultRecord,
   MailVaultKdfParams,
@@ -62,9 +63,10 @@ function toBufferSource(value: Uint8Array): ArrayBuffer {
 
 async function deriveVaultKey(
   passphrase: string,
-  params: MailVaultKdfParams,
+  kdfParams: MailVaultKdfParams,
   onDerivedKey?: (key: CryptoKey) => void,
 ): Promise<CryptoKey> {
+  const params = mailVaultKdfParamsSchema.parse(kdfParams);
   let keyBytes: Uint8Array;
 
   if (typeof Worker !== "undefined") {
