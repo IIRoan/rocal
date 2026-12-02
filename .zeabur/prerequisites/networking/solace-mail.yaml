@@ -206,78 +206,6 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: isolate-solace-mail
-  namespace: solace-mail
-spec:
-  egress:
-    - to:
-        - podSelector:
-            matchExpressions:
-              - key: app.kubernetes.io/name
-                operator: NotIn
-                values:
-                  - solace-api
-                  - notifications
-                  - app-postgres
-                  - solace-release-controller
-                  - cloudflared
-              - key: builder.zeabur.com/buildrun
-                operator: DoesNotExist
-    - ports:
-        - port: 53
-          protocol: UDP
-        - port: 53
-          protocol: TCP
-      to:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: kube-system
-          podSelector:
-            matchLabels:
-              k8s-app: kube-dns
-  ingress:
-    - from:
-        - podSelector:
-            matchExpressions:
-              - key: app.kubernetes.io/name
-                operator: NotIn
-                values:
-                  - solace-api
-                  - notifications
-                  - app-postgres
-                  - solace-release-controller
-                  - cloudflared
-              - key: builder.zeabur.com/buildrun
-                operator: DoesNotExist
-    - from:
-        - ipBlock:
-            cidr: 192.168.2.106/32
-        - ipBlock:
-            cidr: 10.42.214.192/32
-        - ipBlock:
-            cidr: 100.83.138.110/32
-      ports:
-        - port: 8333
-          protocol: TCP
-  podSelector:
-    matchExpressions:
-      - key: app.kubernetes.io/name
-        operator: NotIn
-        values:
-          - solace-api
-          - notifications
-          - app-postgres
-          - solace-release-controller
-          - cloudflared
-      - key: builder.zeabur.com/buildrun
-        operator: DoesNotExist
-  policyTypes:
-    - Ingress
-    - Egress
----
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
   labels:
     app.kubernetes.io/part-of: solace
   name: mail-database-operator
@@ -648,17 +576,4 @@ spec:
     matchLabels:
       app: stalwart-production
   policyTypes:
-    - Egress
----
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  annotations:
-    solace.onl/purpose: Default deny. Service-specific policies define allowed traffic.
-  name: zeabur-project
-  namespace: solace-mail
-spec:
-  podSelector: {}
-  policyTypes:
-    - Ingress
     - Egress

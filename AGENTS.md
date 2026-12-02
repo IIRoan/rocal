@@ -168,7 +168,7 @@ The Stalwart 1.0 OAuth bridge uses PKCE, the explicit mail scope and a validated
 
 ## 9. Commands
 
-Shared Zeabur platform configuration lives in the private `IIRoan/zeabur` repository. Keep Solace workloads, resource budgets, networking, native Builds and release ordering in `.zeabur/`; administrator-applied application prerequisites live in `.zeabur/prerequisites/`.
+Shared Zeabur platform configuration and every service used by other projects live in the private `IIRoan/zeabur` repository; do not put shared ingress controllers, tunnels or their supporting resources here. Keep Solace workloads, resource budgets, networking, native Builds and release ordering in `.zeabur/`; administrator-applied application prerequisites live in `.zeabur/prerequisites/`.
 
 Verify only — **don't start dev servers, builds, tunnels, EAS builds, OTA publishes, or `kubectl` applies unless asked.**
 

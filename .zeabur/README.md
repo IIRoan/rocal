@@ -6,7 +6,6 @@ This directory contains Solace's Kubernetes configuration for Zeabur OSS. It inc
 | --- | --- |
 | [solace-mail/](solace-mail/) | Application workloads, databases, mail gateways and storage |
 | [prerequisites/](prerequisites/) | Solace namespace, networking, Build definitions and application RBAC |
-| [tunnels/](tunnels/) | Cloudflare tunnel routing |
 
 ## Configuration and recovery
 
@@ -14,7 +13,7 @@ Credential values, private keys, tunnel credentials and backup encryption keys b
 
 Use the manifests to determine configuration dependencies. Keep installation-specific credential inventories, host setup and recovery procedures in the private operator runbook. Restore persistent data and its required keys before directing traffic to a replacement installation. Preserve existing volume bindings and retained recovery resources.
 
-The [application prerequisites](prerequisites/README.md) are administrator-applied separately from workload releases. The private infrastructure repository owns Flux installation and access, shared Helm settings, storage classes, cluster admission policies and routing for other projects. It configures Flux to read this repository's protected default branch. Changes to host networking or database recovery remain separate operations.
+The [application prerequisites](prerequisites/README.md) are administrator-applied separately from workload releases. The private infrastructure repository owns Flux installation and access, shared Helm settings, storage classes, cluster admission policies, shared ingress controllers, tunnels, namespace-wide network isolation and routing for other projects. Solace keeps only its application Ingresses and ingress-access rules; the shared proxy and its supporting resources are reconciled from the private repository. It configures Flux to read this repository's protected default branch. Changes to host networking or database recovery remain separate operations.
 
 ## Releases
 

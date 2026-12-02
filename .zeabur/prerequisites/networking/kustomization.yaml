@@ -8,5 +8,3 @@ resources:
   - solace-public.yaml
   - solace-public-services.yaml
   - solace-releases.yaml
-  - ../../tunnels/solace/network
-  - solace-tunnel-gateway.yaml
