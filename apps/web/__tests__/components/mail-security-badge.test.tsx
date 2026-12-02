@@ -142,6 +142,8 @@ it.each([
 
 it.each([
   ["verified", { kind: "self" }, "PGP encrypted: signed with your local key", "Signature verified"],
+  ["verified_previous", { kind: "pinned" }, "PGP encrypted: signature matches previous saved key", "does not prove"],
+  ["verified_previous", { kind: "self" }, "PGP encrypted: signed with your previous local key", "does not prove"],
   ["attached_key", { kind: "not_applicable" }, "PGP encrypted, signed with an unconfirmed key", "not who owns it"],
 ] as const)("shows a %s signature as a quiet notice", (signatureVerificationState, senderKeyTrustState, label, detail) => {
   const container = document.createElement("div");

@@ -7,6 +7,7 @@ import * as openpgp from "openpgp";
 import { deriveVaultKeyB64 } from "../lib/mail/vault-kdf";
 import {
   decryptPgpMessageLayers,
+  currentMailVerificationKeyIds,
   MAX_PGP_DECRYPT_BYTES,
 } from "@workspace/calendar-core/mail-pgp-layers";
 import {
@@ -127,6 +128,7 @@ async function handleDecryptMessage(payload: {
 
   const result = await decryptPgpMessageLayers({
     armoredMessage: payload.armoredMessage,
+    currentVerificationKeyIds: currentMailVerificationKeyIds(verificationKeys),
     extractMimeCiphertext: extractNestedPgpMimeCiphertext,
     decryptLayer: async (armoredMessage) => {
       const decrypted = await openpgp.decrypt({

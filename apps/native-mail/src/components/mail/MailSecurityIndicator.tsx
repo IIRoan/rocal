@@ -5,6 +5,7 @@ import {
   getMailSecurityNotice,
   MAIL_READABLE_METADATA,
   MAIL_KEY_CONTINUITY_ENABLED,
+  isVerifiedMailSignature,
   type MailSenderKeyTrustState,
   type MailReadState,
   type MailMessageContext,
@@ -38,7 +39,7 @@ export function MailSecurityIndicator(props: MailSecurityIndicatorProps) {
   const readingLimit = props.readState === "read_limit";
   const warning = meta.tone === "warning";
   const signature = props.readState === "decrypted" ? props.signatureVerificationState : undefined;
-  if (!warning && !readingLimit && signature !== "verified" && signature !== "attached_key") return null;
+  if (!warning && !readingLimit && !isVerifiedMailSignature(signature) && signature !== "attached_key") return null;
 
   return (
     <Pressable

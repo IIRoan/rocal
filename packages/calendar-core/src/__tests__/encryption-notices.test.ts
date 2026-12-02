@@ -14,6 +14,19 @@ const mail = {
 };
 
 describe("mail encryption notices", () => {
+  it("distinguishes a previous signing key without treating its claimed date as proof", () => {
+    for (const senderKeyTrustState of [{ kind: "pinned" }, { kind: "self" }, { kind: "unavailable", reason: "directory" }] as const) {
+      const notice = getMailSecurityNotice({
+        ...mail,
+        messageState: "pgp_mime",
+        signatureVerificationState: "verified_previous",
+        senderKeyTrustState,
+      });
+      expect(notice.description).toContain("does not prove this message was sent before key rotation");
+      expect(notice.description).toMatch(/previous (saved|local) key/);
+      expect(notice.label).not.toContain("& verified");
+    }
+  });
   it("does not treat a mailbox setting as proof that a plaintext message is encrypted", () => {
     const notice = getMailSecurityNotice({
       ...mail,

@@ -42,13 +42,14 @@ const decryptedSchema = z.object({
   rawMimeFallback: z.boolean().optional(),
   signatureVerificationState: z.enum([
     "verified",
+    "verified_previous",
     "not_signed",
     "unverified",
     "failed",
   ]),
   hasVerifiedSignature: z.boolean(),
   signatureVerificationLayers: z.array(
-    z.enum(["verified", "not_signed", "unverified", "failed"]),
+    z.enum(["verified", "verified_previous", "not_signed", "unverified", "failed"]),
   ),
 });
 let requestId = 0;
@@ -134,6 +135,32 @@ it.each(fixtures.records)(
     }
   },
 );
+
+it("keeps old encrypted mail readable and distinguishes current, previous, revoked and invalid signing keys through the worker", async () => {
+  const record = fixtures.records.find((candidate) => candidate.name === "ecc-structured");
+  if (!record) throw new Error("Synthetic encrypted fixture missing");
+  await loadKey(record.owner);
+  const sender = fixtures.keyFor("sender");
+  const current = await openpgp.generateKey({ type: "ecc", curve: "curve25519Legacy", userIDs: [{ email: sender.email }], format: "object" });
+  const history = `${current.publicKey.armor()}\n${sender.publicKeyArmored}`;
+  const open = async (armoredMessage: string, senderPublicKeyArmored: string) => decryptedSchema.parse(
+    await workerCommand("DECRYPT_PGP_MESSAGE", { armoredMessage, senderPublicKeyArmored }),
+  );
+  const historical = await open(fixtures.readCiphertext(record), history);
+  expect(historical).toMatchObject({ signatureVerificationState: "verified_previous", hasVerifiedSignature: true, plaintext: fixtures.expected.text });
+  expect(historical.attachments).toHaveLength(1);
+  const fresh = await openpgp.encrypt({
+    message: await openpgp.createMessage({ text: "Current synthetic signed mail" }),
+    encryptionKeys: await openpgp.readKey({ armoredKey: fixtures.keyFor(record.owner).publicKeyArmored }),
+    signingKeys: current.privateKey,
+  });
+  expect(await open(fresh, history)).toMatchObject({ signatureVerificationState: "verified", hasVerifiedSignature: true });
+  const previous = await openpgp.readPrivateKey({ armoredKey: sender.privateKeyArmored });
+  const revoked = (await previous.revoke()).toPublic().armor();
+  for (const keys of [`${current.publicKey.armor()}\n${revoked}`, current.publicKey.armor()]) {
+    expect(await open(fixtures.readCiphertext(record), keys)).toMatchObject({ signatureVerificationState: "failed", hasVerifiedSignature: false, plaintext: fixtures.expected.text });
+  }
+});
 
 it("returns content bounded in the worker with an explicit truncation result, and whole HTML for a draft", async () => {
   const rows = ("abc=20".repeat(12) + "=\r\n").repeat(30_000);

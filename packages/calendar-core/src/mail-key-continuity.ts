@@ -4,7 +4,7 @@ import {
   normalizeEmailAddress,
   parseRecipientString,
 } from "./mail-addresses";
-import type { PgpSignatureVerificationState } from "./mail-pgp-layers";
+import { isVerifiedMailSignature, type PgpSignatureVerificationState } from "./mail-pgp-layers";
 
 export const MAIL_KEY_CONTINUITY_ENABLED = true;
 export const MAIL_TRUST_MAX_RECORDS = 256;
@@ -344,7 +344,11 @@ export function getMailSignatureVerificationLabel(
       : "Signature verification failed";
   if (signature === "unverified") return "Signature not verified";
   if (signature === "attached_key") return "Signed with a key attached to the message";
-  if (signature !== "verified") return null;
+  if (!isVerifiedMailSignature(signature)) return null;
+  if (signature === "verified_previous")
+    return trust?.kind === "self"
+      ? "Signed with your previous local key"
+      : "Signature matches previous saved key";
   if (trust?.kind === "self") return "Signed with your local key";
   if (trust?.kind === "key_changed")
     return "Signature matches previous saved key";

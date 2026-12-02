@@ -49,7 +49,7 @@ import type {
   LabelDef,
   MailVaultKdfParams,
 } from "./types";
-import { looksLikeMimeMessage, decryptPgpMessageLayers, MAX_PGP_DECRYPT_BYTES } from "@workspace/calendar-core";
+import { looksLikeMimeMessage, decryptPgpMessageLayers, currentMailVerificationKeyIds, MAX_PGP_DECRYPT_BYTES } from "@workspace/calendar-core";
 import type { MailVaultBackup, MailSenderKeyTrustState, PgpSignatureVerificationState } from "@workspace/calendar-core";
 import {
   encryptMailForRecipients,
@@ -574,6 +574,7 @@ async function decryptArmoredMessage(
   if (!isMailVaultCurrent(unlockedVault)) throw new Error("Mail encryption session changed.");
   const result = await decryptPgpMessageLayers({
     armoredMessage,
+    currentVerificationKeyIds: currentMailVerificationKeyIds(verificationKeys),
     extractMimeCiphertext: extractNestedPgpMimeCiphertext,
     decryptLayer: async (currentArmored) => {
       const decrypted = await openpgp.decrypt({

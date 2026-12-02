@@ -7,7 +7,7 @@ import {
 import { isImportedExternalInvitationEvent } from "./invitation-encryption";
 import type { MessageEncryptionState } from "./mail-types";
 import { getMailReadLimitNotice } from "./mail-mime-limits";
-import type { PgpSignatureVerificationState } from "./mail-pgp-layers";
+import { isVerifiedMailSignature, type PgpSignatureVerificationState } from "./mail-pgp-layers";
 
 export interface EncryptableCalendarItem {
   encryptionState?: string | null;
@@ -195,7 +195,7 @@ export function getMailSecurityNotice(input: MailSecurityNoticeInput): {
     const trust =
       input.senderKeyTrustState ??
       (MAIL_KEY_CONTINUITY_ENABLED &&
-      input.signatureVerificationState === "verified"
+      isVerifiedMailSignature(input.signatureVerificationState)
         ? { kind: "unavailable" as const, reason: "history" as const }
         : undefined);
     const trustNotice = getMailSenderTrustNotice(trust);
@@ -203,11 +203,14 @@ export function getMailSecurityNotice(input: MailSecurityNoticeInput): {
       input.signatureVerificationState ?? "not_signed",
       trust,
     );
+    const previousKeyNotice = input.signatureVerificationState === "verified_previous"
+      ? "The signing date does not prove this message was sent before key rotation. "
+      : "";
     if (trustNotice?.tone === "warning")
       return {
         label: `PGP encrypted: ${trustNotice.label.toLowerCase()}`,
         description:
-          `${protection} ${signatureLabel ? `${signatureLabel}. ` : ""}${trustNotice.description} ${storage}`.trim(),
+          `${protection} ${signatureLabel ? `${signatureLabel}. ` : ""}${previousKeyNotice}${trustNotice.description} ${storage}`.trim(),
         tone: "warning",
       };
     if (input.signatureVerificationState === "failed") {
@@ -234,7 +237,15 @@ export function getMailSecurityNotice(input: MailSecurityNoticeInput): {
         tone: "plain",
       };
     }
-    const verified = input.signatureVerificationState === "verified";
+    if (input.signatureVerificationState === "verified_previous") {
+      return {
+        label: `PGP encrypted: ${signatureLabel?.toLowerCase()}`,
+        description:
+          `${protection} ${signatureLabel}. ${previousKeyNotice}${trustNotice ? `${trustNotice.description} ` : ""}${storage}`.trim(),
+        tone: "plain",
+      };
+    }
+    const verified = isVerifiedMailSignature(input.signatureVerificationState);
     return {
       label:
         verified && trust

@@ -229,6 +229,30 @@ it("rejects unrelated keys and corrupted target packets in the actual native dec
   ).rejects.toThrow();
 });
 
+it("keeps old encrypted mail readable and distinguishes current, previous, revoked and invalid signing keys in the native decryptor", async () => {
+  const record = fixtures.records.find((candidate) => candidate.name === "ecc-structured");
+  if (!record) throw new Error("Synthetic encrypted fixture missing");
+  await loadKey(record.owner);
+  const sender = fixtures.keyFor("sender");
+  const current = await openpgp.generateKey({ type: "ecc", curve: "curve25519Legacy", userIDs: [{ email: sender.email }], format: "object" });
+  const history = `${current.publicKey.armor()}\n${sender.publicKeyArmored}`;
+  mockCiphertext = fixtures.readCiphertext(record);
+  const historical = await decryptPgpMimeMessage(runtime, record.message.id, record.message.bodyStructure, history);
+  expect(historical).toMatchObject({ signatureVerificationState: "verified_previous", hasVerifiedSignature: true, plaintext: fixtures.expected.text });
+  expect(historical.attachments).toHaveLength(1);
+  const fresh = await openpgp.encrypt({
+    message: await openpgp.createMessage({ text: "Current synthetic signed mail" }),
+    encryptionKeys: await openpgp.readKey({ armoredKey: fixtures.keyFor(record.owner).publicKeyArmored }),
+    signingKeys: current.privateKey,
+  });
+  expect(await decryptMailMessage(runtime, "current-synthetic", fresh, history)).toMatchObject({ signatureVerificationState: "verified", hasVerifiedSignature: true });
+  const previous = await openpgp.readPrivateKey({ armoredKey: sender.privateKeyArmored });
+  const revoked = (await previous.revoke()).toPublic().armor();
+  for (const keys of [`${current.publicKey.armor()}\n${revoked}`, current.publicKey.armor()]) {
+    expect(await decryptPgpMimeMessage(runtime, record.message.id, record.message.bodyStructure, keys)).toMatchObject({ signatureVerificationState: "failed", hasVerifiedSignature: false, plaintext: fixtures.expected.text });
+  }
+});
+
 it("verifies own primary and alias signatures locally despite a foreign directory key", async () => {
   await loadKey("sender");
   clearSenderKeyCache();

@@ -6,6 +6,7 @@ import {
   getMailSecurityNotice,
   MAIL_READABLE_METADATA,
   MAIL_KEY_CONTINUITY_ENABLED,
+  isVerifiedMailSignature,
   type MailSenderKeyTrustState,
   type MailSecurityNoticeInput,
 } from "@workspace/calendar-core";
@@ -26,7 +27,7 @@ export function MailSecurityBadge(
     props.readState === "decrypted"
       ? props.signatureVerificationState
       : undefined;
-  const signed = signature === "verified" || signature === "attached_key";
+  const signed = isVerifiedMailSignature(signature) || signature === "attached_key";
   if (!warning && !readingLimit && !signed) return null;
   const Icon = readingLimit
     ? Info

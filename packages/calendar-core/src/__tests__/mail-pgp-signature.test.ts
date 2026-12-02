@@ -22,11 +22,12 @@ import {
 
 type Keys = { privateKey: openpgp.PrivateKey; publicKeyArmored: string };
 
-async function generate(email: string): Promise<Keys> {
+async function generate(email: string, date?: Date): Promise<Keys> {
   const { privateKey, publicKey } = await openpgp.generateKey({
     ...MAIL_PGP_KEY_GENERATION_PROFILE,
     userIDs: [{ name: "Synthetic", email }],
     format: "object",
+    date,
   });
   return { privateKey, publicKeyArmored: publicKey.armor() };
 }
@@ -53,7 +54,7 @@ let mallory: Keys;
 let entity: string;
 
 beforeAll(async () => {
-  alice = await generate("alice@solace.onl");
+  alice = await generate("alice@solace.test");
   mallory = await generate("mallory@example.com");
   entity = await signOutgoingMailContent(content, sealerFor(alice).sealer);
 });
@@ -91,32 +92,73 @@ describe("signOutgoingMailContent", () => {
 describe("verifyMailMimeSignature", () => {
   it("verifies with the sender's known key", async () => {
     await expect(
-      verifyMailMimeSignature({ signed: signedParts(entity), senderEmail: "alice@solace.onl", senderPublicKeyArmored: alice.publicKeyArmored }, openpgp),
+      verifyMailMimeSignature({ signed: signedParts(entity), senderEmail: "alice@solace.test", senderPublicKeyArmored: alice.publicKeyArmored }, openpgp),
     ).resolves.toBe("verified");
   });
 
   it("falls back to the attached key only when its user ID names the sender", async () => {
     const signed = signedParts(entity);
-    await expect(verifyMailMimeSignature({ signed, senderEmail: "Alice <ALICE@solace.onl>" }, openpgp)).resolves.toBe("attached_key");
-    await expect(verifyMailMimeSignature({ signed, senderEmail: "bob@solace.onl" }, openpgp)).resolves.toBe("unverified");
+    await expect(verifyMailMimeSignature({ signed, senderEmail: "Alice <ALICE@solace.test>" }, openpgp)).resolves.toBe("attached_key");
+    await expect(verifyMailMimeSignature({ signed, senderEmail: "bob@solace.test" }, openpgp)).resolves.toBe("unverified");
     await expect(verifyMailMimeSignature({ signed }, openpgp)).resolves.toBe("unverified");
   });
 
   it("verifies this account's own mail signed before a rotation only through the earlier keys it is given", async () => {
-    const rotated = await generate("alice@solace.onl");
+    const rotated = await generate("alice@solace.test");
     const ownKeys = [await openpgp.readKey({ armoredKey: rotated.publicKeyArmored }), alice.privateKey.toPublic()];
     const signed = signedParts(entity);
     await expect(
-      verifyMailMimeSignature({ signed, senderEmail: "alice@solace.onl", senderPublicKeyArmored: rotated.publicKeyArmored }, openpgp),
+      verifyMailMimeSignature({ signed, senderEmail: "alice@solace.test", senderPublicKeyArmored: rotated.publicKeyArmored }, openpgp),
     ).resolves.toBe("failed");
     await expect(
-      verifyMailMimeSignature({ signed, senderEmail: "alice@solace.onl", senderPublicKeyArmored: rotated.publicKeyArmored, ownKeys }, openpgp),
-    ).resolves.toBe("verified");
+      verifyMailMimeSignature({ signed, senderEmail: "alice@solace.test", senderPublicKeyArmored: rotated.publicKeyArmored, ownKeys }, openpgp),
+    ).resolves.toBe("verified_previous");
+  });
+
+  it("identifies a previous sender key while preserving current-key verification", async () => {
+    const current = await generate("sender@solace.test");
+    const previous = await generate("sender@solace.test");
+    const senderPublicKeyArmored = `${current.publicKeyArmored}\n${previous.publicKeyArmored}`;
+    for (const [keys, expected] of [[current, "verified"], [previous, "verified_previous"]] as const) {
+      const raw = await signOutgoingMailContent(content, sealerFor(keys).sealer);
+      await expect(verifyMailMimeSignature({ signed: signedParts(raw), senderPublicKeyArmored }, openpgp)).resolves.toBe(expected);
+    }
+  });
+
+  it("rejects a signature from a revoked previous key and keeps its content readable", async () => {
+    const current = await generate("sender@solace.test");
+    const previous = await generate("sender@solace.test");
+    const raw = await signOutgoingMailContent(content, sealerFor(previous).sealer);
+    const revoked = await previous.privateKey.revoke();
+    const result = await resolveSignedMailContent({
+      plaintext: raw,
+      signatureVerificationState: "not_signed",
+      senderPublicKeyArmored: `${current.publicKeyArmored}\n${revoked.toPublic().armor()}`,
+    }, openpgp);
+    expect(result.signatureVerificationState).toBe("failed");
+    expect(result.hasVerifiedSignature).toBe(false);
+    expect(parseDecryptedMailContent(result.plaintext).text).toBe("Hello there  \r\nFrom here on");
+  });
+
+  it("does not promote a previous key because the signature claims a date before rotation", async () => {
+    const previous = await generate("sender@solace.test", new Date("2025-01-01T00:00:00Z"));
+    const current = await generate("sender@solace.test", new Date("2026-01-01T00:00:00Z"));
+    const signed = signedParts(entity);
+    const armoredSignature = await openpgp.sign({
+      message: await openpgp.createMessage({ binary: new TextEncoder().encode(signed.signedText) }),
+      signingKeys: previous.privateKey,
+      detached: true,
+      date: new Date("2025-06-01T00:00:00Z"),
+    });
+    await expect(verifyMailMimeSignature({
+      signed: { ...signed, armoredSignature },
+      senderPublicKeyArmored: `${current.publicKeyArmored}\n${previous.publicKeyArmored}`,
+    }, openpgp)).resolves.toBe("verified_previous");
   });
 
   it("fails against a different known key", async () => {
     await expect(
-      verifyMailMimeSignature({ signed: signedParts(entity), senderEmail: "alice@solace.onl", senderPublicKeyArmored: mallory.publicKeyArmored }, openpgp),
+      verifyMailMimeSignature({ signed: signedParts(entity), senderEmail: "alice@solace.test", senderPublicKeyArmored: mallory.publicKeyArmored }, openpgp),
     ).resolves.toBe("failed");
   });
 
@@ -128,7 +170,7 @@ describe("verifyMailMimeSignature", () => {
     const changed = tamper(entity);
     expect(changed).not.toBe(entity);
     await expect(
-      verifyMailMimeSignature({ signed: signedParts(changed), senderEmail: "alice@solace.onl", senderPublicKeyArmored: alice.publicKeyArmored }, openpgp),
+      verifyMailMimeSignature({ signed: signedParts(changed), senderEmail: "alice@solace.test", senderPublicKeyArmored: alice.publicKeyArmored }, openpgp),
     ).resolves.toBe("failed");
   });
 
@@ -137,7 +179,7 @@ describe("verifyMailMimeSignature", () => {
     const signed = signedParts(lf);
     expect(signed.signedText).not.toMatch(/[^\r]\n/);
     await expect(
-      verifyMailMimeSignature({ signed, senderEmail: "alice@solace.onl", senderPublicKeyArmored: alice.publicKeyArmored }, openpgp),
+      verifyMailMimeSignature({ signed, senderEmail: "alice@solace.test", senderPublicKeyArmored: alice.publicKeyArmored }, openpgp),
     ).resolves.toBe("verified");
   });
 
@@ -149,13 +191,13 @@ describe("verifyMailMimeSignature", () => {
       detached: true,
     });
     await expect(
-      verifyMailMimeSignature({ signed: { ...parts, armoredSignature: double }, senderEmail: "alice@solace.onl", senderPublicKeyArmored: alice.publicKeyArmored }, openpgp),
+      verifyMailMimeSignature({ signed: { ...parts, armoredSignature: double }, senderEmail: "alice@solace.test", senderPublicKeyArmored: alice.publicKeyArmored }, openpgp),
     ).resolves.toBe("failed");
   });
 
   it("ignores an attached key whose user ID is someone else", async () => {
     const forged = await signOutgoingMailContent(content, sealerFor(mallory).sealer);
-    await expect(verifyMailMimeSignature({ signed: signedParts(forged), senderEmail: "alice@solace.onl" }, openpgp)).resolves.toBe("unverified");
+    await expect(verifyMailMimeSignature({ signed: signedParts(forged), senderEmail: "alice@solace.test" }, openpgp)).resolves.toBe("unverified");
   });
 });
 
@@ -195,7 +237,7 @@ describe("readMailMimeSignedParts", () => {
 describe("resolveSignedMailContent", () => {
   it("reads the signed part and merges its signature state", async () => {
     const result = await resolveSignedMailContent(
-      { plaintext: entity, signatureVerificationState: "not_signed", senderEmail: "alice@solace.onl", senderPublicKeyArmored: alice.publicKeyArmored },
+      { plaintext: entity, signatureVerificationState: "not_signed", senderEmail: "alice@solace.test", senderPublicKeyArmored: alice.publicKeyArmored },
       openpgp,
     );
     expect(result).toMatchObject({ signatureVerificationState: "verified", hasVerifiedSignature: true });
@@ -204,7 +246,7 @@ describe("resolveSignedMailContent", () => {
 
   it("keeps a failed outer layer failed", async () => {
     const result = await resolveSignedMailContent(
-      { plaintext: entity, signatureVerificationState: "failed", senderEmail: "alice@solace.onl", senderPublicKeyArmored: alice.publicKeyArmored },
+      { plaintext: entity, signatureVerificationState: "failed", senderEmail: "alice@solace.test", senderPublicKeyArmored: alice.publicKeyArmored },
       openpgp,
     );
     expect(result.signatureVerificationState).toBe("failed");
@@ -213,7 +255,7 @@ describe("resolveSignedMailContent", () => {
   it("marks malformed signed mail failed and leaves it to the parser", async () => {
     const malformed = entity.slice(0, entity.lastIndexOf("--solace_signed_"));
     await expect(
-      resolveSignedMailContent({ plaintext: malformed, signatureVerificationState: "not_signed", senderEmail: "alice@solace.onl" }, openpgp),
+      resolveSignedMailContent({ plaintext: malformed, signatureVerificationState: "not_signed", senderEmail: "alice@solace.test" }, openpgp),
     ).resolves.toEqual({ plaintext: malformed, signatureVerificationState: "failed", hasVerifiedSignature: false });
   });
 
@@ -232,8 +274,8 @@ describe("sealOutgoingMessageBody signing", () => {
     const { sealer, sign, encrypt } = sealerFor(alice);
     const body = await sealOutgoingMessageBody({
       recipients: ["bob@example.com"],
-      senderEmail: "alice@solace.onl",
-      internalDomain: "solace.onl",
+      senderEmail: "alice@solace.test",
+      internalDomain: "solace.test",
       content,
       sealer,
       getRecipientPublicKey,
@@ -251,8 +293,8 @@ describe("sealOutgoingMessageBody signing", () => {
     const { sealer, sign } = sealerFor(alice);
     const body = await sealOutgoingMessageBody({
       recipients: ["bob@example.com"],
-      senderEmail: "alice@solace.onl",
-      internalDomain: "solace.onl",
+      senderEmail: "alice@solace.test",
+      internalDomain: "solace.test",
       content,
       sealer,
       getRecipientPublicKey,
@@ -264,9 +306,9 @@ describe("sealOutgoingMessageBody signing", () => {
   it("signs internal mail only inside its ciphertext", async () => {
     const { sealer, sign } = sealerFor(alice);
     const body = await sealOutgoingMessageBody({
-      recipients: ["bob@solace.onl"],
-      senderEmail: "alice@solace.onl",
-      internalDomain: "solace.onl",
+      recipients: ["bob@solace.test"],
+      senderEmail: "alice@solace.test",
+      internalDomain: "solace.test",
       content,
       sealer,
       getRecipientPublicKey,

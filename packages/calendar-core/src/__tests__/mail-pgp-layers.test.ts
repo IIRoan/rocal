@@ -101,6 +101,40 @@ describe("mail pgp layer helpers", () => {
       }),
     ).resolves.toBe("failed");
   });
+
+  it("distinguishes a verified previous key from the current key", async () => {
+    for (const [keyId, expected] of [["current", "verified"], ["previous", "verified_previous"]] as const) {
+      await expect(resolveLayerSignatureVerificationState({
+        signatures: [{ verified: Promise.resolve(true), keyID: { toHex: () => keyId } }],
+        hasVerificationKey: true,
+        currentVerificationKeyIds: ["current"],
+      })).resolves.toBe(expected);
+    }
+  });
+
+  it("never promotes an invalid previous signature or hides a previous-key layer", async () => {
+    await expect(resolveLayerSignatureVerificationState({
+      signatures: [{ verified: Promise.reject(new Error("invalid")), keyID: { toHex: () => "previous" } }],
+      hasVerificationKey: true,
+      currentVerificationKeyIds: ["current"],
+    })).resolves.toBe("failed");
+    expect(mergeSignatureVerificationState("verified_previous", "verified")).toBe("verified_previous");
+    expect(mergeSignatureVerificationState("verified", "verified_previous")).toBe("verified_previous");
+    expect(mergeSignatureVerificationState("verified_previous", "failed")).toBe("failed");
+  });
+
+  it("keeps a mixed current and previous signature historical, and cannot classify a missing signer ID", async () => {
+    await expect(resolveLayerSignatureVerificationState({
+      signatures: ["current", "previous"].map((id) => ({ verified: Promise.resolve(true), keyID: { toHex: () => id } })),
+      hasVerificationKey: true,
+      currentVerificationKeyIds: ["current"],
+    })).resolves.toBe("verified_previous");
+    await expect(resolveLayerSignatureVerificationState({
+      signatures: [{ verified: Promise.resolve(true) }],
+      hasVerificationKey: true,
+      currentVerificationKeyIds: ["current"],
+    })).resolves.toBe("unverified");
+  });
 });
 
 describe("nested encrypted MIME boundary", () => {
