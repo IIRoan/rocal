@@ -4,66 +4,42 @@ import { get } from "node:https";
 import { json } from "node:stream/consumers";
 import { setTimeout as delay } from "node:timers/promises";
 
-const namespace = "solace-mail";
 const repository = "IIRoan/rocal";
 const context = "zeabur/production";
 const serviceAccount = "/var/run/secrets/kubernetes.io/serviceaccount";
 const appSecret = "/var/run/secrets/zeabur-github";
-const workloadsPath = `/apis/apps/v1/namespaces/${namespace}`;
-const buildsPath = `/apis/builder.zeabur.com/v1alpha1/namespaces/${namespace}/buildruns?${new URLSearchParams({
-  labelSelector: "builder.zeabur.com/build in (api,notifications,frontend)",
-})}`;
+const workloadsPath = "/apis/apps/v1/namespaces/solace-mail";
 
-export const workloads = [
-  { build: "api", name: "solace-api", container: "api", resource: "deployments" },
-  { build: "notifications", name: "notifications", container: "worker", resource: "deployments" },
-  { build: "frontend", name: "solace-web", container: "frontend", resource: "statefulsets" },
-];
-const frontend = workloads[2];
-
-function readyImage(target, workload) {
-  if (!workload || workload.metadata.deletionTimestamp) return;
+function readyImage(workload, container) {
   const { metadata, spec, status = {} } = workload;
   const replicas = spec.replicas;
-  if (!(replicas > 0) || status.observedGeneration !== metadata.generation ||
+  if (metadata.deletionTimestamp || !(replicas > 0) || status.observedGeneration !== metadata.generation ||
       status.replicas !== replicas || status.updatedReplicas !== replicas ||
       status.readyReplicas !== replicas || status.availableReplicas !== replicas ||
       status.terminatingReplicas > 0) return;
-  if (target.resource === "statefulsets" &&
-      (!status.currentRevision || status.currentRevision !== status.updateRevision)) return;
-  return spec.template.spec.containers.find(({ name }) => name === target.container)?.image;
+  return spec.template.spec.containers.find(({ name }) => name === container)?.image;
 }
 
-function imageMatches({ status }, repository, reference) {
-  if (status.image !== repository || !/^sha256:[a-f0-9]{64}$/.test(status.imageDigest)) return false;
-  const [image, digest] = reference.split("@");
-  if (digest && digest !== status.imageDigest) return false;
-  if (digest && image === repository) return true;
-  return (status.tags ?? []).some((tag) => image === `${repository}:${tag}`);
-}
-
-function deployedRevision(images, runs) {
-  const candidates = workloads.map(({ build }) => new Set(runs.filter((run) =>
-    run.spec.buildRef === build && run.spec.ref === "refs/heads/master" &&
-    /^[a-f0-9]{40}$/.test(run.spec.revision) && run.status?.phase === "Succeeded" &&
-    imageMatches(run, `zot.zot.svc:5000/${namespace}/${build}`, images[build]),
-  ).map((run) => run.spec.revision)));
-  const matches = [...candidates[0]].filter((sha) => candidates.every((set) => set.has(sha)));
-  return matches.length === 1 ? matches[0] : undefined;
-}
-
-export async function readyRevision(read, frontendImage) {
-  const [results, builds] = await Promise.all([
-    Promise.all(workloads.map(async (target) => {
-      const current = await read(`${workloadsPath}/${target.resource}/${target.name}`);
-      return [target.build, readyImage(target, current)];
-    })),
-    read(buildsPath),
-  ]);
-  const images = Object.fromEntries(results);
-  if (images.frontend === frontendImage && Object.values(images).every(Boolean)) {
-    return deployedRevision(images, builds.items);
+export function completedRelease(frontend) {
+  const { currentRevision, updateRevision } = frontend.status ?? {};
+  const image = readyImage(frontend, "frontend");
+  if (!image || !currentRevision || currentRevision !== updateRevision) return;
+  try {
+    const release = JSON.parse(frontend.metadata.annotations?.["solace.onl/release"] ?? "null");
+    if (release?.frontend === image && /^[a-f0-9]{40}$/.test(release.revision) &&
+        typeof release.api === "string" && typeof release.notifications === "string") return release;
+  } catch {
+    // Older and manually updated workloads may lack valid release metadata.
   }
+}
+
+export async function backendsReady(read, release) {
+  const checks = await Promise.all([
+    { key: "api", name: "solace-api", container: "api" },
+    { key: "notifications", name: "notifications", container: "worker" },
+  ].map(async ({ key, name, container }) =>
+    readyImage(await read(`${workloadsPath}/deployments/${name}`), container) === release[key]));
+  return checks.every(Boolean);
 }
 
 function httpError(service, status) {
@@ -73,13 +49,18 @@ function httpError(service, status) {
 function kubernetes(ca) {
   return async (path, timeout = 10000) => {
     const token = (await readFile(`${serviceAccount}/token`, "utf8")).trim();
-    return new Promise((resolve, reject) => {
+    const response = await new Promise((resolve, reject) => {
       get(new URL(path, "https://kubernetes.default.svc"), {
         ca,
         headers: { Authorization: `Bearer ${token}` },
         signal: AbortSignal.timeout(timeout),
       }, resolve).on("error", reject);
     });
+    if (response.statusCode !== 200) {
+      response.resume();
+      throw httpError("kubernetes", response.statusCode);
+    }
+    return response;
   };
 }
 
@@ -93,35 +74,28 @@ async function* lines(response) {
   if (rest) yield rest;
 }
 
-async function kubernetesResponse(request, path, timeout) {
-  const response = await request(path, timeout);
-  if (response.statusCode !== 200) {
-    response.resume();
-    throw httpError("kubernetes", response.statusCode);
-  }
-  return response;
-}
-
 export async function watchFrontend(request, complete, signal) {
   const parameters = new URLSearchParams({
-    fieldSelector: `metadata.name=${frontend.name}`,
+    fieldSelector: "metadata.name=solace-web",
     watch: "true",
     sendInitialEvents: "true",
     resourceVersionMatch: "NotOlderThan",
     allowWatchBookmarks: "true",
     timeoutSeconds: "300",
   });
-  const path = `${workloadsPath}/${frontend.resource}?${parameters}`;
-  let reportedImage;
+  const path = `${workloadsPath}/statefulsets?${parameters}`;
+  let reported;
   while (!signal?.aborted) {
     try {
-      const response = await kubernetesResponse(request, path, 320000);
+      const response = await request(path, 320000);
       for await (const line of lines(response)) {
         const { type, object } = JSON.parse(line);
         if (type === "ERROR") throw httpError("kubernetes", object.code);
         if (type === "ADDED" || type === "MODIFIED") {
-          const image = readyImage(frontend, object);
-          if (image && image !== reportedImage && await complete(image)) reportedImage = image;
+          const release = completedRelease(object);
+          if (release && release.revision !== reported && await complete(release)) {
+            reported = release.revision;
+          }
         }
         if (signal?.aborted) return;
       }
@@ -187,11 +161,10 @@ export async function postSuccess(request, sha) {
 
 async function main() {
   const request = kubernetes(await readFile(`${serviceAccount}/ca.crt`));
-  const read = async (path) => json(await kubernetesResponse(request, path));
   console.info("Watching Solace frontend rollout completion");
-  await watchFrontend(request, async (image) => {
-    const sha = await readyRevision(read, image);
-    if (!sha) return false;
+  await watchFrontend(request, async (release) => {
+    if (!await backendsReady(async (path) => json(await request(path)), release)) return false;
+    const sha = release.revision;
     if (process.env.DRY_RUN === "true") {
       console.info(`dry-run deploy-succeeded ${sha}`);
       return true;

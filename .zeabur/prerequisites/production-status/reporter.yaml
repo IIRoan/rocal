@@ -17,10 +17,7 @@ rules:
   - apiGroups: [apps]
     resources: [statefulsets]
     resourceNames: [solace-web]
-    verbs: [get, watch]
-  - apiGroups: [builder.zeabur.com]
-    resources: [buildruns]
-    verbs: [list]
+    verbs: [watch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

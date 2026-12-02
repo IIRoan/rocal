@@ -10,7 +10,7 @@ Frontend Build notifications and its `keel.sh/policy` annotation must be absent,
 
 ## Report completed production rollouts to GitHub
 
-The [production status reporter](production-status/) uses the cluster's existing GitHub App in `builder-system`. Its installation needs Commit statuses write access to this repository. An administrator can apply this prerequisite separately with `kubectl apply --server-side -k .zeabur/prerequisites/production-status` after reviewing the diff. The reporter watches the frontend, which deploys last, and verifies all three workloads are ready on the same revision. It posts one `zeabur/production` success on that commit as a record of the completed rollout.
+The [production status reporter](production-status/) uses the cluster's existing GitHub App in `builder-system`. Its installation needs Commit statuses write access to this repository. After Flux applies the release controller that records the approved revision and images on the frontend, review the reporter's server-side diff and apply it with `kubectl apply --server-side --field-manager=zeabur-kubernetes-agent -k .zeabur/prerequisites/production-status`. The reporter posts one `zeabur/production` success when all three approved images have completed their rollouts.
 
 ## Recover an image rollout
 

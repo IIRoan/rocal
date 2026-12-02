@@ -172,7 +172,7 @@ class FrontendReleaseTests(unittest.TestCase):
             result["status"].update(replicas=1, readyReplicas=1)
             self.resources[controller.DEPLOYMENTS + deployment] = result
         self.resources[controller.FRONTEND] = {
-            "metadata": {"resourceVersion": "17"},
+            "metadata": {"resourceVersion": "17", "annotations": {"kustomize.toolkit.fluxcd.io/ssa": "Ignore"}},
             "spec": {"template": {"spec": {"containers": [{"name": "frontend", "image": image("frontend", "0")}]}}},
         }
 
@@ -181,12 +181,19 @@ class FrontendReleaseTests(unittest.TestCase):
             return self.resources[path]
         self.writes.append((path, patch))
 
-    def test_promotes_only_frontend_image_after_matching_backend_rollouts(self):
+    def test_records_the_approved_revision_with_the_frontend_image(self):
         controller.promote_frontend(self.kube)
+        promoted_image = self.resources[controller.BUILDS + "frontend"]["status"]["latestImage"]
+        approved = {"revision": REVISION, "frontend": promoted_image}
+        for component in controller.IMAGES:
+            approved[component] = self.resources[controller.BUILDS + component]["status"]["latestImage"].split("@")[0]
         self.assertEqual(self.writes, [(controller.FRONTEND, [
             {"op": "test", "path": "/metadata/resourceVersion", "value": "17"},
-            {"op": "replace", "path": "/spec/template/spec/containers/0/image",
-             "value": self.resources[controller.BUILDS + "frontend"]["status"]["latestImage"]},
+            {"op": "replace", "path": "/spec/template/spec/containers/0/image", "value": promoted_image},
+            {"op": "add", "path": "/metadata/annotations", "value": {
+                "kustomize.toolkit.fluxcd.io/ssa": "Ignore",
+                "solace.onl/release": json.dumps(approved, separators=(",", ":")),
+            }},
         ])])
 
     def test_old_failed_or_superseded_build_cannot_release_frontend(self):

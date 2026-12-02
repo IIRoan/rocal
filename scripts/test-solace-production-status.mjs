@@ -1,37 +1,23 @@
 import assert from "node:assert/strict";
 import { Readable } from "node:stream";
 import { test } from "node:test";
-import { postSuccess, readyRevision, watchFrontend, workloads } from "../.zeabur/prerequisites/production-status/report.mjs";
+import { backendsReady, completedRelease, postSuccess, watchFrontend } from "../.zeabur/prerequisites/production-status/report.mjs";
 
-const [api, notifications, frontend] = workloads;
 const sha = "a".repeat(40);
-const differentSha = "b".repeat(40);
-const digest = `sha256:${"1".repeat(64)}`;
+const image = `zot.zot.svc:5000/solace-mail/frontend:master-1234-aaaaaaa@sha256:${"1".repeat(64)}`;
+const release = {
+  revision: sha, frontend: image, api: "example.test/api:test", notifications: "example.test/notifications:test",
+};
 
-function run(build, revision = sha) {
+function workload(override = {}, container = { name: "frontend", image }) {
   return {
-    spec: { buildRef: build, ref: "refs/heads/master", revision },
-    status: {
-      phase: "Succeeded",
-      image: `zot.zot.svc:5000/solace-mail/${build}`,
-      imageDigest: digest,
-      tags: [`master-1234-${revision.slice(0, 7)}`],
+    metadata: {
+      generation: 7,
+      annotations: { "solace.onl/release": JSON.stringify(release) },
     },
-  };
-}
-
-function image(build, revision) {
-  const { status } = run(build, revision);
-  const reference = `${status.image}:${status.tags[0]}`;
-  return build === "frontend" ? `${reference}@${status.imageDigest}` : reference;
-}
-
-function workload(target, override = {}) {
-  return {
-    metadata: { generation: 7 },
     spec: {
       replicas: 2,
-      template: { spec: { containers: [{ name: target.container, image: image(target.build) }] } },
+      template: { spec: { containers: [container] } },
     },
     status: {
       observedGeneration: 7,
@@ -46,32 +32,27 @@ function workload(target, override = {}) {
   };
 }
 
-const runs = workloads.map(({ build }) => run(build));
-
-test("verify all three live workloads against the deployed SHA", async () => {
-  const current = Object.fromEntries(workloads.map((target) => [target.name, workload(target)]));
-  const read = async (path) => path.includes("/buildruns?")
-    ? { items: [...runs, run("api", differentSha), run("frontend", differentSha)] }
-    : current[path.split("/").at(-1)];
-  const observed = image("frontend");
-  assert.equal(await readyRevision(read, observed), sha);
-  for (const [target, status] of [
-    [api, { observedGeneration: 6 }],
-    [notifications, { terminatingReplicas: 1 }],
-    [frontend, { currentRevision: "old" }],
-    [frontend, { availableReplicas: 1 }],
-  ]) {
-    current[target.name] = workload(target, status);
-    assert.equal(await readyRevision(read, observed), undefined);
-    current[target.name] = workload(target);
+test("verify the controller's approved images and completed rollouts", async () => {
+  assert.deepEqual(completedRelease(workload()), release);
+  for (const status of [{ observedGeneration: 6 }, { currentRevision: "old" }, { availableReplicas: 1 }]) {
+    assert.equal(completedRelease(workload(status)), undefined);
   }
-  assert.equal(await readyRevision(read, image("frontend", differentSha)), undefined);
-  current[api.name].spec.template.spec.containers[0].image = image("api", differentSha);
-  assert.equal(await readyRevision(read, observed), undefined);
-  current[api.name] = workload(api);
-  const wrongDigest = observed.replace(digest, `sha256:${"2".repeat(64)}`);
-  current[frontend.name].spec.template.spec.containers[0].image = wrongDigest;
-  assert.equal(await readyRevision(read, wrongDigest), undefined);
+  const manual = workload();
+  manual.spec.template.spec.containers[0].image += "-manual";
+  assert.equal(completedRelease(manual), undefined);
+  const legacy = workload();
+  delete legacy.metadata.annotations;
+  assert.equal(completedRelease(legacy), undefined);
+
+  const api = workload({}, { name: "api", image: release.api });
+  const notifications = workload({}, { name: "worker", image: release.notifications });
+  const read = async (path) => path.endsWith("/solace-api") ? api : notifications;
+  assert.equal(await backendsReady(read, release), true);
+  notifications.status.terminatingReplicas = 1;
+  assert.equal(await backendsReady(read, release), false);
+  notifications.status.terminatingReplicas = 0;
+  api.spec.template.spec.containers[0].image += "-manual";
+  assert.equal(await backendsReady(read, release), false);
 });
 
 test("GitHub writes only a success and skips an existing success for that commit", async () => {
@@ -98,9 +79,9 @@ test("one watch checks completion across reconnects and ignores later downtime",
   const abort = new AbortController();
   const event = (type, object) => `${JSON.stringify({ type, object })}\n`;
   const frames = [
-    event("ADDED", workload(frontend, { readyReplicas: 1 })),
-    [event("ADDED", workload(frontend)), event("MODIFIED", workload(frontend, { readyReplicas: 0 })),
-      event("MODIFIED", workload(frontend)), event("DELETED", {})].join(""),
+    event("ADDED", workload({ readyReplicas: 1 })),
+    [event("ADDED", workload()), event("MODIFIED", workload({ readyReplicas: 0 })),
+      event("MODIFIED", workload()), event("DELETED", {})].join(""),
   ];
   const request = async (path) => {
     requests.push(new URL(path, "https://example.test").searchParams);
@@ -109,11 +90,11 @@ test("one watch checks completion across reconnects and ignores later downtime",
     const response = Readable.from(body ? [body.slice(0, 8), body.slice(8)] : []);
     return Object.assign(response, { statusCode: 200 });
   };
-  await watchFrontend(request, async (image) => {
-    seen.push(image);
+  await watchFrontend(request, async ({ revision }) => {
+    seen.push(revision);
     return true;
   }, abort.signal);
-  assert.deepEqual(seen, [image("frontend")]);
+  assert.deepEqual(seen, [sha]);
   assert.equal(requests.length, 3);
   for (const parameters of requests) {
     assert.equal(parameters.get("fieldSelector"), "metadata.name=solace-web");

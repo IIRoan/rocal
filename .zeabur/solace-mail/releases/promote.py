@@ -143,8 +143,10 @@ def promote_frontend(api=kube):
     frontend = api(FRONTEND)
     if deployed_image(frontend, "frontend") in image_references(image):
         return
-    if build["spec"].get("notify") or frontend["metadata"].get("annotations", {}).get("keel.sh/policy"):
+    annotations = frontend["metadata"].get("annotations", {})
+    if build["spec"].get("notify") or annotations.get("keel.sh/policy"):
         raise ValueError("Frontend deployment must be delegated to the release controller")
+    release = {"revision": revision, "frontend": image}
     for component, (_, deployment, container) in IMAGES.items():
         backend_image = native_image(api(BUILDS + component), component, revision)
         backend = api(DEPLOYMENTS + deployment)
@@ -157,11 +159,16 @@ def promote_frontend(api=kube):
                 or status.get("terminatingReplicas", 0)):
             print(f"Frontend {revision[:12]} waits for {component} rollout", flush=True)
             return
+        release[component] = deployed
     containers = frontend["spec"]["template"]["spec"]["containers"]
     index = next(i for i, container in enumerate(containers) if container["name"] == "frontend")
     api(FRONTEND, [
         {"op": "test", "path": "/metadata/resourceVersion", "value": frontend["metadata"]["resourceVersion"]},
         {"op": "replace", "path": f"/spec/template/spec/containers/{index}/image", "value": image},
+        {"op": "add", "path": "/metadata/annotations", "value": {
+            **annotations,
+            "solace.onl/release": json.dumps(release, separators=(",", ":")),
+        }},
     ])
     print(f"Released frontend {revision[:12]} after both backend rollouts", flush=True)
 
