@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { Readable } from "node:stream";
 import { test } from "node:test";
-import { backendsReady, completedRelease, postSuccess, watchFrontend } from "../.zeabur/prerequisites/production-status/report.mjs";
+import { backendsReady, completedRelease, postSuccess, watchFrontend, type Workload } from "../.zeabur/prerequisites/production-status/report.mts";
 
 const sha = "a".repeat(40);
 const image = `zot.zot.svc:5000/solace-mail/frontend:master-1234-aaaaaaa@sha256:${"1".repeat(64)}`;
@@ -9,7 +9,7 @@ const release = {
   revision: sha, frontend: image, api: "example.test/api:test", notifications: "example.test/notifications:test",
 };
 
-function workload(override = {}, container = { name: "frontend", image }) {
+function workload(override: Workload["status"] = {}, container = { name: "frontend", image }) {
   return {
     metadata: {
       generation: 7,
@@ -40,13 +40,13 @@ test("verify the controller's approved images and completed rollouts", async () 
   const manual = workload();
   manual.spec.template.spec.containers[0].image += "-manual";
   assert.equal(completedRelease(manual), undefined);
-  const legacy = workload();
+  const legacy: Workload = workload();
   delete legacy.metadata.annotations;
   assert.equal(completedRelease(legacy), undefined);
 
   const api = workload({}, { name: "api", image: release.api });
   const notifications = workload({}, { name: "worker", image: release.notifications });
-  const read = async (path) => path.endsWith("/solace-api") ? api : notifications;
+  const read = async (path: string) => path.endsWith("/solace-api") ? api : notifications;
   assert.equal(await backendsReady(read, release), true);
   notifications.status.terminatingReplicas = 1;
   assert.equal(await backendsReady(read, release), false);
@@ -56,9 +56,9 @@ test("verify the controller's approved images and completed rollouts", async () 
 });
 
 test("GitHub writes only a success and skips an existing success for that commit", async () => {
-  const writes = [];
-  let statuses = [];
-  const request = async (path, body) => {
+  const writes: { path: string; body: Record<string, string> }[] = [];
+  let statuses: Record<string, string>[] = [];
+  const request = async (path: string, body?: Record<string, string>) => {
     if (body) {
       writes.push({ path, body });
       statuses = [body];
@@ -74,16 +74,16 @@ test("GitHub writes only a success and skips an existing success for that commit
 });
 
 test("one watch checks completion across reconnects and ignores later downtime", async () => {
-  const requests = [];
-  const seen = [];
+  const requests: URLSearchParams[] = [];
+  const seen: string[] = [];
   const abort = new AbortController();
-  const event = (type, object) => `${JSON.stringify({ type, object })}\n`;
+  const event = (type: string, object: object) => `${JSON.stringify({ type, object })}\n`;
   const frames = [
     event("ADDED", workload({ readyReplicas: 1 })),
     [event("ADDED", workload()), event("MODIFIED", workload({ readyReplicas: 0 })),
       event("MODIFIED", workload()), event("DELETED", {})].join(""),
   ];
-  const request = async (path) => {
+  const request = async (path: string) => {
     requests.push(new URL(path, "https://example.test").searchParams);
     const body = frames.shift();
     if (!body) abort.abort();

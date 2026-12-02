@@ -5,6 +5,6 @@ resources:
 configMapGenerator:
   - name: solace-release-controller
     namespace: solace-mail
-    files: [promote.py]
+    files: [promote.mts]
     options:
       immutable: true
