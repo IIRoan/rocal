@@ -70,10 +70,14 @@ jobs:
       platform: ios
       app: ${{ matrix.app }}
 
+  build-harness:
+    uses: ./.github/workflows/native-e2e-harness.yml
+    with:
+      platform: ios
+
   ios:
     name: ${{ inputs.diagnostic && 'iOS diagnostics' || format('iOS {0} {1}', matrix.app, needs.profile.outputs.profile) }}
-    needs: [profile, build-ios]
-    if: ${{ always() && !cancelled() && needs.profile.result == 'success' }}
+    needs: [profile, build-ios, build-harness]
     strategy:
       fail-fast: false
       matrix:
