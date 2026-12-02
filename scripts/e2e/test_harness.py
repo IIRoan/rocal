@@ -1,3 +1,4 @@
+import fnmatch
 import importlib.util
 import io
 import json
@@ -52,6 +53,19 @@ if sys.argv[2] == "sleep":
 
 
 class HarnessTests(unittest.TestCase):
+    def test_native_api_cache_tracks_shared_timezone_data(self):
+        workflow = (journeys.REPO / ".github/workflows/native-e2e-harness.yml").read_text()
+        key = re.search(r"key: native-e2e-xtask-[^\n]+hashFiles\(([^)]*)\)", workflow)
+        self.assertIsNotNone(key)
+        patterns = re.findall(r"'([^']+)'", key[1])
+        source = journeys.REPO / "apps/backend/src/integrations/ics/zones.rs"
+        includes = re.findall(r'include_str!\(\s*"([^"]+)"', source.read_text())
+        self.assertTrue(includes)
+        for include in includes:
+            asset = (source.parent / include).resolve().relative_to(journeys.REPO).as_posix()
+            with self.subTest(asset=asset):
+                self.assertTrue(any(fnmatch.fnmatchcase(asset, pattern) for pattern in patterns), asset)
+
     def test_persistence_scope_is_a_literal_argument_and_empty_scope_checks_both_apps(self):
         workflow = (journeys.REPO / ".github/workflows/native-e2e-journeys.yml").read_text()
         step = workflow.split("- name: Check persisted encryption and account state\n", 1)[1].split("- name:", 1)[0]
