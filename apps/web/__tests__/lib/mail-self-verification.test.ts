@@ -476,7 +476,8 @@ it("verifies own mail signed before a rotation with the earlier key, and never l
   });
 
   const own = await decrypt(sender.email);
-  expect(own.signatureVerificationState).toBe("verified");
+  expect(own.signatureVerificationState).toBe("verified_previous");
+  expect(own.text).toBe(fixtures.expected.text);
   expect(mockLookup).not.toHaveBeenCalled();
 
   mockLookup.mockResolvedValue({ publicKeyArmored: current.publicKey });

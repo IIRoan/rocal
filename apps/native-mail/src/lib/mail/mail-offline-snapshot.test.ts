@@ -602,7 +602,7 @@ describe("decrypted content in the snapshot", () => {
   });
 });
 
-it("rechecks restored sender history immediately while retaining the complete cached body", async () => {
+it.each(["verified", "verified_previous"] as const)("rechecks restored sender history immediately while retaining the complete %s cached body", async (signatureVerificationState) => {
   jest.replaceProperty(continuityFlag, "MAIL_KEY_CONTINUITY_ENABLED", true);
   const source = seededClient();
   source.setQueryData(
@@ -612,7 +612,7 @@ it("rechecks restored sender history immediately while retaining the complete ca
   source.setQueryData(QUERY_KEYS.mailDecrypted("a"), {
     plaintext: "Synthetic signed content",
     html: null,
-    signatureVerificationState: "verified",
+    signatureVerificationState,
     hasVerifiedSignature: true,
     senderKeyTrustState: { kind: "pinned" },
   });
@@ -624,7 +624,7 @@ it("rechecks restored sender history immediately while retaining the complete ca
   const restored = new QueryClient();
   hydrateMailOfflineSnapshot(restored, snapshot);
   expect(restored.getQueryData(QUERY_KEYS.mailDecrypted("a"))).toMatchObject({
-    signatureVerificationState: "verified",
+    signatureVerificationState,
     senderKeyTrustState: { kind: "unavailable", reason: "history" },
   });
   expect(captureMailOfflineSnapshot(restored, { userId: "u1", emailState: "s1" })?.decrypted[0]?.partial).toBe(false);
@@ -657,9 +657,14 @@ it("rechecks restored sender history immediately while retaining the complete ca
   });
 });
 
-it.each([false, true])(
-  "restores legacy signature labels only while key continuity is disabled (enabled=%s)",
-  (enabled) => {
+it.each([
+  [false, "verified", "Earlier signature check, key history unconfirmed", "Signed with your local key"],
+  [true, "verified", "Earlier signature check, key history unconfirmed", "Signed with your local key"],
+  [false, "verified_previous", "Earlier signature check, key history unconfirmed", "Signed with your previous local key"],
+  [true, "verified_previous", "Earlier signature check, key history unconfirmed", "Signed with your previous local key"],
+] as const)(
+  "restores legacy %s signature labels only while key continuity is disabled (enabled=%s)",
+  (enabled, signatureVerificationState, foreignLegacyLabel, ownLegacyLabel) => {
     jest.replaceProperty(
       continuityFlag,
       "MAIL_KEY_CONTINUITY_ENABLED",
@@ -672,7 +677,7 @@ it.each([false, true])(
     );
     const foreign: MailDecryptResult = {
       plaintext: "Foreign signed text",
-      signatureVerificationState: "verified",
+      signatureVerificationState,
       hasVerifiedSignature: true,
     };
     const own: MailDecryptResult = {
@@ -690,13 +695,13 @@ it.each([false, true])(
     const restored = new QueryClient();
     hydrateMailOfflineSnapshot(restored, snapshot);
     for (const [id, original, label] of [
-      ["foreign", foreign, "Earlier signature check, key history unconfirmed"],
-      ["own", own, "Signed with your local key"],
+      ["foreign", foreign, foreignLegacyLabel],
+      ["own", own, ownLegacyLabel],
     ] as const) {
       const result = restored.getQueryData<MailDecryptResult>(
         QUERY_KEYS.mailDecrypted(id),
       );
-      expect(result?.signatureVerificationState).toBe("verified");
+      expect(result?.signatureVerificationState).toBe(signatureVerificationState);
       expect(result?.senderKeyTrustState).toEqual(
         enabled
           ? { kind: "unavailable", reason: "history" }
@@ -704,7 +709,7 @@ it.each([false, true])(
       );
       expect(
         calendarCore.getMailSignatureVerificationLabel(
-          "verified",
+          signatureVerificationState,
           result?.senderKeyTrustState,
         ),
       ).toBe(

@@ -6,6 +6,10 @@ import {
 } from "./mail-mime-parser";
 import {
   mergeSignatureVerificationState,
+  currentMailVerificationKeyIds,
+  isVerifiedMailSignature,
+  resolveLayerSignatureVerificationState,
+  type PgpSignatureVerification,
   type PgpSignatureVerificationState,
 } from "./mail-pgp-layers";
 import { readSenderPublicKeys } from "./mail-pgp-key-inspection";
@@ -17,6 +21,7 @@ const PUBLIC_KEY_BEGIN = "-----BEGIN PGP PUBLIC KEY BLOCK-----";
 type DetachedSignature = { packets: ArrayLike<{ hashAlgorithm: number | null }> };
 
 type SignatureKey = {
+  getKeyIDs(): { toHex(): string }[];
   isPrivate(): boolean;
   verifyAllUsers(): Promise<{ userID: string; valid: boolean | null }[]>;
 };
@@ -41,7 +46,7 @@ type MailPgpVerificationProvider<Key extends SignatureKey, Message, Signature ex
     signature: Signature;
     verificationKeys: Key | Key[];
     format: "binary";
-  }) => Promise<{ signatures: { verified: Promise<unknown> }[] }>;
+  }) => Promise<{ signatures: PgpSignatureVerification[] }>;
 };
 
 /** A detached signature over exactly these bytes, with the vault key captured before any await, and the micalg naming its digest. */
@@ -115,8 +120,12 @@ export async function verifyMailMimeSignature<Key extends SignatureKey, Message,
     const message = await provider.createMessage({ binary: new TextEncoder().encode(input.signed.signedText) });
     const { signatures } = await provider.verify({ message, signature, verificationKeys: key, format: "binary" });
     if (signatures.length !== 1) return "failed";
-    await signatures[0]?.verified;
-    return known ? "verified" : "attached_key";
+    const state = await resolveLayerSignatureVerificationState({
+      signatures,
+      hasVerificationKey: true,
+      currentVerificationKeyIds: currentMailVerificationKeyIds(key),
+    });
+    return !known && state === "verified" ? "attached_key" : state;
   } catch {
     return "failed";
   }
@@ -150,6 +159,6 @@ export async function resolveSignedMailContent<Key extends SignatureKey, Message
   return {
     plaintext: signed ? signed.content : input.plaintext,
     signatureVerificationState,
-    hasVerifiedSignature: signatureVerificationState === "verified",
+    hasVerifiedSignature: isVerifiedMailSignature(signatureVerificationState),
   };
 }

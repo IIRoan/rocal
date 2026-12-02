@@ -18,7 +18,7 @@ import {
   resolveOutgoingMessageBody,
   type ActiveMailboxState,
 } from "@/lib/mail/mail-app-helpers";
-import { resolveMailServerPolicy } from "@workspace/calendar-core";
+import { getMailSecurityNotice, resolveMailServerPolicy } from "@workspace/calendar-core";
 import { decryptMessageForCompose } from "@/lib/mail/decrypt-message-for-compose";
 import { MailCryptoWorkerClient } from "@/lib/mail/worker-client-core";
 import {
@@ -531,4 +531,75 @@ it("refuses real encrypted oversized MIME headers through the compose reader wit
   expect(getMailReadLimitNotice(error)).toBe(
     "This message is too large or complex to open here.",
   );
+});
+
+it("distinguishes current and previous signatures across a certified rotation without replacing the sending pin", async () => {
+  const sender = fixtures.keyFor("sender");
+  await resolveTrustedMailRecipient(sender.email, context());
+  const savedPinCiphertext = mockCiphertext;
+  mockWrite.mockClear();
+
+  const senderOldPrivate = await openpgp.readPrivateKey({ armoredKey: sender.privateKeyArmored });
+  const rotatedRaw = await openpgp.generateKey({
+    type: "ecc",
+    curve: "curve25519Legacy",
+    userIDs: [{ email: sender.email }],
+    format: "object",
+  });
+  const certifiedPublic = await rotatedRaw.publicKey.signAllUsers([senderOldPrivate]);
+  mockDirectory.mockResolvedValue({
+    publicKeyArmored: certifiedPublic.armor(),
+    fingerprint: certifiedPublic.getFingerprint().toUpperCase(),
+  });
+
+  const verification = await resolveMailSenderVerification({
+    senderEmail: sender.email,
+    internalDomain: "mime-probe-6e3bc9.solace.test",
+    context: context(),
+  });
+  expect(verification.senderKeyTrustState).toEqual({ kind: "pinned" });
+  expect(mockCiphertext).toBe(savedPinCiphertext);
+  expect(mockWrite).not.toHaveBeenCalled();
+
+  const record = fixtures.records.find((item) => item.name === "ecc-structured");
+  if (!record) throw new Error("Synthetic record missing");
+  const historical = await mockClient.decryptMessage({
+    armoredMessage: fixtures.readCiphertext(record),
+    senderPublicKeyArmored: verification.senderPublicKeyArmored,
+    expectedVaultFingerprint: context().fingerprint,
+  });
+  expect(historical.signatureVerificationState).toBe("verified_previous");
+  expect(historical.plaintext).toBe(fixtures.expected.text);
+  const historicalNotice = getMailSecurityNotice({
+    messageState: "pgp_mime",
+    accountEncryptedAtRest: true,
+    readState: "decrypted",
+    signatureVerificationState: historical.signatureVerificationState,
+    senderKeyTrustState: verification.senderKeyTrustState,
+  });
+  expect(historicalNotice.label).toBe("PGP encrypted: signature matches previous saved key");
+  expect(historicalNotice.description).toContain("does not prove this message was sent before key rotation");
+
+  const freshCiphertext = await openpgp.encrypt({
+    message: await openpgp.createMessage({ text: "Fresh rotated mail" }),
+    encryptionKeys: await openpgp.readKey({ armoredKey: fixtures.keyFor("ecc").publicKeyArmored }),
+    signingKeys: rotatedRaw.privateKey,
+    format: "armored",
+  });
+  const fresh = await mockClient.decryptMessage({
+    armoredMessage: freshCiphertext,
+    senderPublicKeyArmored: verification.senderPublicKeyArmored,
+    expectedVaultFingerprint: context().fingerprint,
+  });
+  expect(fresh.signatureVerificationState).toBe("verified");
+  const freshNotice = getMailSecurityNotice({
+    messageState: "pgp_mime",
+    accountEncryptedAtRest: true,
+    readState: "decrypted",
+    signatureVerificationState: fresh.signatureVerificationState,
+    senderKeyTrustState: verification.senderKeyTrustState,
+  });
+  expect(freshNotice.label).toBe("PGP encrypted: signature matches saved key");
+  expect(mockCiphertext).toBe(savedPinCiphertext);
+  expect(mockWrite).not.toHaveBeenCalled();
 });

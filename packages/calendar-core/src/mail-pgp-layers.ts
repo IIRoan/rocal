@@ -6,7 +6,34 @@ export const MAX_PGP_DECRYPT_LAYERS = 4;
 
 /** "attached_key": the signature matches only a key the message itself carries for the sender's address. */
 export type PgpSignatureVerificationState =
-  "not_signed" | "unverified" | "attached_key" | "verified" | "failed";
+  | "not_signed"
+  | "unverified"
+  | "attached_key"
+  | "verified"
+  | "verified_previous"
+  | "failed";
+
+export type PgpSignatureVerification = {
+  verified: Promise<unknown>;
+  keyID?: { toHex(): string };
+};
+
+type VerificationKey = { getKeyIDs(): { toHex(): string }[] };
+
+/** Sender and vault histories put the current key first; include its signing subkeys when identifying a verified signature. */
+export function currentMailVerificationKeyIds(
+  keys: VerificationKey | VerificationKey[] | undefined,
+): string[] | undefined {
+  return Array.isArray(keys) && keys.length > 1
+    ? keys[0]?.getKeyIDs().map((id) => id.toHex())
+    : undefined;
+}
+
+export function isVerifiedMailSignature(
+  state: PgpSignatureVerificationState | undefined,
+): boolean {
+  return state === "verified" || state === "verified_previous";
+}
 
 export function containsArmoredPgpMessage(
   value: string | null | undefined,
@@ -41,8 +68,9 @@ export function isNestedArmoredPgpMessage(value: string): boolean {
 }
 
 export async function resolveLayerSignatureVerificationState(input: {
-  signatures: Array<{ verified: Promise<unknown> }> | undefined;
+  signatures: PgpSignatureVerification[] | undefined;
   hasVerificationKey: boolean;
+  currentVerificationKeyIds?: readonly string[];
 }): Promise<PgpSignatureVerificationState> {
   if (!Array.isArray(input.signatures) || input.signatures.length === 0) {
     return "not_signed";
@@ -57,6 +85,17 @@ export async function resolveLayerSignatureVerificationState(input: {
 
   try {
     await Promise.all(input.signatures.map((signature) => signature.verified));
+    // The issuer ID alone is untrusted; attribute it to a key only after cryptographic verification succeeds.
+    const currentIds = input.currentVerificationKeyIds;
+    if (currentIds) {
+      let previous = false;
+      for (const signature of input.signatures) {
+        const keyId = signature.keyID?.toHex();
+        if (!keyId) return "unverified";
+        if (!currentIds.includes(keyId)) previous = true;
+      }
+      if (previous) return "verified_previous";
+    }
     return "verified";
   } catch {
     return "failed";
@@ -69,6 +108,9 @@ export function mergeSignatureVerificationState(
 ): PgpSignatureVerificationState {
   if (current === "failed" || layer === "failed") {
     return "failed";
+  }
+  if (current === "verified_previous" || layer === "verified_previous") {
+    return "verified_previous";
   }
   if (current === "verified" || layer === "verified") {
     return "verified";
@@ -132,9 +174,10 @@ export function resolveNestedPgpMimeCiphertext(input: {
 
 export async function decryptPgpMessageLayers(input: {
   armoredMessage: string;
+  currentVerificationKeyIds?: readonly string[];
   decryptLayer: (armoredMessage: string) => Promise<{
     plaintext: string;
-    signatures?: { verified: Promise<unknown> }[];
+    signatures?: PgpSignatureVerification[];
     hasVerificationKey: boolean;
   }>;
   extractMimeCiphertext: (
@@ -160,6 +203,7 @@ export async function decryptPgpMessageLayers(input: {
     const state = await resolveLayerSignatureVerificationState({
       signatures: decrypted.signatures,
       hasVerificationKey: decrypted.hasVerificationKey,
+      currentVerificationKeyIds: input.currentVerificationKeyIds,
     });
     signatureVerificationLayers.push(state);
     signatureVerificationState = mergeSignatureVerificationState(
@@ -176,7 +220,7 @@ export async function decryptPgpMessageLayers(input: {
         plaintext,
         signatureVerificationState,
         signatureVerificationLayers,
-        hasVerifiedSignature: signatureVerificationState === "verified",
+        hasVerifiedSignature: isVerifiedMailSignature(signatureVerificationState),
       };
     }
     current = nested;

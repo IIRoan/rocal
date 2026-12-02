@@ -843,12 +843,18 @@ it("accepts a replacement the saved key certified for that address without revie
   expect(await s.client.lookupVerificationKey("alice@solace.test")).toBe(
     `${ROTATED_BY_A}\nPUBLIC-A`,
   );
+  const saved = s.row;
+  s.writes.mockClear();
   await expect(
     s.client.verifySender("alice@solace.test", async () => ROTATED_BY_A),
   ).resolves.toEqual({
     senderPublicKeyArmored: `${ROTATED_BY_A}\nPUBLIC-A`,
     senderKeyTrustState: { kind: "pinned" },
   });
+  expect(s.row).toBe(saved);
+  expect(s.writes).not.toHaveBeenCalled();
+  await expect(s.client.ensureRecipient("alice@solace.test", ROTATED_BY_A)).resolves.toBe(ROTATED_BY_A);
+  expect(s.row).toBe(saved);
 });
 
 it("still stops a replacement certified for another address, or not certified at all", async () => {
