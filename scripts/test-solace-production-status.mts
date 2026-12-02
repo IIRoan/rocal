@@ -68,7 +68,7 @@ test("GitHub writes only a success and skips an existing success for that commit
   assert.equal(await postSuccess(request, sha), true);
   assert.equal(await postSuccess(request, sha), false);
   assert.equal(writes.length, 1);
-  assert.equal(writes[0].path, `/repos/IIRoan/rocal/statuses/${sha}`);
+  assert.equal(writes[0].path, `/repos/IIRoan/solace/statuses/${sha}`);
   assert.equal(writes[0].body.context, "zeabur/production");
   assert.equal(writes[0].body.state, "success");
 });

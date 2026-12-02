@@ -6,7 +6,7 @@ import type { Readable } from "node:stream";
 import { json } from "node:stream/consumers";
 import { setTimeout as delay } from "node:timers/promises";
 
-const repository = "IIRoan/rocal";
+const repository = "IIRoan/solace";
 const context = "zeabur/production";
 const serviceAccount = "/var/run/secrets/kubernetes.io/serviceaccount";
 const appSecret = "/var/run/secrets/zeabur-github";
@@ -172,7 +172,7 @@ async function installationToken() {
   const jwt = appJwt(issuer, key);
   const installation = await github<{ id: number }>(`/repos/${repository}/installation`, jwt);
   const { token } = await github<{ token: string }>(`/app/installations/${installation.id}/access_tokens`, jwt, {
-    repositories: ["rocal"],
+    repositories: ["solace"],
     permissions: { statuses: "write" },
   });
   return token;
