@@ -1,10 +1,13 @@
-const { nativeJestModuleNameMapper, nativeJestTransformIgnorePatterns } = require("./jest.shared.cjs");
+const {
+  nativeJestModuleNameMapper,
+  nativeJestTransformIgnorePatterns,
+} = require("../../packages/native-core/jest.shared.cts");
 
 module.exports = {
-  displayName: "native-core",
+  displayName: "native-calendar",
   rootDir: ".",
   testEnvironment: "node",
-  setupFiles: ["<rootDir>/jest.setup.ts"],
+  setupFiles: ["<rootDir>/../../packages/native-core/jest.setup.ts"],
   testMatch: ["<rootDir>/src/**/*.test.ts", "<rootDir>/src/**/*.test.tsx"],
   transform: {
     "^.+\\.(js|jsx|ts|tsx|mjs)$": [
@@ -14,5 +17,8 @@ module.exports = {
   },
   transformIgnorePatterns: nativeJestTransformIgnorePatterns,
   moduleFileExtensions: ["ts", "tsx", "js", "jsx", "mjs", "json", "node"],
-  moduleNameMapper: nativeJestModuleNameMapper("<rootDir>/../.."),
+  moduleNameMapper: {
+    ...nativeJestModuleNameMapper("<rootDir>/../.."),
+    "^@/(.*)$": "<rootDir>/$1",
+  },
 };

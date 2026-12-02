@@ -1,5 +1,5 @@
 const path = require("path");
-const { createReactDedupeMapper } = require("../../jest.react-dedupe.cjs");
+const { createReactDedupeMapper } = require("../../jest.react-dedupe.cts");
 
 const repoRoot = path.join(__dirname, "../..");
 
@@ -32,7 +32,7 @@ module.exports = {
   moduleFileExtensions: ["ts", "tsx", "js", "jsx", "json", "node"],
   moduleNameMapper: {
     ...createReactDedupeMapper(repoRoot),
-    "^\\./solace-mark\\.png$": path.join(repoRoot, "jest.image-mock.cjs"),
+    "^\\./solace-mark\\.png$": path.join(repoRoot, "jest.image-mock.cts"),
     // jsdom tests resolve the "browser" export condition, which is lucide's untransformed ESM build.
     "^lucide-react$": path.join(repoRoot, "node_modules/lucide-react/dist/cjs/lucide-react.js"),
     "^(\\.{1,2}/.*)\\.js$": "$1",

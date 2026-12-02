@@ -137,6 +137,8 @@ metadata:
   name: frontend
   namespace: solace-mail
 spec:
+  output:
+    pushSecretRef: {name: chainguard-registry}
   builderRef: dockerfile
   concurrency: Replace
   suspend: false

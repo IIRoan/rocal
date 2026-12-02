@@ -32,6 +32,7 @@ out/
 build
 dist
 apps/web/output
+apps/web/public/pdf.worker.min.mjs
 
 
 # Debug
