@@ -10,6 +10,10 @@ The private repository configures Flux to read this repository's protected defau
 
 Frontend Build notifications and its `keel.sh/policy` annotation must be absent, and its Flux `ssa: Ignore` delegation must remain. On existing installations where the release CronJob is also delegated with `ssa: Ignore`, update its immutable script ConfigMap reference explicitly. Keep the previous ConfigMap for rollback.
 
+## Report completed production rollouts to GitHub
+
+The [production status reporter](production-status/) uses the cluster's existing GitHub App in `builder-system`. Its installation needs Commit statuses write access to this repository. After Flux applies the release controller that records the approved revision and images on the frontend, review the reporter's server-side diff and apply it with `kubectl apply --server-side --field-manager=zeabur-kubernetes-agent -k .zeabur/prerequisites/production-status`. The reporter posts one `zeabur/production` success when all three approved images have completed their rollouts.
+
 ## Recover an image rollout
 
 Suspend the release CronJob through its current owner and wait for its in-flight Job to finish before rolling back the frontend or Stalwart. API and notifications use Keel independently; disable their auto-deployment before restoring an earlier image. For Stalwart, restore the failing replica's pin first and verify it before changing its peer.

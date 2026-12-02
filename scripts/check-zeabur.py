@@ -45,7 +45,14 @@ def check_application_scope():
         for doc in read(path):
             assert doc.get("kind") not in cluster_kinds, path
             metadata = doc.get("metadata", {})
-            assert metadata.get("namespace") in {None, "solace-mail", "solace-gitops"}, path
+            namespace = metadata.get("namespace")
+            reporter_uses_builder_secret = (
+                path == ROOT / "prerequisites/production-status/reporter.yaml"
+                and namespace == "builder-system"
+                and metadata.get("name") == "solace-production-status"
+                and doc["kind"] in {"ServiceAccount", "Deployment", "NetworkPolicy"}
+            )
+            assert namespace in {None, "solace-mail", "solace-gitops"} or reporter_uses_builder_secret, path
             if doc.get("kind") == "Namespace":
                 assert metadata["name"] == "solace-mail", path
             if doc.get("kind") == "NetworkPolicy":
