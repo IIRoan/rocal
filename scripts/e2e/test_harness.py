@@ -1,3 +1,4 @@
+import fnmatch
 import importlib.util
 import io
 import json
@@ -5,9 +6,11 @@ import os
 from pathlib import Path
 import re
 import signal
+import subprocess
 import sys
 import tarfile
 import tempfile
+import textwrap
 import time
 import unittest
 from datetime import datetime, timezone
@@ -26,6 +29,7 @@ journeys = importlib.util.module_from_spec(specification)
 specification.loader.exec_module(journeys)
 ANDROID_READY = {"backendAlive": True, "hostHealthy": True, "deviceState": "device", "reverse": {"4001": True, "59000": True}}
 RUN_MAESTRO = journeys.run_maestro
+CAPTURE_MAIL_HTTP_FAILURES = journeys.capture_mail_http_failures
 # A Maestro stand-in: its host child signals readiness, then acts only once the test opens the gate after the parent's deadline.
 GATED_PARENT = """
 import pathlib, subprocess, sys, time
@@ -49,7 +53,66 @@ if sys.argv[2] == "sleep":
 
 
 class HarnessTests(unittest.TestCase):
+    def test_native_api_cache_tracks_shared_timezone_data(self):
+        workflow = (journeys.REPO / ".github/workflows/native-e2e-harness.yml").read_text()
+        key = re.search(r"key: native-e2e-xtask-[^\n]+hashFiles\(([^)]*)\)", workflow)
+        self.assertIsNotNone(key)
+        patterns = re.findall(r"'([^']+)'", key[1])
+        source = journeys.REPO / "apps/backend/src/integrations/ics/zones.rs"
+        includes = re.findall(r'include_str!\(\s*"([^"]+)"', source.read_text())
+        self.assertTrue(includes)
+        for include in includes:
+            asset = (source.parent / include).resolve().relative_to(journeys.REPO).as_posix()
+            with self.subTest(asset=asset):
+                self.assertTrue(any(fnmatch.fnmatchcase(asset, pattern) for pattern in patterns), asset)
+
+    def test_persistence_scope_is_a_literal_argument_and_empty_scope_checks_both_apps(self):
+        workflow = (journeys.REPO / ".github/workflows/native-e2e-journeys.yml").read_text()
+        step = workflow.split("- name: Check persisted encryption and account state\n", 1)[1].split("- name:", 1)[0]
+        command = step.split("        run: ", 1)[1].rstrip()
+        script = textwrap.dedent(command[2:]) if command.startswith("|\n") else command
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            executable = root / "target/debug/xtask"
+            executable.parent.mkdir(parents=True)
+            executable.write_text(f"#!{sys.executable}\nimport json, os, pathlib, sys\npathlib.Path(os.environ['CAPTURE']).write_text(json.dumps(sys.argv[1:]))\n")
+            executable.chmod(0o755)
+            captured, sentinel = root / "arguments.json", root / "must-not-execute"
+            for app in ("", "calendar", "mail", f"calendar; touch {sentinel}"):
+                with self.subTest(app=app):
+                    subprocess.run(["bash", "-e", "-c", script.replace("${{ inputs.app }}", app)], cwd=root, check=True,
+                                   env={**os.environ, "E2E_APP": app, "CAPTURE": str(captured)})
+                    self.assertEqual(json.loads(captured.read_text()), ["e2e", "verify"] + ([app] if app else []))
+                    self.assertFalse(sentinel.exists())
+
+    def test_mail_http_diagnostics_keep_only_fixed_operations_and_statuses(self):
+        content = '''private-token-sentinel recipient@example.com
+Mail API request failed { operation: 'bootstrap', statusCode: 503, body: 'private-response-sentinel' }
+Mail API request failed {"operation":"token","statusCode":403,"cookie":"private-cookie-sentinel"}
+Mail API request failed {"operation":"recipient@example.com","statusCode":500}
+Mail API request failed {"operation":"directory","statusCode":999}
+'''
+        self.assertEqual(journeys.mail_http_failures(content), [{"operation": "bootstrap", "statusCode": 503}, {"operation": "token", "statusCode": 403}])
+        self.assertEqual(len(journeys.mail_http_failures(content * 100)), 26)
+
+    def test_mail_http_diagnostics_read_ios_events_without_exporting_raw_logs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "http.json"
+            raw = json.dumps([{"eventMessage": 'Mail API request failed {"operation":"account-status","statusCode":409,"secret":"private-sentinel"}'}])
+            with patch.object(journeys.subprocess, "run", return_value=type("Response", (), {"returncode": 0, "stdout": raw})()) as run:
+                CAPTURE_MAIL_HTTP_FAILURES("ios", {"id": "synthetic-device"}, target)
+            self.assertEqual(json.loads(target.read_text()), {"available": True, "failures": [{"operation": "account-status", "statusCode": 409}]})
+            self.assertNotIn("private-sentinel", target.read_text())
+            self.assertEqual(run.call_args.kwargs["timeout"], 20)
+            self.assertIn("--info", run.call_args.args[0])
+            with patch.object(journeys.subprocess, "run", side_effect=OSError("private-error-sentinel")):
+                CAPTURE_MAIL_HTTP_FAILURES("ios", {"id": "synthetic-device"}, target)
+            self.assertEqual(json.loads(target.read_text()), {"available": False, "failures": []})
+
     def setUp(self):
+        capture = patch.object(journeys, "capture_mail_http_failures")
+        capture.start()
+        self.addCleanup(capture.stop)
         # Journey tests answer Maestro through their subprocess.run fakes; the owned process group is tested with real processes below.
         routed = patch.object(journeys, "run_maestro", side_effect=lambda command, environment, log, timeout: journeys.subprocess.run(
             command, cwd=journeys.REPO, env=environment, check=False, timeout=timeout, stdout=log, stderr=journeys.subprocess.STDOUT).returncode)
@@ -170,30 +233,57 @@ class HarnessTests(unittest.TestCase):
                 journeys.main("android", diagnostic=True)
             execute.assert_not_called()
 
-    def test_ios_smoke_runs_only_its_short_prefix_and_stops_at_the_first_failure(self):
+    def test_smoke_profiles_keep_content_and_account_prerequisites_and_stop_at_the_first_failure(self):
         for app, steps in journeys.SMOKE.items():
             for owner, name in steps:
                 self.assertTrue((journeys.REPO / f"e2e/native/{owner}/{name}.yaml").is_file(), name)
         calls = []
 
         def execute(platform, owner, flow, results, passed=True):
-            calls.append((owner, flow.stem))
+            calls.append((owner, flow.relative_to(journeys.REPO / f"e2e/native/{owner}").with_suffix("").as_posix()))
             results.append({"app": owner, "name": flow.stem, "passed": passed, "seconds": 0})
             return passed
 
         with patch.object(journeys, "publish") as publish:
             with patch.dict(os.environ, {"E2E_APP": "mail"}), patch.object(journeys, "run_journey", side_effect=execute):
                 journeys.run_smoke("ios")
-            self.assertEqual(calls, [("calendar", "01-authentication"), ("mail", "01-unlock-and-draft")])
+            self.assertEqual(calls, [("calendar", "smoke/01-authentication"), ("mail", "01-unlock-and-draft"),
+                                     ("mail", "smoke/02-delivery-and-reader"), ("mail", "07-conversation-first-message"), ("mail", "sign-out")])
+            publish.assert_called_once()
+            calls.clear()
+            publish.reset_mock()
+            with patch.dict(os.environ, {"E2E_APP": ""}), patch.object(journeys, "run_journey", side_effect=execute):
+                journeys.run_smoke("android")
+            self.assertEqual(calls, [("calendar", "smoke/01-authentication"), ("calendar", "smoke/03-events"),
+                                     ("mail", "01-unlock-and-draft"), ("mail", "smoke/02-delivery-and-reader"),
+                                     ("mail", "07-conversation-first-message"), ("mail", "sign-out")])
             publish.assert_called_once()
             calls.clear()
             failing = lambda platform, owner, flow, results: execute(platform, owner, flow, results, passed=False)
             with patch.dict(os.environ, {"E2E_APP": "calendar"}), patch.object(journeys, "run_journey", side_effect=failing), \
                     self.assertRaisesRegex(SystemExit, "smoke journeys failed"):
                 journeys.run_smoke("ios")
-            self.assertEqual(calls, [("calendar", "01-authentication")])
-            with patch.dict(os.environ, {"E2E_APP": ""}), self.assertRaisesRegex(SystemExit, "calendar or mail"):
+            self.assertEqual(calls, [("calendar", "smoke/01-authentication")])
+            with patch.dict(os.environ, {"E2E_APP": "unknown"}), self.assertRaisesRegex(SystemExit, "calendar or mail"):
                 journeys.run_smoke("ios")
+
+    def test_smoke_never_continues_after_a_failed_content_or_account_prerequisite(self):
+        for app, steps in journeys.SMOKE.items():
+            for failed_index in range(len(steps)):
+                with self.subTest(app=app, failed_index=failed_index):
+                    calls = []
+
+                    def execute(platform, owner, flow, results):
+                        calls.append((owner, flow.relative_to(journeys.REPO / f"e2e/native/{owner}").with_suffix("").as_posix()))
+                        passed = len(calls) <= failed_index
+                        results.append({"app": owner, "name": flow.stem, "passed": passed, "seconds": 0})
+                        return passed
+
+                    with patch.dict(os.environ, {"E2E_APP": app}), patch.object(journeys, "publish"), \
+                            patch.object(journeys, "run_journey", side_effect=execute), \
+                            self.assertRaisesRegex(SystemExit, "smoke journeys failed"):
+                        journeys.run_smoke("android")
+                    self.assertEqual(calls, list(steps[:failed_index + 1]))
 
     def test_a_javascript_refresh_reuses_the_cached_native_app_and_its_own_hermesc(self):
         with tempfile.TemporaryDirectory() as temporary:

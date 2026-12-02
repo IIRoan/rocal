@@ -83,6 +83,10 @@ class SelectiveReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "integrity check"):
             controller.read_requests(kube, download)
 
+    def test_stalwart_build_inputs_exist(self):
+        for path in planner.STALWART_FILES:
+            self.assertTrue((ROOT / "apps/stalwart" / path).is_file(), path)
+
     def test_build_inputs(self):
         for paths, expected in (
             (["apps/backend/src/main.rs"], {"api"}),
@@ -92,9 +96,9 @@ class SelectiveReleaseTests(unittest.TestCase):
             (["Cargo.lock"], {"api", "notifications"}),
             (["apps/stalwart/stalwart/plan/00-stores.ndjson"], {"stalwart"}),
             (["apps/stalwart/scripts/healthcheck.sh"], {"stalwart"}),
-            (["apps/stalwart/test-env/Dockerfile.gateway", "apps/stalwart/tests/test_healthcheck.py"], set()),
+            (["apps/stalwart/test-env/Dockerfile.gateway", "apps/stalwart/tests/test_healthcheck.py", "apps/stalwart/backend-gate.cfg", "apps/stalwart/admin-gate.lua"], set()),
             ([".zeabur/solace-mail/data.yaml", "apps/stalwart/README.md", "apps/web/app/page.tsx"], set()),
-            (["apps/backend/Dockerfile", "apps/stalwart/railway-entrypoint.sh"], {"api", "stalwart"}),
+            (["apps/backend/Dockerfile", "apps/stalwart/scripts/healthcheck.sh"], {"api", "stalwart"}),
         ):
             with self.subTest(paths=paths):
                 self.assertEqual(planner.affected(paths), expected)

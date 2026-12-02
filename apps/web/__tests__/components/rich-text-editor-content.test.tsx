@@ -65,7 +65,7 @@ it("restores a controlled draft without emitting empty content while mounting or
 
 it("keeps the caret on the empty writing line above a seeded signature", async () => {
   const seeded =
-    '<p></p><p data-signature-block="separator">-- </p><p>Kind regards,<br>Roan</p><p data-signature-block="end"></p>';
+    '<p></p><p data-signature-block="separator">-- </p><p>Kind regards,<br>Avery</p><p data-signature-block="end"></p>';
   let editor: Editor | null = null;
   const container = document.createElement("div");
   document.body.appendChild(container);
@@ -88,7 +88,7 @@ it("keeps the caret on the empty writing line above a seeded signature", async (
     });
     const ready: Editor | null = editor;
     if (!ready) throw new Error("editor not ready");
-    expect(ready.state.doc.textContent).toContain("Roan");
+    expect(ready.state.doc.textContent).toContain("Avery");
     expect(ready.state.selection.from).toBe(1);
   } finally {
     await act(async () => root.unmount());

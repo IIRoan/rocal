@@ -23,6 +23,7 @@ pub struct Job {
     pub event_id: Option<String>,
     pub payload: Payload,
     pub attempts: i32,
+    pub created_at: PrimitiveDateTime,
 }
 
 impl Job {
@@ -77,10 +78,19 @@ const CLAIM_PENDING: &str = r#"
         updated_at = NOW()
     FROM picked
     WHERE j.id = picked.id
-    RETURNING j.id, j.user_id, j.kind, j.channel, j.event_id, j.payload::text, j.attempts
+    RETURNING j.id, j.user_id, j.kind, j.channel, j.event_id, j.payload::text, j.attempts, j.created_at
 "#;
 
-type ClaimedRow = (String, String, String, String, Option<String>, String, i32);
+type ClaimedRow = (
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    String,
+    i32,
+    PrimitiveDateTime,
+);
 
 /// Claims up to `limit` jobs; rows whose payload carries more than opaque refs are skipped as invalid.
 pub async fn claim_pending(db: &PgPool, limit: i64) -> Result<Vec<Job>, sqlx::Error> {
@@ -89,7 +99,7 @@ pub async fn claim_pending(db: &PgPool, limit: i64) -> Result<Vec<Job>, sqlx::Er
         .fetch_all(db)
         .await?;
     let mut jobs = Vec::with_capacity(rows.len());
-    for (id, user_id, kind, channel, event_id, raw, attempts) in rows {
+    for (id, user_id, kind, channel, event_id, raw, attempts, created_at) in rows {
         match payload::parse(&raw) {
             Some(payload) => jobs.push(Job {
                 id,
@@ -99,6 +109,7 @@ pub async fn claim_pending(db: &PgPool, limit: i64) -> Result<Vec<Job>, sqlx::Er
                 event_id,
                 payload,
                 attempts,
+                created_at,
             }),
             None => {
                 sqlx::query(

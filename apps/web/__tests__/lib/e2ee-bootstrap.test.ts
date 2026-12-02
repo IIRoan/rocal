@@ -1,10 +1,12 @@
 import { beforeEach, describe, expect, it, jest } from "@jest/globals";
+import { getAccountKeyVersion, registerAccountKeyRing } from "@workspace/e2ee";
 
 jest.mock("../../lib/e2ee-api-service", () => ({
   e2eeApiService: {
     getBootstrap: jest.fn(),
     upsertDevice: jest.fn(),
     upsertPasswordEnvelope: jest.fn(),
+    migrateAccountKeys: jest.fn(),
   },
 }));
 
@@ -23,12 +25,15 @@ jest.mock("../../lib/e2ee-storage", () => ({
 jest.mock("../../lib/e2ee-crypto", () => ({
   createPasswordEnvelope: jest.fn(),
   decryptJsonPayload: jest.fn(),
+  deriveAuthKey: jest.fn(),
   encryptJsonPayload: jest.fn(),
   exportWrappingPublicKey: jest.fn(),
   generateAccountKey: jest.fn(),
   generateBlindIndexKey: jest.fn(),
   generateDeviceId: jest.fn(),
   generateWrappingKeyPair: jest.fn(),
+  generateDeviceWrappingKey: jest.fn(),
+  migrateAccountKey: jest.fn(),
   isWebCryptoAvailable: jest.fn(),
   unwrapAccountKey: jest.fn(),
   unwrapBlindIndexKey: jest.fn(),
@@ -38,6 +43,7 @@ jest.mock("../../lib/e2ee-crypto", () => ({
 
 jest.mock("../../lib/e2ee-password-cache", () => ({
   clearPendingAuthPassword: jest.fn(),
+  peekPendingAuthEmail: jest.fn(),
   peekPendingAuthPassword: jest.fn(),
 }));
 
@@ -55,12 +61,15 @@ import {
 import {
   createPasswordEnvelope,
   decryptJsonPayload,
+  deriveAuthKey,
   encryptJsonPayload,
   exportWrappingPublicKey,
   generateAccountKey,
   generateBlindIndexKey,
   generateDeviceId,
   generateWrappingKeyPair,
+  generateDeviceWrappingKey,
+  migrateAccountKey,
   isWebCryptoAvailable,
   unwrapAccountKey,
   unwrapBlindIndexKey,
@@ -75,6 +84,7 @@ import {
 } from "../../lib/e2ee-bootstrap";
 import {
   clearPendingAuthPassword,
+  peekPendingAuthEmail,
   peekPendingAuthPassword,
 } from "../../lib/e2ee-password-cache";
 import type { E2eeBootstrapResponse } from "../../lib/types/calendar";
@@ -149,7 +159,22 @@ const mockClearPendingAuthPassword =
     typeof clearPendingAuthPassword
   >;
 const mockPeekPendingAuthPassword =
-  peekPendingAuthPassword as jest.MockedFunction<typeof peekPendingAuthPassword>;
+  peekPendingAuthPassword as jest.MockedFunction<
+    typeof peekPendingAuthPassword
+  >;
+const mockPeekPendingAuthEmail = jest.mocked(peekPendingAuthEmail);
+const mockDeriveAuthKey = jest.mocked(deriveAuthKey);
+const ENROLLMENT_PROOF = "ak1:synthetic-enrollment-proof";
+
+/** Every value the bootstrap wrote anywhere but the envelope request, so a test can show the proof went nowhere else. */
+function writtenOutsideEnvelopeRequest(): string {
+  return JSON.stringify([
+    mockPutStoredE2eeDevice.mock.calls,
+    mockUpsertDevice.mock.calls,
+    mockSetActiveE2eeSession.mock.calls,
+    mockRememberStoredDeviceEnvelopeSalt.mock.calls,
+  ]);
+}
 
 function createLocalDeviceRecord(userId: string) {
   return {
@@ -217,6 +242,11 @@ describe("e2ee bootstrap guards", () => {
     resetE2eeBootstrap();
     jest.clearAllMocks();
     mockIsWebCryptoAvailable.mockReturnValue(true);
+    jest.mocked(generateDeviceWrappingKey).mockResolvedValue({} as CryptoKey);
+    jest.mocked(migrateAccountKey).mockResolvedValue({} as CryptoKey);
+    jest
+      .mocked(e2eeApiService.migrateAccountKeys)
+      .mockResolvedValue({ ...passwordEnvelope, keyVersion: 2 });
     mockGetStoredE2eeDevice.mockImplementation(async (userId: string) =>
       createLocalDeviceRecord(userId),
     );
@@ -232,6 +262,8 @@ describe("e2ee bootstrap guards", () => {
     mockGenerateDeviceId.mockReturnValue("generated-device");
     mockWrapSymmetricKey.mockResolvedValue("wrapped-key");
     mockPeekPendingAuthPassword.mockReturnValue(null);
+    mockPeekPendingAuthEmail.mockReturnValue(null);
+    mockDeriveAuthKey.mockResolvedValue(ENROLLMENT_PROOF);
     mockGetActiveE2eeSession.mockReturnValue(null);
     mockCreatePasswordEnvelope.mockResolvedValue({
       kdfAlgorithm: "Argon2id",
@@ -286,33 +318,84 @@ describe("e2ee bootstrap guards", () => {
       iv: "iv",
       ciphertext: "probe",
     });
+    mockDecryptJsonPayload.mockResolvedValue(true);
   });
 
-  it.each([
-    ["the envelope holds the device's account key", true, "salt-1"],
-    ["the device minted a second account key", false, null],
-  ])("verifies a restored device key with the sign-in password when %s", async (_case, sameKey, salt) => {
-    mockPeekPendingAuthPassword.mockReturnValue("correct horse battery staple");
-    if (sameKey) {
-      mockDecryptJsonPayload.mockResolvedValue(true);
-    } else {
-      mockDecryptJsonPayload.mockRejectedValue(new Error("OperationError"));
-    }
+  it("keeps the legacy key usable when the API does not yet expose migration", async () => {
+    mockGetStoredE2eeDevice.mockResolvedValue(null);
+    mockPeekPendingAuthPassword.mockReturnValue("existing-password");
     mockGetBootstrap.mockResolvedValue({
       ...createRemoteBootstrap("user-1"),
       passwordEnvelope,
     });
-
-    await expect(ensureE2eeBootstrap("user-1")).resolves.toEqual(
-      expect.objectContaining({ activated: true }),
-    );
-
-    expect(mockRememberStoredDeviceEnvelopeSalt).toHaveBeenCalledWith(
-      "user-1",
-      "device-user-1",
-      salt,
+    jest
+      .mocked(e2eeApiService.migrateAccountKeys)
+      .mockRejectedValueOnce({ statusCode: 404 });
+    const result = await ensureE2eeBootstrap("user-1");
+    expect(result.activated).toBe(true);
+    expect(result.bootstrap?.passwordEnvelope?.keyVersion).toBe(1);
+    expect(mockPutStoredE2eeDevice).toHaveBeenCalledWith(
+      expect.objectContaining({ keyVersion: 1 }),
     );
   });
+
+  it.each([false, true])(
+    "only continues after a migration failure if the legacy envelope is unchanged: changed=%s",
+    async (changed) => {
+      mockGetStoredE2eeDevice.mockResolvedValue(null);
+      mockPeekPendingAuthPassword.mockReturnValue("existing-password");
+      const bootstrap = {
+        ...createRemoteBootstrap("user-1"),
+        passwordEnvelope,
+      };
+      mockGetBootstrap.mockResolvedValueOnce(bootstrap).mockResolvedValueOnce({
+        ...bootstrap,
+        passwordEnvelope: changed
+          ? { ...passwordEnvelope, wrappedAccountKey: "changed-elsewhere" }
+          : passwordEnvelope,
+      });
+      jest
+        .mocked(e2eeApiService.migrateAccountKeys)
+        .mockRejectedValueOnce({ statusCode: 503 });
+      const result = await ensureE2eeBootstrap("user-1");
+      expect(result.activated).toBe(!changed);
+      expect(mockPutStoredE2eeDevice).toHaveBeenCalledTimes(changed ? 0 : 1);
+      expect(mockGetBootstrap).toHaveBeenLastCalledWith({
+        isCurrent: expect.any(Function),
+      });
+    },
+  );
+
+  it.each([
+    ["the envelope holds the device's account key", true, "salt-1"],
+    ["the device minted a second account key", false, null],
+  ])(
+    "verifies a restored device key with the sign-in password when %s",
+    async (_case, sameKey, salt) => {
+      mockPeekPendingAuthPassword.mockReturnValue(
+        "correct horse battery staple",
+      );
+      if (sameKey) {
+        mockDecryptJsonPayload.mockResolvedValue(true);
+      } else {
+        mockDecryptJsonPayload.mockRejectedValue(new Error("OperationError"));
+      }
+      mockGetBootstrap.mockResolvedValue({
+        ...createRemoteBootstrap("user-1"),
+        passwordEnvelope,
+      });
+
+      await expect(ensureE2eeBootstrap("user-1")).resolves.toEqual(
+        expect.objectContaining({ activated: true }),
+      );
+
+      expect(mockRememberStoredDeviceEnvelopeSalt).toHaveBeenCalledWith(
+        "user-1",
+        "device-user-1",
+        salt,
+      );
+    },
+  );
 
   it("unwraps the device's own copy of the keys, never the server's", async () => {
     const remote = createRemoteBootstrap("user-1");
@@ -427,14 +510,78 @@ describe("e2ee bootstrap guards", () => {
     );
     expect(mockUpsertDevice).toHaveBeenCalledWith(
       expect.not.objectContaining({ deviceLabel: expect.anything() }),
+      expect.objectContaining({ isCurrent: expect.any(Function) }),
     );
     const registered = mockUpsertDevice.mock.calls[0]?.[0];
     expect(registered).not.toHaveProperty("wrappedAccountKey");
     expect(registered).not.toHaveProperty("wrappedSearchKey");
     expect(mockPutStoredE2eeDevice).toHaveBeenCalledWith(
-      expect.objectContaining({ wrappedAccountKey: "wrapped-key", wrappedSearchKey: "wrapped-key" }),
+      expect.objectContaining({
+        wrappedAccountKey: "wrapped-key",
+        wrappedSearchKey: "wrapped-key",
+      }),
     );
     expect(mockClearPendingAuthPassword).toHaveBeenCalled();
+  });
+
+  it("opens a version 1 envelope an earlier web client wrapped with the trimmed password, then rewraps it with the exact one", async () => {
+    const spaced = "  spaced sign-in password  ";
+    mockGetStoredE2eeDevice.mockResolvedValue(null);
+    mockPeekPendingAuthPassword.mockReturnValue(spaced);
+    mockUnwrapPasswordEnvelope.mockImplementation(async (password, envelope) => {
+      if (password !== (envelope.keyVersion === 1 ? spaced.trim() : spaced))
+        throw new Error("wrong password");
+      return { accountKey: {} as CryptoKey, blindIndexKey: {} as CryptoKey };
+    });
+    mockGetBootstrap.mockResolvedValue({
+      ...createRemoteBootstrap("user-1"),
+      devices: [],
+      passwordEnvelope,
+    });
+
+    await expect(ensureE2eeBootstrap("user-1")).resolves.toEqual(
+      expect.objectContaining({ activated: true }),
+    );
+
+    expect(mockUnwrapPasswordEnvelope).toHaveBeenCalledWith(
+      spaced.trim(),
+      expect.objectContaining({ keyVersion: 1 }),
+    );
+    expect(mockCreatePasswordEnvelope).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      spaced,
+    );
+    expect(mockCreatePasswordEnvelope).not.toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      spaced.trim(),
+    );
+  });
+
+  it("never opens a version 2 envelope with the trimmed password", async () => {
+    const spaced = "  spaced sign-in password  ";
+    mockGetStoredE2eeDevice.mockResolvedValue(null);
+    mockPeekPendingAuthPassword.mockReturnValue(spaced);
+    mockUnwrapPasswordEnvelope.mockImplementation(async (password) => {
+      if (password !== spaced.trim()) throw new Error("wrong password");
+      return { accountKey: {} as CryptoKey, blindIndexKey: {} as CryptoKey };
+    });
+    mockGetBootstrap.mockResolvedValue({
+      ...createRemoteBootstrap("user-1"),
+      devices: [],
+      passwordEnvelope: { ...passwordEnvelope, keyVersion: 2 },
+    });
+
+    await expect(ensureE2eeBootstrap("user-1")).resolves.toEqual(
+      expect.objectContaining({ activated: false, passwordUnlockFailed: true }),
+    );
+    expect(mockUnwrapPasswordEnvelope).toHaveBeenCalledTimes(1);
+    expect(mockUnwrapPasswordEnvelope).toHaveBeenCalledWith(
+      spaced,
+      expect.anything(),
+    );
+    expect(mockUpsertDevice).not.toHaveBeenCalled();
   });
 
   it("does not mint a new device when the sign-in password fails to unwrap", async () => {
@@ -477,7 +624,9 @@ describe("e2ee bootstrap guards", () => {
 
   it("does not report a wrong password when only the device upload fails", async () => {
     mockGetStoredE2eeDevice.mockResolvedValueOnce(null);
-    mockPeekPendingAuthPassword.mockReturnValueOnce("correct horse battery staple");
+    mockPeekPendingAuthPassword.mockReturnValueOnce(
+      "correct horse battery staple",
+    );
     mockUpsertDevice.mockRejectedValueOnce(new Error("offline"));
     mockGetBootstrap.mockResolvedValue({
       ...createRemoteBootstrap("user-1"),
@@ -529,6 +678,73 @@ describe("e2ee bootstrap guards", () => {
     expect(mockClearPendingAuthPassword).toHaveBeenCalled();
   });
 
+  it("proves a new account's first envelope with the exact sign-in password and keeps the proof only in that request", async () => {
+    mockPeekPendingAuthPassword.mockReturnValue(" exact sign-in password ");
+    mockPeekPendingAuthEmail.mockReturnValue("owner@solace.test");
+    mockGetStoredE2eeDevice.mockResolvedValue(null);
+    mockGetBootstrap.mockResolvedValue({
+      ...createRemoteBootstrap("user-1"),
+      devices: [],
+      passwordEnvelope: null,
+    });
+
+    await expect(ensureE2eeBootstrap("user-1")).resolves.toEqual(
+      expect.objectContaining({ activated: true }),
+    );
+
+    expect(mockDeriveAuthKey).toHaveBeenCalledWith(
+      " exact sign-in password ",
+      "owner@solace.test",
+    );
+    expect(mockCreatePasswordEnvelope).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      " exact sign-in password ",
+    );
+    expect(mockUpsertPasswordEnvelope).toHaveBeenCalledWith(
+      expect.objectContaining({
+        createOnly: true,
+        enrollmentAuthKey: ENROLLMENT_PROOF,
+      }),
+      expect.anything(),
+    );
+    expect(writtenOutsideEnvelopeRequest()).not.toContain(ENROLLMENT_PROOF);
+  });
+
+  it.each([
+    ["a password", "fresh-sign-in", false],
+    ["a passkey", null, false],
+    ["a password", "fresh-sign-in", true],
+    ["a passkey", null, true],
+  ])(
+    "mints no replacement keys after %s sign-in while a recovery kit holds the account's keys (other device: %s)",
+    async (_method, password, otherDevice) => {
+      mockPeekPendingAuthPassword.mockReturnValue(password);
+      mockPeekPendingAuthEmail.mockReturnValue(
+        password ? "owner@solace.test" : null,
+      );
+      mockGetStoredE2eeDevice.mockResolvedValue(null);
+      const remote = createRemoteBootstrap("user-1");
+      mockGetBootstrap.mockResolvedValue({
+        ...remote,
+        devices: otherDevice ? remote.devices : [],
+        passwordEnvelope: null,
+        recoveryKitRequired: true,
+      });
+
+      await expect(ensureE2eeBootstrap("user-1")).resolves.toEqual(
+        expect.objectContaining({ activated: false, recoveryNeeded: true }),
+      );
+
+      expect(mockGenerateAccountKey).not.toHaveBeenCalled();
+      expect(mockCreatePasswordEnvelope).not.toHaveBeenCalled();
+      expect(mockUpsertPasswordEnvelope).not.toHaveBeenCalled();
+      expect(mockUpsertDevice).not.toHaveBeenCalled();
+      expect(mockPutStoredE2eeDevice).not.toHaveBeenCalled();
+      expect(mockSetActiveE2eeSession).not.toHaveBeenCalled();
+    },
+  );
+
   it("stores a password envelope for the active session", async () => {
     mockGetActiveE2eeSession.mockReturnValue({
       userId: "user-1",
@@ -552,6 +768,7 @@ describe("e2ee bootstrap guards", () => {
     );
     expect(mockUpsertPasswordEnvelope).toHaveBeenCalledWith(
       expect.objectContaining({ kdfSalt: "salt-1" }),
+      expect.objectContaining({ isCurrent: expect.any(Function) }),
     );
     expect(mockRememberStoredDeviceEnvelopeSalt).toHaveBeenCalledWith(
       "user-1",
@@ -566,14 +783,39 @@ describe("unlockWithSignInPassword", () => {
   beforeEach(() => {
     resetE2eeBootstrap();
     jest.clearAllMocks();
+    mockDecryptJsonPayload.mockResolvedValue(true);
+    mockEncryptJsonPayload.mockResolvedValue({
+      version: 1,
+      algorithm: "AES-GCM",
+      iv: "iv",
+      ciphertext: "probe",
+    });
+    const legacy = {} as CryptoKey;
+    const current = {} as CryptoKey;
+    registerAccountKeyRing(current, [legacy]);
     mockIsWebCryptoAvailable.mockReturnValue(true);
+    jest.mocked(generateDeviceWrappingKey).mockResolvedValue({} as CryptoKey);
+    jest.mocked(migrateAccountKey).mockResolvedValue(current);
+    jest
+      .mocked(e2eeApiService.migrateAccountKeys)
+      .mockResolvedValue({
+        ...passwordEnvelope,
+        kdfAlgorithm: "Argon2id",
+        kdfSalt: "salt-2",
+        kdfIterations: 3,
+        kdfMemoryKiB: 65536,
+        kdfParallelism: 4,
+        keyVersion: 2,
+      });
     mockGetStoredE2eeDevice.mockResolvedValue(null);
     mockGetActiveE2eeSession.mockReturnValue(null);
     mockPeekPendingAuthPassword.mockReturnValue("correct horse battery staple");
-    mockUnwrapPasswordEnvelope.mockResolvedValue({
-      accountKey: {} as CryptoKey,
-      blindIndexKey: {} as CryptoKey,
-    });
+    mockUnwrapPasswordEnvelope.mockImplementation(
+      async (_password, envelope) => ({
+        accountKey: envelope.keyVersion === 2 ? current : legacy,
+        blindIndexKey: {} as CryptoKey,
+      }),
+    );
     mockGenerateWrappingKeyPair.mockResolvedValue({
       publicKey: {} as CryptoKey,
       privateKey: {} as CryptoKey,
@@ -587,7 +829,13 @@ describe("unlockWithSignInPassword", () => {
       if (!remoteDevice) throw new Error("The fixture has a device.");
       return { ...remoteDevice, deviceId: input.deviceId };
     });
-    mockCreatePasswordEnvelope.mockResolvedValue({
+    mockUpsertPasswordEnvelope.mockImplementation(async (input) => ({
+      ...passwordEnvelope,
+      ...input,
+      kdfMemoryKiB: input.kdfMemoryKiB ?? null,
+      kdfParallelism: input.kdfParallelism ?? null,
+    }));
+    mockCreatePasswordEnvelope.mockImplementation(async (key) => ({
       kdfAlgorithm: "Argon2id",
       kdfSalt: "salt-2",
       kdfIterations: 3,
@@ -596,8 +844,8 @@ describe("unlockWithSignInPassword", () => {
       wrappedAccountKey: "wrapped-account",
       wrappedSearchKey: "wrapped-search",
       wrapAlgorithm: "AES-GCM-256",
-      keyVersion: 1,
-    });
+      keyVersion: getAccountKeyVersion(key),
+    }));
     mockRememberStoredDeviceEnvelopeSalt.mockResolvedValue(undefined);
   });
 
@@ -610,9 +858,32 @@ describe("unlockWithSignInPassword", () => {
   });
 
   it.each([
-    ["rewraps a PBKDF2 envelope after unlocking from it with the sign-in password", { kdfAlgorithm: "PBKDF2-SHA-256", kdfIterations: 600000 }, true],
-    ["keeps an Argon2id envelope", { kdfAlgorithm: "Argon2id", kdfIterations: 3, kdfMemoryKiB: 65536, kdfParallelism: 4 }, false],
-  ])("%s", async (_case, kdf, rewrapped) => {
+    [
+      "upgrades a PBKDF2-wrapped legacy root",
+      { kdfAlgorithm: "PBKDF2-SHA-256", kdfIterations: 600000 },
+      1,
+    ],
+    [
+      "upgrades an Argon2id-wrapped legacy root",
+      {
+        kdfAlgorithm: "Argon2id",
+        kdfIterations: 3,
+        kdfMemoryKiB: 65536,
+        kdfParallelism: 4,
+      },
+      1,
+    ],
+    [
+      "keeps a current root with an Argon2id envelope",
+      {
+        kdfAlgorithm: "Argon2id",
+        kdfIterations: 3,
+        kdfMemoryKiB: 65536,
+        kdfParallelism: 4,
+      },
+      2,
+    ],
+  ] as const)("%s", async (_case, kdf, keyVersion) => {
     let stored: StoredDevice | null = null;
     mockGetStoredE2eeDevice.mockImplementation(async () => stored);
     mockPutStoredE2eeDevice.mockImplementation(async (record) => {
@@ -625,24 +896,19 @@ describe("unlockWithSignInPassword", () => {
     mockGetActiveE2eeSession.mockImplementation(() => active);
     mockGetBootstrap.mockResolvedValue({
       ...createRemoteBootstrap("other-device"),
-      passwordEnvelope: { ...passwordEnvelope, ...kdf },
+      passwordEnvelope: { ...passwordEnvelope, ...kdf, keyVersion },
     });
-
     await expect(unlockWithSignInPassword("user-1")).resolves.toBeNull();
-
-    expect(mockUpsertPasswordEnvelope).toHaveBeenCalledTimes(rewrapped ? 1 : 0);
-    if (rewrapped) {
-      expect(mockCreatePasswordEnvelope).toHaveBeenCalledWith(
-        expect.anything(),
-        expect.anything(),
-        "correct horse battery staple",
-      );
-      expect(mockRememberStoredDeviceEnvelopeSalt).toHaveBeenCalledWith(
-        "user-1",
-        "generated-device",
-        "salt-2",
-      );
-    }
+    expect(e2eeApiService.migrateAccountKeys).toHaveBeenCalledTimes(
+      keyVersion === 1 ? 1 : 0,
+    );
+    expect(mockUpsertPasswordEnvelope).not.toHaveBeenCalled();
+    expect(mockPutStoredE2eeDevice).toHaveBeenCalledWith(
+      expect.objectContaining({
+        keyVersion: 2,
+        envelopeSalt: keyVersion === 1 ? "salt-2" : passwordEnvelope.kdfSalt,
+      }),
+    );
   });
 
   it("does not rewrap when the device key is not the envelope's", async () => {
@@ -694,7 +960,10 @@ describe("unlockWithSignInPassword", () => {
       passwordEnvelope,
     );
     expect(mockPutStoredE2eeDevice).toHaveBeenCalledWith(
-      expect.objectContaining({ userId: "user-1", deviceId: "generated-device" }),
+      expect.objectContaining({
+        userId: "user-1",
+        deviceId: "generated-device",
+      }),
     );
     expect(mockSetActiveE2eeSession).toHaveBeenCalledWith(
       expect.objectContaining({ userId: "user-1" }),
@@ -708,12 +977,16 @@ describe("unlockWithSignInPassword", () => {
       passwordEnvelope,
     });
 
-    await expect(unlockWithSignInPassword("user-1")).resolves.toBe("cannot-open");
+    await expect(unlockWithSignInPassword("user-1")).resolves.toBe(
+      "cannot-open",
+    );
     expect(mockPutStoredE2eeDevice).not.toHaveBeenCalled();
   });
 
   it("wraps the keys of a browser that holds the only copy with the sign-in password", async () => {
-    mockGetStoredE2eeDevice.mockResolvedValue(createLocalDeviceRecord("user-1"));
+    mockGetStoredE2eeDevice.mockResolvedValue(
+      createLocalDeviceRecord("user-1"),
+    );
     mockUnwrapAccountKey.mockResolvedValue({} as CryptoKey);
     mockUnwrapBlindIndexKey.mockResolvedValue({} as CryptoKey);
     mockGetBootstrap.mockResolvedValue({
@@ -736,6 +1009,45 @@ describe("unlockWithSignInPassword", () => {
       "correct horse battery staple",
     );
     expect(mockUpsertPasswordEnvelope).toHaveBeenCalled();
+  });
+
+  it("still enrolls the original keys this browser holds while a recovery kit exists, proving the sign-in password", async () => {
+    mockGetStoredE2eeDevice.mockResolvedValue(
+      createLocalDeviceRecord("user-1"),
+    );
+    mockUnwrapAccountKey.mockResolvedValue({} as CryptoKey);
+    mockUnwrapBlindIndexKey.mockResolvedValue({} as CryptoKey);
+    mockGetBootstrap.mockResolvedValue({
+      ...createRemoteBootstrap("user-1"),
+      passwordEnvelope: null,
+      recoveryKitRequired: true,
+    });
+    mockGetActiveE2eeSession.mockReturnValue({
+      userId: "user-1",
+      deviceId: "device-user-1",
+      accountKey: {} as CryptoKey,
+      blindIndexKey: {} as CryptoKey,
+      activatedAt: new Date("2026-04-22T10:00:00.000Z"),
+    });
+    mockPeekPendingAuthEmail.mockReturnValue("owner@solace.test");
+    mockDeriveAuthKey.mockResolvedValue(ENROLLMENT_PROOF);
+
+    await expect(unlockWithSignInPassword("user-1")).resolves.toBeNull();
+
+    expect(mockGenerateAccountKey).not.toHaveBeenCalled();
+    expect(mockDeriveAuthKey).toHaveBeenCalledWith(
+      "correct horse battery staple",
+      "owner@solace.test",
+    );
+    expect(mockUpsertPasswordEnvelope).toHaveBeenCalledWith(
+      expect.objectContaining({
+        createOnly: true,
+        enrollmentAuthKey: ENROLLMENT_PROOF,
+        keyVersion: 1,
+      }),
+      expect.anything(),
+    );
+    expect(writtenOutsideEnvelopeRequest()).not.toContain(ENROLLMENT_PROOF);
   });
 
   it("never locks on a network failure", async () => {

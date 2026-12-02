@@ -2,7 +2,6 @@
 
 import { createLogger } from "@workspace/logger";
 import { spawn } from "bun";
-import settings from "../packages/native-core/expo-apps.json";
 
 const log = createLogger("native:dev");
 
@@ -10,9 +9,12 @@ function normalizeUrl(value: string): string {
   return value.replace(/\/+$/, "");
 }
 
-const publicUrl = normalizeUrl(
-  process.env.CLOUDFLARED_PUBLIC_URL || settings.developmentTunnelUrl,
-);
+const tunnelUrl = process.env.CLOUDFLARED_PUBLIC_URL?.trim();
+if (!tunnelUrl) {
+  log.error("Set CLOUDFLARED_PUBLIC_URL to your own development tunnel URL.");
+  process.exit(1);
+}
+const publicUrl = normalizeUrl(tunnelUrl);
 const expoArgs = process.argv.slice(2);
 const hasClientFlag =
   expoArgs.includes("--dev-client") || expoArgs.includes("--go");

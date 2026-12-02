@@ -1,6 +1,7 @@
 import type { components, Schema } from "@workspace/api-contracts";
 import {
   isPasskeyStepUpRequiredError,
+  encryptionProtocolHeaders,
   type ApiError,
 } from "@workspace/calendar-core";
 import { createLogger } from "@workspace/logger";
@@ -248,6 +249,7 @@ export class HttpClient {
         signal: controller.signal,
         credentials: this.credentials,
         headers: {
+          ...encryptionProtocolHeaders(),
           // Only set JSON Content-Type when a body is present. Empty DELETE/GET with application/json makes the API try to parse and return 400 PARSE.
           ...(hasBody ? { "Content-Type": "application/json" } : {}),
           ...extraHeaders,

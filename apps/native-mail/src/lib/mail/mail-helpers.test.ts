@@ -129,7 +129,7 @@ describe("formatRecipientSummary", () => {
   it("labels the current user as me", () => {
     expect(
       formatRecipientSummary(
-        [{ email: "me@solace.onl", name: "Roan" }],
+        [{ email: "me@solace.onl", name: "Avery" }],
         "me@solace.onl",
       ),
     ).toBe("to me");

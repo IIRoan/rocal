@@ -6,9 +6,10 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
+use solace_api_types::SuccessMessage;
 use solace_api_types::mail::{
     MailAccessToken, MailAccountStatus, MailBootstrapRequest, MailConfig, MailDirectoryKey,
-    MailSignup, MailVaultBackup, MailVaultBackupRequest,
+    MailKeyRotationRequest, MailSignup, MailVaultBackup, MailVaultBackupRequest,
 };
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -59,12 +60,28 @@ request_schema!(MailVaultBackupRequest => zod::object([
     ("kdfParams", kdf_params()),
     ("wrappedSecret", zod::string().min(1).max(8_000).optional()),
     ("wrapAlgorithm", zod::string().min(1).max(64).nullish()),
+    ("expectedEncryptedVaultB64", zod::string().min(1).max(500_000).optional()),
+]).strict());
+
+request_schema!(MailKeyRotationRequest => zod::object([
+    ("publicKeyArmored", zod::string().min(1).max(131_072)),
+    ("fingerprint", zod::string().min(16).max(128)),
+    ("createdAt", zod::string().min(1).max(64)),
+    ("vaultVersion", zod::number().int().min(2).max(10)),
+    ("encryptedVaultB64", zod::string().min(1).max(500_000)),
+    ("kdf", zod::string().min(1).max(32)),
+    ("kdfParams", kdf_params()),
+    ("wrappedSecret", zod::string().min(1).max(8_000)),
+    ("wrapAlgorithm", zod::string().min(1).max(64)),
+    ("expectedEncryptedVaultB64", zod::string().min(1).max(500_000)),
 ]).strict());
 
 pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(account))
         .routes(routes!(bootstrap))
+        .routes(routes!(rotate_key))
+        .routes(routes!(disable_append_encryption))
         .routes(routes!(vault_backup, put_vault_backup))
         .routes(routes!(config))
         .routes(routes!(directory_key))
@@ -95,6 +112,33 @@ pub async fn bootstrap(
     ValidJson(body): ValidJson<MailBootstrapRequest>,
 ) -> Result<Json<MailSignup>, AppError> {
     Ok(Json(service::bootstrap(&state, &user, body).await?))
+}
+
+/// Stores the vault holding the caller's new post-quantum key, then makes that key the mailbox's encryption key; a retry resumes.
+#[utoipa::path(post, path = "/api/mail/account/key-rotation", operation_id = "rotateMailKey", tag = "Mail", request_body = MailKeyRotationRequest, responses((status = 200, body = MailSignup)))]
+#[tracing::instrument(skip_all)]
+pub async fn rotate_key(
+    user: RouteUser,
+    State(state): State<AppState>,
+    ValidJson(body): ValidJson<MailKeyRotationRequest>,
+) -> Result<Json<MailSignup>, AppError> {
+    rate_limit::enforce("mail-key-rotation", &user.id, Limit::per_minute(30))?;
+    Ok(Json(
+        super::rotation::rotate_key(&state, &user, body).await?,
+    ))
+}
+
+/// Turns off Stalwart's encrypt-on-append for the caller's mailbox, keeping its current key; serialized with key rotation.
+#[utoipa::path(post, path = "/api/mail/account/append-encryption/disable", operation_id = "disableMailAppendEncryption", tag = "Mail", responses((status = 200, body = SuccessMessage)))]
+#[tracing::instrument(skip_all)]
+pub async fn disable_append_encryption(
+    user: RouteUser,
+    State(state): State<AppState>,
+) -> Result<Json<SuccessMessage>, AppError> {
+    rate_limit::enforce("mail-append-encryption", &user.id, Limit::per_minute(30))?;
+    Ok(Json(
+        super::rotation::disable_append_encryption(&state, &user).await?,
+    ))
 }
 
 /// The caller's encrypted private-key vault backup.

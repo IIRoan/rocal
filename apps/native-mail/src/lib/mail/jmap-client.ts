@@ -4,6 +4,7 @@ import type {
   JmapEmailPlacement,
   JmapSession,
 } from "./types";
+import { disableAppendEncryption } from "./mail-api";
 import {
   buildBearerAuthHeader,
   getSubmissionAccountId,
@@ -166,6 +167,10 @@ export class StalwartJmapClient extends JmapMailClient {
     return this.mailServerPolicy
       ? resolveMailboxMessagesPageSize(this.mailServerPolicy, 30)
       : 20;
+  }
+
+  protected disableAppendEncryptionOnServer(): Promise<unknown> {
+    return disableAppendEncryption();
   }
 
   private async getAuthorizationHeader(): Promise<string> {

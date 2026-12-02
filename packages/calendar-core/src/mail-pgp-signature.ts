@@ -8,6 +8,7 @@ import {
   mergeSignatureVerificationState,
   type PgpSignatureVerificationState,
 } from "./mail-pgp-layers";
+import { readSenderPublicKeys } from "./mail-pgp-key-inspection";
 
 /** RFC 3156 micalg names of the RFC 9580 hash ids a signature may use; Ed25519 keys require SHA-512. */
 const MICALG_BY_HASH_ID: Record<number, string> = { 8: "pgp-sha256", 9: "pgp-sha384", 10: "pgp-sha512" };
@@ -38,7 +39,7 @@ type MailPgpVerificationProvider<Key extends SignatureKey, Message, Signature ex
   verify: (input: {
     message: Message;
     signature: Signature;
-    verificationKeys: Key;
+    verificationKeys: Key | Key[];
     format: "binary";
   }) => Promise<{ signatures: { verified: Promise<unknown> }[] }>;
 };
@@ -94,17 +95,21 @@ export async function verifyMailMimeSignature<Key extends SignatureKey, Message,
     signed: MailMimeSignedParts;
     senderEmail?: string | null;
     senderPublicKeyArmored?: string;
+    /** This account's current and earlier keys, given only for its own mail so what it signed before a rotation still verifies. */
+    ownKeys?: readonly Key[];
   },
   provider: MailPgpVerificationProvider<Key, Message, Signature>,
 ): Promise<PgpSignatureVerificationState> {
   const signature = await provider.readSignature({ armoredSignature: input.signed.armoredSignature }).catch(() => null);
   if (!signature || signature.packets.length !== 1) return "failed";
-  const known = input.senderPublicKeyArmored;
-  const key = known
-    ? await provider.readKey({ armoredKey: known }).catch(() => null)
-    : input.senderEmail
-      ? await readAttachedSenderKey(input.signed.content, input.senderEmail, provider.readKey).catch(() => null)
-      : null;
+  const known = input.ownKeys?.length ? [...input.ownKeys] : input.senderPublicKeyArmored;
+  const key = Array.isArray(known)
+    ? known
+    : known
+      ? await readSenderPublicKeys(known, provider.readKey).catch(() => null)
+      : input.senderEmail
+        ? await readAttachedSenderKey(input.signed.content, input.senderEmail, provider.readKey).catch(() => null)
+        : null;
   if (!key) return "unverified";
   try {
     const message = await provider.createMessage({ binary: new TextEncoder().encode(input.signed.signedText) });
@@ -124,6 +129,7 @@ export async function resolveSignedMailContent<Key extends SignatureKey, Message
     signatureVerificationState: PgpSignatureVerificationState;
     senderEmail?: string | null;
     senderPublicKeyArmored?: string;
+    ownKeys?: readonly Key[];
   },
   provider: MailPgpVerificationProvider<Key, Message, Signature>,
 ): Promise<{

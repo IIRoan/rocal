@@ -1,3 +1,5 @@
+import { MAIL_PQ_VAULT_VERSION } from "@workspace/calendar-core/mail-key-rotation";
+import { mailVaultKdfParamsSchema } from "@workspace/calendar-core/mail-vault-kdf";
 import type {
   EncryptedMailVaultRecord,
   MailVaultKdfParams,
@@ -8,8 +10,9 @@ const DEFAULT_VAULT_MEMORY_KIB = 65536;
 const DEFAULT_VAULT_ITERATIONS = 3;
 const DEFAULT_VAULT_PARALLELISM = 4;
 
+/** Version 2 envelopes hold version 2 vaults, which apps that only read version 1 refuse instead of half-loading. */
 type VaultEnvelope = {
-  version: 1;
+  version: 1 | 2;
   algorithm: "AES-GCM-256";
   ivB64: string;
   ciphertextB64: string;
@@ -60,9 +63,10 @@ function toBufferSource(value: Uint8Array): ArrayBuffer {
 
 async function deriveVaultKey(
   passphrase: string,
-  params: MailVaultKdfParams,
+  kdfParams: MailVaultKdfParams,
   onDerivedKey?: (key: CryptoKey) => void,
 ): Promise<CryptoKey> {
+  const params = mailVaultKdfParamsSchema.parse(kdfParams);
   let keyBytes: Uint8Array;
 
   if (typeof Worker !== "undefined") {
@@ -124,7 +128,7 @@ export async function createEncryptedMailVault(
     toBufferSource(encodeUtf8(JSON.stringify(persistedVault))),
   );
   const envelope: VaultEnvelope = {
-    version: 1,
+    version: vault.vaultVersion >= MAIL_PQ_VAULT_VERSION ? 2 : 1,
     algorithm: "AES-GCM-256",
     ivB64: bytesToBase64(iv),
     ciphertextB64: bytesToBase64(new Uint8Array(ciphertext)),
@@ -141,7 +145,7 @@ function isVaultEnvelope(value: unknown): value is VaultEnvelope {
   if (typeof value !== "object" || value === null) return false;
   const record = value as Record<string, unknown>;
   return (
-    record.version === 1 &&
+    (record.version === 1 || record.version === 2) &&
     record.algorithm === "AES-GCM-256" &&
     typeof record.ivB64 === "string" &&
     typeof record.ciphertextB64 === "string"
@@ -159,7 +163,19 @@ function isUserKeyVault(value: unknown): value is UserKeyVault {
     typeof record.encryptedPrivateKeyArmored === "string" &&
     typeof record.kdfParams === "object" &&
     record.kdfParams !== null &&
-    typeof record.vaultVersion === "number"
+    typeof record.vaultVersion === "number" &&
+    (record.previousKeys === undefined ||
+      (Array.isArray(record.previousKeys) &&
+        record.previousKeys.every(isPreviousKey)))
+  );
+}
+
+function isPreviousKey(value: unknown): boolean {
+  if (typeof value !== "object" || value === null) return false;
+  const record = value as Record<string, unknown>;
+  return (
+    typeof record.publicKeyFingerprint === "string" &&
+    typeof record.privateKeyArmored === "string"
   );
 }
 
@@ -171,9 +187,12 @@ function parseVaultEnvelope(raw: string): VaultEnvelope {
   return parsed;
 }
 
-function parseUserKeyVault(raw: string): UserKeyVault {
+function parseUserKeyVault(raw: string, envelope: VaultEnvelope): UserKeyVault {
   const parsed: unknown = JSON.parse(raw);
-  if (!isUserKeyVault(parsed)) {
+  if (
+    !isUserKeyVault(parsed) ||
+    (parsed.vaultVersion >= MAIL_PQ_VAULT_VERSION) !== (envelope.version === 2)
+  ) {
     throw new Error("Invalid mail vault content");
   }
   return parsed;
@@ -199,7 +218,7 @@ export async function unlockEncryptedMailVaultWithDerivedKey(
       toBufferSource(base64ToBytes(envelope.ciphertextB64)),
     );
 
-    return parseUserKeyVault(decodeUtf8(new Uint8Array(plaintext)));
+    return parseUserKeyVault(decodeUtf8(new Uint8Array(plaintext)), envelope);
   } catch {
     throw new Error("Failed to decrypt mail vault with derived key");
   }
@@ -216,7 +235,7 @@ export async function unlockEncryptedMailVault(
     const envelope = parseVaultEnvelope(
       decodeUtf8(base64ToBytes(encryptedVaultB64)),
     );
-    const key = await deriveVaultKey(passphrase, kdfParams, onDerivedKey);
+    const key = await deriveVaultKey(passphrase, kdfParams);
     const plaintext = await cryptoRef.subtle.decrypt(
       {
         name: "AES-GCM",
@@ -226,7 +245,9 @@ export async function unlockEncryptedMailVault(
       toBufferSource(base64ToBytes(envelope.ciphertextB64)),
     );
 
-    return parseUserKeyVault(decodeUtf8(new Uint8Array(plaintext)));
+    const vault = parseUserKeyVault(decodeUtf8(new Uint8Array(plaintext)), envelope);
+    onDerivedKey?.(key);
+    return vault;
   } catch {
     throw new Error("Failed to decrypt mail vault");
   }

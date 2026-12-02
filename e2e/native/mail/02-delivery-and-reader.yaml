@@ -1,21 +1,6 @@
 appId: ${APP_ID}
 ---
-- runFlow: ../common/open-app.yaml
-- tapOn: ".*Switch mailbox"
-- tapOn: Inbox
-- swipe:
-    start: 50%,30%
-    end: 50%,80%
-    duration: 500
-- extendedWaitUntil:
-    visible: ".*Maestro round trip.*"
-    timeout: 120000
-- tapOn: ".*Maestro round trip.*"
-- extendedWaitUntil:
-    visible: ".*Maestro body survives encrypted draft storage.*"
-    timeout: 60000
-- assertVisible: Reply
-- takeScreenshot: ${SCREENSHOT_DIR}/encrypted-message-decrypted-in-reader
+- runFlow: ../common/received-roundtrip.yaml
 - tapOn: Star
 - assertVisible: Unstar
 - tapOn: Unstar

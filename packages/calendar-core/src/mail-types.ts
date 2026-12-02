@@ -33,6 +33,8 @@ export type MailAccountStatus = {
   provisioned: boolean;
   /** Whether the backend has approved this account for a mailbox. */
   mailboxApproved?: boolean;
+  /** The directory key's fingerprint; a vault holding another key finishes its rotation. */
+  fingerprint?: string;
 };
 
 export type MailSignup = {

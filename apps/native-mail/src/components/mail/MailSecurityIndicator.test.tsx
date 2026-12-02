@@ -90,6 +90,12 @@ describe("native mail encryption notice", () => {
     expect(mockIconName).toBeNull();
   });
 
+  it("does not present a first-contact sender as a security warning", () => {
+    act(() => root.render(<MailSecurityIndicator encryption="pgp_mime" encryptedAtRest readState="decrypted" signatureVerificationState="not_signed" senderKeyTrustState={{ kind: "unpinned" }} />));
+    expect(mockPressable).toBeNull();
+    expect(mockIconName).toBeNull();
+  });
+
   it("keeps decryption failures visible", () => {
     act(() =>
       root.render(

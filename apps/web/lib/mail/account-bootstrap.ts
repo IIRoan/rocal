@@ -1,4 +1,11 @@
+import { getAccountKeyVersion } from "@workspace/e2ee";
+import {
+  MAIL_PQ_VAULT_VERSION,
+  MAIL_PQ_VAULT_WRAP_ALGORITHM,
+} from "@workspace/calendar-core/mail-key-rotation";
 import { authClient } from "../auth-client";
+import { getEncryptionSession } from "../e2ee-payloads";
+import { getActiveE2eeSession } from "../e2ee-session";
 import { mailDemoApiService } from "./api-service";
 import type { MailSignupResponse, UserKeyVault } from "./types";
 import { createEncryptedMailVault } from "./vault-crypto";
@@ -96,6 +103,22 @@ export async function bootstrapMailboxForAccount(input: {
 }): Promise<{ mailbox: MailSignupResponse; vaultSecret: string }> {
   const authenticatedUser = await waitForAuthenticatedUser(input);
 
+  const encryptionSession = await getEncryptionSession();
+  if (encryptionSession?.userId !== authenticatedUser.userId) {
+    throw new Error(
+      "Mailbox setup needs your encryption keys unlocked on this device. Sign in again, then retry.",
+    );
+  }
+  // A new mailbox is never created for another account than the one whose key sealed its secret.
+  const assertCurrent = () => {
+    if (getActiveE2eeSession() !== encryptionSession)
+      throw new Error("Your account changed during mailbox setup. Try again.");
+  };
+  // Only a version 2 account key may seal a post-quantum vault; older accounts upgrade after their next sign-in.
+  const postQuantum =
+    getAccountKeyVersion(encryptionSession.accountKey) >= 2 &&
+    (await mailCryptoWorkerClient.supportsPostQuantumMailKeys());
+  const vaultVersion = postQuantum ? MAIL_PQ_VAULT_VERSION : 1;
   const vaultSecret = generateVaultSecret();
   const wrappedSecret = await wrapVaultSecret(vaultSecret);
   if (!wrappedSecret) {
@@ -109,6 +132,7 @@ export async function bootstrapMailboxForAccount(input: {
     name: authenticatedUser.displayName || authenticatedUser.email,
     email: authenticatedUser.email,
     privateKeyPassphrase: vaultSecret,
+    postQuantum,
   });
   const vault: UserKeyVault = {
     userId: authenticatedUser.userId,
@@ -123,10 +147,11 @@ export async function bootstrapMailboxForAccount(input: {
       iterations: 3,
       parallelism: 4,
     },
-    vaultVersion: 1,
+    vaultVersion,
     createdAt,
   };
   const encryptedVault = await createEncryptedMailVault(vault, vaultSecret);
+  assertCurrent();
 
   let provisionedMailbox: MailSignupResponse | null = null;
 
@@ -141,18 +166,21 @@ export async function bootstrapMailboxForAccount(input: {
       await new Promise((resolve) => setTimeout(resolve, delayMs));
     }
 
+    assertCurrent();
     try {
       provisionedMailbox = await mailDemoApiService.bootstrapAccountMailbox({
         publicKeyArmored: generated.publicKeyArmored,
         fingerprint: generated.fingerprint,
         algorithm: "openpgp",
         createdAt,
-        vaultVersion: 1,
+        vaultVersion,
         encryptedVaultB64: encryptedVault.encryptedVaultB64,
         kdf: encryptedVault.kdf,
         kdfParams: encryptedVault.kdfParams,
         wrappedSecret,
-        wrapAlgorithm: VAULT_WRAP_ALGORITHM,
+        wrapAlgorithm: postQuantum
+          ? MAIL_PQ_VAULT_WRAP_ALGORITHM
+          : VAULT_WRAP_ALGORITHM,
       });
       break;
     } catch (error) {
@@ -175,7 +203,7 @@ export async function bootstrapMailboxForAccount(input: {
 
   await putStoredMailVault({
     email: authenticatedUser.email,
-    vaultVersion: 1,
+    vaultVersion,
     encryptedVaultB64: encryptedVault.encryptedVaultB64,
     kdf: encryptedVault.kdf,
     kdfParams: encryptedVault.kdfParams,

@@ -1,6 +1,7 @@
 import {
   inspectMailPublicKey,
   MAIL_PGP_KEY_GENERATION_PROFILE,
+  readSenderPublicKeys,
 } from "@workspace/calendar-core/mail-pgp-key-inspection";
 import * as openpgp from "openpgp";
 import { deriveVaultKeyB64 } from "../lib/mail/vault-kdf";
@@ -23,8 +24,16 @@ import { resolveSignedMailContent } from "@workspace/calendar-core/mail-pgp-sign
 import type { MailDecryptResult, MailVaultKdfParams } from "../lib/mail/types";
 
 import {
+  generatePostQuantumMailKey,
+  mailVerificationKeys,
+  rekeyMailKeys,
+  supportsPostQuantumMailKeys,
+} from "@workspace/calendar-core/mail-key-rotation";
+
+import {
   clearActiveMailVault,
   encryptForRecipients,
+  getActiveMailDecryptionKeys,
   getActiveMailPrivateKey,
   loadActiveMailVault,
   signDetached,
@@ -34,13 +43,19 @@ async function handleGenerateKeyPair(payload: {
   name: string;
   email: string;
   privateKeyPassphrase: string;
+  postQuantum?: boolean;
 }) {
-  const { privateKey, publicKey, revocationCertificate } =
-    await openpgp.generateKey({
-      ...MAIL_PGP_KEY_GENERATION_PROFILE,
-      userIDs: [{ name: payload.name, email: payload.email }],
-      passphrase: payload.privateKeyPassphrase,
-    });
+  const userIDs = [{ name: payload.name, email: payload.email }];
+  const { privateKey, publicKey } = payload.postQuantum
+    ? await generatePostQuantumMailKey(
+        { userIDs, passphrase: payload.privateKeyPassphrase },
+        openpgp,
+      )
+    : await openpgp.generateKey({
+        ...MAIL_PGP_KEY_GENERATION_PROFILE,
+        userIDs,
+        passphrase: payload.privateKeyPassphrase,
+      });
 
   const fingerprint = (await openpgp.readKey({ armoredKey: publicKey }))
     .getFingerprint()
@@ -49,7 +64,6 @@ async function handleGenerateKeyPair(payload: {
   return {
     publicKeyArmored: publicKey,
     privateKeyArmored: privateKey,
-    revocationCertificate,
     fingerprint,
   };
 }
@@ -85,10 +99,13 @@ async function handleDecryptMessage(payload: {
   armoredMessage: string;
   senderEmail?: string;
   senderPublicKeyArmored?: string;
+  /** Set only when the sender resolved as this account, which alone may verify with its earlier keys. */
+  senderIsSelf?: boolean;
   expectedVaultFingerprint?: string;
   editable?: boolean;
 }) {
   const activePrivateKey = getActiveMailPrivateKey();
+  const decryptionKeys = getActiveMailDecryptionKeys();
   if (!activePrivateKey) {
     throw new Error("Mail vault is not loaded on this device.");
   }
@@ -100,9 +117,13 @@ async function handleDecryptMessage(payload: {
   ) {
     throw new Error("Mail encryption session changed.");
   }
-  const verificationKeys = payload.senderPublicKeyArmored
-    ? await openpgp.readKey({ armoredKey: payload.senderPublicKeyArmored })
-    : undefined;
+  const verificationKeys = mailVerificationKeys(
+    payload.senderPublicKeyArmored
+      ? await readSenderPublicKeys(payload.senderPublicKeyArmored, openpgp.readKey)
+      : undefined,
+    decryptionKeys,
+    payload.senderIsSelf === true,
+  );
 
   const result = await decryptPgpMessageLayers({
     armoredMessage: payload.armoredMessage,
@@ -113,7 +134,7 @@ async function handleDecryptMessage(payload: {
           armoredMessage,
           config: { maxDecompressedMessageSize: MAX_PGP_DECRYPT_BYTES },
         }),
-        decryptionKeys: activePrivateKey,
+        decryptionKeys,
         verificationKeys,
         config: { maxDecompressedMessageSize: MAX_PGP_DECRYPT_BYTES },
       });
@@ -132,6 +153,7 @@ async function handleDecryptMessage(payload: {
       ...result,
       senderEmail: payload.senderEmail,
       senderPublicKeyArmored: payload.senderPublicKeyArmored,
+      ownKeys: Array.isArray(verificationKeys) ? verificationKeys : undefined,
     },
     openpgp,
   );
@@ -156,6 +178,7 @@ async function handleInspectPublicKey(payload: {
   armoredKey: string;
   knownArmoredKey?: string;
   forEncryption: boolean;
+  certifiedAddress?: string;
 }) {
   return inspectMailPublicKey(payload, openpgp);
 }
@@ -192,6 +215,12 @@ type MailCryptoWorkerRequest =
       payload: Parameters<typeof signDetached>[0];
     }
   | { requestId: number; type: "CLEAR_ACTIVE_VAULT" }
+  | { requestId: number; type: "SUPPORTS_PQ_MAIL_KEYS" }
+  | {
+      requestId: number;
+      type: "REKEY_MAIL_VAULT";
+      payload: Parameters<typeof rekeyMailKeys>[0];
+    }
   | {
       requestId: number;
       type: "DERIVE_VAULT_KEY";
@@ -232,6 +261,12 @@ self.onmessage = async (event: MessageEvent<MailCryptoWorkerRequest>) => {
         break;
       case "CLEAR_ACTIVE_VAULT":
         result = clearActiveMailVault();
+        break;
+      case "SUPPORTS_PQ_MAIL_KEYS":
+        result = supportsPostQuantumMailKeys(openpgp);
+        break;
+      case "REKEY_MAIL_VAULT":
+        result = await rekeyMailKeys(request.payload, openpgp);
         break;
       case "DERIVE_VAULT_KEY":
         result = await handleDeriveVaultKey(request.payload);

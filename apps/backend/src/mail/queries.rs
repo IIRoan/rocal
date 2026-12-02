@@ -327,6 +327,34 @@ pub async fn update_entry<C: ConnectionTrait>(
     Ok(())
 }
 
+/// The key a rotation made current; the entry's address and account stay as they are.
+pub struct RotatedKey<'a> {
+    pub stalwart_public_key_id: &'a str,
+    pub public_key_armored: &'a str,
+    pub fingerprint: &'a str,
+    pub key_algorithm: &'a str,
+    pub key_created_at: PrimitiveDateTime,
+}
+
+pub async fn rotate_entry_key<C: ConnectionTrait>(
+    db: &C,
+    entry_id: &str,
+    key: RotatedKey<'_>,
+) -> Result<(), DbErr> {
+    mail_directory_entry::ActiveModel {
+        id: Unchanged(entry_id.to_owned()),
+        stalwart_public_key_id: Set(Some(key.stalwart_public_key_id.to_owned())),
+        public_key_armored: Set(key.public_key_armored.to_owned()),
+        public_key_fingerprint: Set(key.fingerprint.to_owned()),
+        key_algorithm: Set(key.key_algorithm.to_owned()),
+        key_created_at: Set(Some(key.key_created_at)),
+        ..Default::default()
+    }
+    .update(db)
+    .await?;
+    Ok(())
+}
+
 fn entry_columns(provisioned: Provisioned<'_>) -> mail_directory_entry::ActiveModel {
     mail_directory_entry::ActiveModel {
         stalwart_account_id: Set(provisioned.stalwart_account_id.to_owned()),

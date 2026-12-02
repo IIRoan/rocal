@@ -55,6 +55,7 @@ import "../lib/search/title-index-store";
 import {
   activateSessionData,
   closeSessionData,
+  captureSessionDataScope,
   suspendSessionData,
 } from "../lib/session-data-lifecycle";
 import { createLogger } from "@workspace/logger";
@@ -654,6 +655,7 @@ export function AuthProvider({
 
   const signOut = useCallback(
     async (notice?: string) => {
+      const logoutScope = captureSessionDataScope();
       const storageCleanup = closeSessionData();
       const cleanupResult = storageCleanup.catch(() =>
         sessionDataLog.warn("Local session data cleanup needs a retry"),
@@ -670,7 +672,7 @@ export function AuthProvider({
       const cacheCleared = clearAuthSessionCache().catch(() => undefined);
       const leave = async () => {
         const cleanup = await Promise.allSettled([
-          Promise.resolve().then(() => unregisterNativePushDevice(logoutHeaders)).catch(() => undefined),
+          Promise.resolve().then(() => unregisterNativePushDevice(logoutHeaders, logoutScope)).catch(() => undefined),
           deleteRecoverableDeviceRow(logoutHeaders).catch(() => undefined),
           clearNotificationExtensionSecrets(),
         ]);

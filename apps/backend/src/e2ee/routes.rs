@@ -4,8 +4,9 @@ use axum::Json;
 use axum::extract::{Path, State};
 use solace_api_types::SuccessMessage;
 use solace_api_types::e2ee::{
-    E2eeBootstrap, EncryptionDevice, EncryptionUpgrades, PasswordEnvelope, PasswordEnvelopeRequest,
-    RecoveryKitRequest, RecoveryKitStatus, RegisterDeviceRequest, ResetSnapshot,
+    E2eeBootstrap, EncryptionDevice, EncryptionMigrationStatus, EncryptionUpgrades,
+    MigrateAccountKeysRequest, PasswordEnvelope, PasswordEnvelopeRequest, RecoveryKitRequest,
+    RecoveryKitStatus, RegisterDeviceRequest, ResetSnapshot,
 };
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -21,7 +22,7 @@ use crate::state::AppState;
 
 const DELETE_DEVICE_LIMIT: Limit = Limit::per_minute(30);
 /// Each store checks the password, so it shares the hashing slots every sign-in needs.
-const RECOVERY_KIT_LIMIT: Limit = Limit::per_minute(5);
+const CREDENTIAL_PROOF_LIMIT: Limit = Limit::per_minute(5);
 
 request_schema!(RegisterDeviceRequest => zod::object([
     ("deviceId", zod::string().min(1).max(128)),
@@ -31,10 +32,12 @@ request_schema!(RegisterDeviceRequest => zod::object([
     ("wrappedAccountKey", zod::string().min(1).max(32768).optional()),
     ("wrappedSearchKey", zod::string().min(1).max(32768).optional()),
     ("wrapAlgorithm", zod::string().max(64).optional()),
-    ("keyVersion", zod::number().int().min(1).max(1000).optional()),
+    ("keyVersion", zod::number().int().min(1).max(2).optional()),
 ]).strict());
 
 request_schema!(PasswordEnvelopeRequest => zod::object([
+    ("createOnly", zod::boolean().optional()),
+    ("enrollmentAuthKey", zod::string().min(1).max(64).optional()),
     ("kdfAlgorithm", zod::string().max(64).optional()),
     ("kdfSalt", zod::string().min(1).max(512)),
     ("kdfIterations", zod::number().int().min(1).max(5_000_000).optional()),
@@ -43,7 +46,7 @@ request_schema!(PasswordEnvelopeRequest => zod::object([
     ("wrappedAccountKey", zod::string().min(1).max(32768)),
     ("wrappedSearchKey", zod::string().min(1).max(32768)),
     ("wrapAlgorithm", zod::string().max(64).optional()),
-    ("keyVersion", zod::number().int().min(1).max(1000).optional()),
+    ("keyVersion", zod::number().int().min(1).max(2).optional()),
 ]).strict());
 
 request_schema!(RecoveryKitRequest => zod::object([
@@ -51,12 +54,20 @@ request_schema!(RecoveryKitRequest => zod::object([
     ("recoveryAuthKey", zod::string().min(1).max(64)),
     ("wrappedAccountKey", zod::string().min(1).max(32768)),
     ("wrappedSearchKey", zod::string().min(1).max(32768)),
-    ("keyVersion", zod::number().int().min(1).max(1000).optional()),
+    ("keyVersion", zod::number().int().min(1).max(2).optional()),
+]).strict());
+
+request_schema!(MigrateAccountKeysRequest => zod::object([
+    ("expectedKdfSalt", zod::string().min(1).max(512)),
+    ("expectedWrappedAccountKey", zod::string().min(1).max(32768)),
+    ("passwordEnvelope", PasswordEnvelopeRequest::schema().clone()),
 ]).strict());
 
 pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(bootstrap))
+        .routes(routes!(migrate_account_keys))
+        .routes(routes!(migration_status))
         .routes(routes!(reset_snapshot))
         .routes(routes!(encryption_upgrades))
         .routes(routes!(register_device))
@@ -77,6 +88,16 @@ pub async fn bootstrap(
     user: RouteUser,
 ) -> Result<Json<E2eeBootstrap>, AppError> {
     Ok(Json(service::bootstrap(&state, &user).await?))
+}
+
+/// The caller's completed migration state; no account identifiers or content are returned.
+#[utoipa::path(get, path = "/api/e2ee/migration", operation_id = "getEncryptionMigrationStatus", tag = "E2EE", responses((status = 200, body = EncryptionMigrationStatus)))]
+#[tracing::instrument(skip_all)]
+pub async fn migration_status(
+    user: RouteUser,
+    State(state): State<AppState>,
+) -> Result<Json<EncryptionMigrationStatus>, AppError> {
+    Ok(Json(service::migration_status(&state, &user).await?))
 }
 
 /// Opaque ids of what the caller still stores in an older form, which the client re-seals in the background after unlock.
@@ -128,10 +149,13 @@ pub async fn delete_device(
 #[utoipa::path(put, path = "/api/e2ee/password", operation_id = "putE2eePassword", tag = "E2EE", request_body = PasswordEnvelopeRequest, responses((status = 200, body = PasswordEnvelope)))]
 #[tracing::instrument(skip_all)]
 pub async fn store_password_envelope(
-    State(state): State<AppState>,
     user: RouteUser,
+    State(state): State<AppState>,
     ValidJson(body): ValidJson<PasswordEnvelopeRequest>,
 ) -> Result<Json<PasswordEnvelope>, AppError> {
+    if body.enrollment_auth_key.is_some() {
+        rate_limit::enforce("encryption-enrollment", &user.id, CREDENTIAL_PROOF_LIMIT)?;
+    }
     Ok(Json(
         service::store_password_envelope(&state, &user, body).await?,
     ))
@@ -155,7 +179,7 @@ pub async fn store_recovery_kit(
     user: RouteUser,
     ValidJson(body): ValidJson<RecoveryKitRequest>,
 ) -> Result<Json<RecoveryKitStatus>, AppError> {
-    rate_limit::enforce("recovery-kit", &user.id, RECOVERY_KIT_LIMIT)?;
+    rate_limit::enforce("recovery-kit", &user.id, CREDENTIAL_PROOF_LIMIT)?;
     Ok(Json(recovery::store(&state, &user, body).await?))
 }
 
@@ -167,4 +191,16 @@ pub async fn delete_recovery_kit(
     user: RouteUser,
 ) -> Result<Json<SuccessMessage>, AppError> {
     Ok(Json(recovery::remove(&state, &user).await?))
+}
+
+/// Commits a new account-key generation over the legacy envelope the client opened.
+#[utoipa::path(put, path = "/api/e2ee/migrate", operation_id = "migrateE2eeAccountKeys", tag = "E2EE", request_body = MigrateAccountKeysRequest, responses((status = 200, body = PasswordEnvelope)))]
+#[tracing::instrument(skip_all)]
+pub async fn migrate_account_keys(
+    user: RouteUser,
+    State(state): State<AppState>,
+    ValidJson(body): ValidJson<MigrateAccountKeysRequest>,
+) -> Result<Json<PasswordEnvelope>, AppError> {
+    rate_limit::enforce("encryption-migration", &user.id, CREDENTIAL_PROOF_LIMIT)?;
+    Ok(Json(super::migration::migrate(&state, &user, body).await?))
 }

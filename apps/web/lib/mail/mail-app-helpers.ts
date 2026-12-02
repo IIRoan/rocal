@@ -10,6 +10,7 @@ import {
   type OutgoingMimeAttachment,
 } from "@workspace/calendar-core";
 import type { ParsedMailAttachment } from "@workspace/calendar-core/mail-mime-parser";
+import type { StoredMailVault } from "@workspace/calendar-core/mail-key-rotation";
 import { assertMailVerificationContext, captureMailVerificationContext } from "./mail-sender-verification";
 import { mailDemoApiService } from "@/lib/mail/api-service";
 import { StalwartJmapClient } from "@/lib/mail/jmap-client";
@@ -36,6 +37,8 @@ export type ActiveMailboxState = {
   pickerIdentities: JmapIdentity[];
   messages: JmapEmailMessage[];
   unlockedVault: UserKeyVault;
+  /** The stored ciphertext the vault was opened from, which a vault write must replace. */
+  storedVault: StoredMailVault;
   accountEncryptedAtRest: boolean;
   email: string;
   selectedMailboxId: string | null;

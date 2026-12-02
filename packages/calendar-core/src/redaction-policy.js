@@ -17,6 +17,7 @@ export const LOG_OMIT_FIELD_KEYS = Object.freeze([
   "token",
   "invite",
   "password",
+  "enrollmentAuthKey",
   "secret",
   "authorization",
   "cookie",

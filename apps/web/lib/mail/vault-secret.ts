@@ -1,3 +1,5 @@
+import { bytesToBase64Url, getAccountKeyVersion } from "@workspace/e2ee";
+import { canOpenMailVaultSecret } from "@workspace/calendar-core/mail-key-rotation";
 import { decryptJsonPayload, encryptJsonPayload, parseEncryptedJsonPayload } from "@/lib/e2ee-crypto";
 import { getEncryptionSession } from "@/lib/e2ee-payloads";
 
@@ -6,17 +8,6 @@ export const VAULT_SECRET_AAD = "mail-vault-secret";
 export const VAULT_WRAP_ALGORITHM = "e2ee-account-key-v1";
 
 const VAULT_SECRET_BYTES = 32;
-
-function bytesToBase64Url(bytes: Uint8Array): string {
-  let binary = "";
-  for (const byte of bytes) {
-    binary += String.fromCharCode(byte);
-  }
-  return btoa(binary)
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=+$/g, "");
-}
 
 /** A random passphrase the server cannot derive, unlike the HMAC key material. */
 export function generateVaultSecret(): string {
@@ -41,6 +32,7 @@ export async function wrapVaultSecret(secret: string): Promise<string | null> {
 
 export async function unwrapVaultSecret(
   wrappedSecret: string,
+  vaultVersion = 1,
 ): Promise<string | null> {
   const session = await getEncryptionSession();
   if (!session) {
@@ -49,7 +41,14 @@ export async function unwrapVaultSecret(
 
   try {
     const payload = parseEncryptedJsonPayload(wrappedSecret);
-    if (!payload) {
+    if (
+      !payload ||
+      !canOpenMailVaultSecret({
+        vaultVersion,
+        wrapperVersion: payload.version,
+        accountKeyVersion: getAccountKeyVersion(session.accountKey),
+      })
+    ) {
       return null;
     }
     const { secret } = await decryptJsonPayload<{ secret: string }>(

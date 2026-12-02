@@ -1,8 +1,8 @@
 /** Full Better Auth session fixtures so mocks satisfy the strictly typed auth client. */
 export const authUserFixture = {
   id: "user-1",
-  name: "Roan",
-  email: "roan@solace.onl",
+  name: "Avery",
+  email: "avery@solace.onl",
   emailVerified: true,
   createdAt: new Date("2025-01-01T00:00:00.000Z"),
   updatedAt: new Date("2025-01-01T00:00:00.000Z"),

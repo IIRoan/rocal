@@ -16,6 +16,7 @@ final class NotificationService: UNNotificationServiceExtension {
     _ request: UNNotificationRequest,
     withContentHandler contentHandler: @escaping (UNNotificationContent) -> Void
   ) {
+    SharedKeychain.eraseLegacyMailAuth()
     guard let content = request.content.mutableCopy() as? UNMutableNotificationContent else {
       contentHandler(request.content)
       return
@@ -37,10 +38,6 @@ final class NotificationService: UNNotificationServiceExtension {
   }
 
   override func serviceExtensionTimeWillExpire() {
-    lock.lock()
-    let task = mailTask
-    lock.unlock()
-    task?.cancel()
     complete(nil)
   }
 
@@ -52,29 +49,39 @@ final class NotificationService: UNNotificationServiceExtension {
       return
     }
     contentHandler = nil
+    bestAttemptContent = nil
+    let task = mailTask
+    mailTask = nil
     update?(content)
     lock.unlock()
+    task?.cancel()
     handler(content)
   }
 
   private func resolveEventReminder(userInfo: [AnyHashable: Any]) {
-    guard
-      let eventId = userInfo["eventId"] as? String,
-      let keyString = SharedKeychain.read(SharedKeychain.notificationKey),
-      let keyData = Base64URL.decode(keyString),
-      keyData.count == 32
-    else {
+    guard let eventId = userInfo["eventId"] as? String else {
       complete(nil)
       return
     }
-    let key = SymmetricKey(data: keyData)
+    let rawKeys = SharedKeychain.read(SharedKeychain.notificationKeys)
+      .flatMap { $0.data(using: .utf8) }
+      .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String] }
+    var bytes = (rawKeys ?? []).prefix(2).compactMap { Base64URL.decode($0) }.filter { $0.count == 32 }
+    if bytes.isEmpty, let legacy = SharedKeychain.read(SharedKeychain.notificationKey).flatMap(Base64URL.decode), legacy.count == 32 {
+      bytes = [legacy]
+    }
+    let keys = bytes.map { SymmetricKey(data: $0) }
+    guard !keys.isEmpty else {
+      complete(nil)
+      return
+    }
     let title = (userInfo["enc"] as? String).flatMap {
-      try? NotificationTitleCipher.open($0, aad: "notification-title:v1:\(eventId)", key: key)
+      NotificationTitleCipher.openWithKeys($0, aad: "notification-title:v1:\(eventId)", keys: keys)
     }
     if title == nil && userInfo["enc"] != nil {
       os_log("reminder title could not be decrypted", log: log, type: .error)
     }
-    let startsAt = Self.startText(userInfo: userInfo, eventId: eventId, key: key)
+    let startsAt = Self.startText(userInfo: userInfo, eventId: eventId, keys: keys)
     complete { content in
       if let title = title {
         content.title = title
@@ -87,13 +94,13 @@ final class NotificationService: UNNotificationServiceExtension {
 
   /// The start time from the reminder's due instant plus the sealed lead, so the visible push never carries it.
   private static func startText(
-    userInfo: [AnyHashable: Any], eventId: String, key: SymmetricKey
+    userInfo: [AnyHashable: Any], eventId: String, keys: [SymmetricKey]
   ) -> String? {
     guard
       let wire = userInfo["encl"] as? String,
       let due = (userInfo["due"] as? NSNumber)?.doubleValue,
-      let plain = try? NotificationTitleCipher.open(
-        wire, aad: "notification-lead:v1:\(eventId)", key: key),
+      let plain = NotificationTitleCipher.openWithKeys(
+        wire, aad: "notification-lead:v1:\(eventId)", keys: keys),
       let minutes = Int(plain), minutes >= 0
     else {
       return nil
@@ -126,11 +133,10 @@ final class NotificationService: UNNotificationServiceExtension {
 
   private func resolveNewMail(userInfo: [AnyHashable: Any]) {
     guard
-      let emailId = userInfo["emailId"] as? String, !emailId.isEmpty,
-      let accountId = userInfo["accountId"] as? String, !accountId.isEmpty,
-      let rawAuth = SharedKeychain.read(SharedKeychain.mailAuth),
-      let auth = MailAuth(json: rawAuth),
-      let request = auth.emailGetRequest(accountId: accountId, emailId: emailId)
+      let jobId = userInfo["notificationJobId"] as? String, !jobId.isEmpty,
+      let rawAuth = SharedKeychain.read(SharedKeychain.mailPreviewAuth),
+      let auth = MailPreviewAuth(json: rawAuth),
+      let request = auth.previewRequest(notificationJobId: jobId)
     else {
       complete(nil)
       return
@@ -142,22 +148,18 @@ final class NotificationService: UNNotificationServiceExtension {
     configuration.httpShouldSetCookies = false
     configuration.httpCookieAcceptPolicy = .never
     configuration.urlCache = nil
-    let session = URLSession(configuration: configuration)
-
-    let task = session.dataTask(with: request) { [weak self] data, response, error in
-      session.finishTasksAndInvalidate()
+    let receiver = PreviewResponse { [weak self] data in
       guard let self = self else { return }
       guard
-        error == nil,
-        let http = response as? HTTPURLResponse, http.statusCode == 200,
         let data = data,
-        let summary = EmailSummary(jmapResponse: data)
+        let summary = EmailSummary(previewResponse: data)
       else {
         os_log("new mail summary unavailable", log: self.log, type: .error)
         self.complete(nil)
         return
       }
       self.complete { content in
+        guard SharedKeychain.read(SharedKeychain.mailPreviewAuth) == rawAuth else { return }
         if let sender = summary.sender {
           content.title = sender
         }
@@ -166,10 +168,55 @@ final class NotificationService: UNNotificationServiceExtension {
         }
       }
     }
+    let session = URLSession(configuration: configuration, delegate: receiver, delegateQueue: nil)
+    let task = session.dataTask(with: request)
     lock.lock()
+    guard contentHandler != nil else {
+      lock.unlock()
+      session.invalidateAndCancel()
+      return
+    }
     mailTask = task
-    lock.unlock()
     task.resume()
+    lock.unlock()
+  }
+}
+
+final class PreviewResponse: NSObject, URLSessionDataDelegate {
+  private static let limit = 64 * 1024
+  private var body = Data()
+  private var accepted = false
+  private let completion: (Data?) -> Void
+
+  init(completion: @escaping (Data?) -> Void) {
+    self.completion = completion
+  }
+
+  func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                  completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+    accepted = (response as? HTTPURLResponse)?.statusCode == 200 && response.expectedContentLength <= Int64(Self.limit)
+    completionHandler(accepted ? .allow : .cancel)
+  }
+
+  func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+    guard accepted && data.count <= Self.limit - body.count else {
+      accepted = false
+      body.removeAll()
+      dataTask.cancel()
+      return
+    }
+    body.append(data)
+  }
+
+  func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+    completion(error == nil && accepted ? body : nil)
+    body.removeAll()
+    session.finishTasksAndInvalidate()
+  }
+
+  func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                  newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+    completionHandler(nil)
   }
 }
 
@@ -177,6 +224,13 @@ final class NotificationService: UNNotificationServiceExtension {
 enum NotificationTitleCipher {
   enum Failure: Error {
     case malformed
+  }
+
+  static func openWithKeys(_ wire: String, aad: String, keys: [SymmetricKey]) -> String? {
+    for key in keys {
+      if let value = try? open(wire, aad: aad, key: key) { return value }
+    }
+    return nil
   }
 
   static func open(_ wire: String, aad: String, key: SymmetricKey) throws -> String {
@@ -216,27 +270,35 @@ enum Base64URL {
 
 enum SharedKeychain {
   static let notificationKey = "notification_key"
-  static let mailAuth = "mail_auth"
+  static let notificationKeys = "notification_keys_v2"
+  static let mailPreviewAuth = "mail_preview_auth_v1"
   static let reminderFormat = "reminder_format"
 
+  static func eraseLegacyMailAuth() {
+    guard let query = itemQuery("mail_auth") else { return }
+    SecItemDelete(query as CFDictionary)
+  }
+
   /// Mirrors expo-secure-store: service "<service>:no-auth", account = key bytes, access group = App Group.
-  static func read(_ key: String) -> String? {
+  private static func itemQuery(_ key: String) -> [String: Any]? {
     guard
       let group = Bundle.main.object(forInfoDictionaryKey: "SolaceAppGroup") as? String,
       let service = Bundle.main.object(forInfoDictionaryKey: "SolaceKeychainService") as? String
-    else {
-      return nil
-    }
+    else { return nil }
     let account = Data(key.utf8)
-    let query: [String: Any] = [
+    return [
       kSecClass as String: kSecClassGenericPassword,
       kSecAttrService as String: "\(service):no-auth",
       kSecAttrGeneric as String: account,
       kSecAttrAccount as String: account,
       kSecAttrAccessGroup as String: group,
-      kSecMatchLimit as String: kSecMatchLimitOne,
-      kSecReturnData as String: true,
     ]
+  }
+
+  static func read(_ key: String) -> String? {
+    guard var query = itemQuery(key) else { return nil }
+    query[kSecMatchLimit as String] = kSecMatchLimitOne
+    query[kSecReturnData as String] = true
     var item: CFTypeRef?
     guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
       let data = item as? Data
@@ -268,47 +330,46 @@ struct ReminderFormat {
   }
 }
 
-struct MailAuth {
+struct MailPreviewAuth {
   let apiBaseUrl: String
-  let cookie: String
-  let origin: String?
+  let token: String
 
   init?(json: String) {
     guard
       let data = json.data(using: .utf8),
       let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-      let apiBaseUrl = object["apiBaseUrl"] as? String, !apiBaseUrl.isEmpty,
-      let cookie = object["cookie"] as? String, !cookie.isEmpty
+      let apiBaseUrl = object["apiBaseUrl"] as? String,
+      let origin = URLComponents(string: apiBaseUrl), origin.scheme == "https",
+      let host = origin.host, !host.isEmpty,
+      origin.user == nil, origin.password == nil, origin.query == nil, origin.fragment == nil,
+      origin.path.isEmpty || origin.path == "/",
+      let expiresAt = object["expiresAt"] as? String,
+      let expiry = Self.expiry(expiresAt), expiry > Date(),
+      let token = object["token"] as? String, token.hasPrefix("np1."), token.count <= 2048
     else {
       return nil
     }
     self.apiBaseUrl = apiBaseUrl
-    self.cookie = cookie
-    self.origin = object["origin"] as? String
+    self.token = token
   }
 
-  func emailGetRequest(accountId: String, emailId: String) -> URLRequest? {
+  private static func expiry(_ text: String) -> Date? {
+    let formatter = ISO8601DateFormatter()
+    formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    if let date = formatter.date(from: text) { return date }
+    formatter.formatOptions = [.withInternetDateTime]
+    return formatter.date(from: text)
+  }
+
+  func previewRequest(notificationJobId: String) -> URLRequest? {
     var base = apiBaseUrl
     while base.hasSuffix("/") {
       base.removeLast()
     }
-    guard let url = URL(string: base + "/api/mail/jmap/jmap/") else {
+    guard let url = URL(string: base + "/api/push/mail-preview") else {
       return nil
     }
-    let body: [String: Any] = [
-      "using": ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"],
-      "methodCalls": [
-        [
-          "Email/get",
-          [
-            "accountId": accountId,
-            "ids": [emailId],
-            "properties": ["from", "subject", "preview"],
-          ],
-          "0",
-        ]
-      ],
-    ]
+    let body: [String: Any] = ["notificationJobId": notificationJobId]
     guard let httpBody = try? JSONSerialization.data(withJSONObject: body) else {
       return nil
     }
@@ -318,11 +379,7 @@ struct MailAuth {
     request.httpBody = httpBody
     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
     request.setValue("application/json", forHTTPHeaderField: "Accept")
-    request.setValue(cookie, forHTTPHeaderField: "Cookie")
-    request.setValue("true", forHTTPHeaderField: "x-skip-oauth-proxy")
-    if let origin = origin, !origin.isEmpty {
-      request.setValue(origin, forHTTPHeaderField: "expo-origin")
-    }
+    request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
     return request
   }
 }
@@ -332,23 +389,15 @@ struct EmailSummary {
   let subject: String?
   let preview: String?
 
-  init?(jmapResponse data: Data) {
+  init?(previewResponse data: Data) {
     guard
-      let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-      let responses = root["methodResponses"] as? [[Any]],
-      let first = responses.first, first.count >= 2,
-      (first[0] as? String) == "Email/get",
-      let arguments = first[1] as? [String: Any],
-      let list = arguments["list"] as? [[String: Any]],
-      let email = list.first
+      let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
     else {
       return nil
     }
-    let from = (email["from"] as? [[String: Any]])?.first
-    sender = EmailSummary.nonEmpty(from?["name"] as? String)
-      ?? EmailSummary.nonEmpty(from?["email"] as? String)
-    subject = EmailSummary.nonEmpty(email["subject"] as? String)
-    preview = EmailSummary.nonEmpty(email["preview"] as? String)
+    sender = EmailSummary.nonEmpty(root["sender"] as? String)
+    subject = EmailSummary.nonEmpty(root["subject"] as? String)
+    preview = EmailSummary.nonEmpty(root["preview"] as? String)
   }
 
   private static func nonEmpty(_ value: String?) -> String? {

@@ -36,7 +36,7 @@ concurrency:
 jobs:
   journeys:
     name: Web E2E (chromium)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
       SOLACE_E2E: "1"
@@ -63,7 +63,7 @@ jobs:
           rustup toolchain install
       - uses: chainguard-actions/Swatinem-rust-cache@b83da835517599f3f42d100dde7195b7edfb9e30 # v2.9.3
         with:
-          shared-key: web-e2e-${{ runner.os }}
+          shared-key: web-e2e-ubuntu-24.04
           cache-on-failure: "true"
           # PR copies of this ~1 GB cache evicted each other from the 10 GB budget; PRs restore master's.
           save-if: ${{ github.ref == 'refs/heads/master' }}

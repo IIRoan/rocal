@@ -10,7 +10,20 @@ import {
 } from "../../lib/mail/jmap-client";
 import type { JmapSession } from "../../lib/mail/types";
 
-beforeEach(() => clearMailSendAttempts());
+const mockDisableAppendEncryption = jest.fn(async () => ({
+  success: true,
+  message: "Encrypt-on-append is off.",
+}));
+jest.mock("../../lib/mail/api-service", () => ({
+  mailDemoApiService: {
+    disableAppendEncryption: () => mockDisableAppendEncryption(),
+  },
+}));
+
+beforeEach(() => {
+  clearMailSendAttempts();
+  mockDisableAppendEncryption.mockClear();
+});
 
 describe("mail JMAP helpers", () => {
   it("builds a bearer auth header from an access token", () => {
@@ -1459,12 +1472,14 @@ describe("StalwartJmapClient", () => {
       await client.ensureEncryptOnAppendDisabled(session);
 
       expect(fetcher).toHaveBeenCalledTimes(1);
+      expect(mockDisableAppendEncryption).not.toHaveBeenCalled();
     });
 
-    it("disables encryptOnAppend while preserving the existing encryption settings", async () => {
-      const fetcher = jest
-        .fn<(input: string, init?: RequestInit) => Promise<Response>>()
-        .mockResolvedValueOnce(
+    it("asks the API to turn it off instead of writing back the settings it read", async () => {
+      const fetcher = jest.fn<
+        (input: string, init?: RequestInit) => Promise<Response>
+      >(
+        async () =>
           new Response(
             JSON.stringify({
               methodResponses: [
@@ -1489,21 +1504,7 @@ describe("StalwartJmapClient", () => {
             }),
             { status: 200, headers: { "Content-Type": "application/json" } },
           ),
-        )
-        .mockResolvedValueOnce(
-          new Response(
-            JSON.stringify({
-              methodResponses: [
-                [
-                  "x:AccountSettings/set",
-                  { updated: { singleton: null } },
-                  "c1",
-                ],
-              ],
-            }),
-            { status: 200, headers: { "Content-Type": "application/json" } },
-          ),
-        );
+      );
       const client = new StalwartJmapClient({
         baseUrl: "http://localhost:4001/api/mail/jmap",
         accessToken: "mail-access-token",
@@ -1512,27 +1513,11 @@ describe("StalwartJmapClient", () => {
 
       await client.ensureEncryptOnAppendDisabled(session);
 
-      const setBody = JSON.parse(
-        String(fetcher.mock.calls[1]?.[1]?.body ?? "{}"),
+      expect(mockDisableAppendEncryption).toHaveBeenCalledTimes(1);
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      expect(String(fetcher.mock.calls[0]?.[1]?.body)).not.toContain(
+        "AccountSettings/set",
       );
-      expect(setBody.methodCalls[0]).toEqual([
-        "x:AccountSettings/set",
-        {
-          accountId: "acc1",
-          update: {
-            singleton: {
-              encryptionAtRest: {
-                "@type": "Enabled",
-                publicKey: "pk-1",
-                headerProtection: "none",
-                encryptOnAppend: false,
-                allowSpamTraining: false,
-              },
-            },
-          },
-        },
-        "c1",
-      ]);
     });
   });
 });

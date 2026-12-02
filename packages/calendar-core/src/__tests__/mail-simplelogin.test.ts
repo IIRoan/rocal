@@ -188,10 +188,10 @@ describe("SimpleLogin addressing", () => {
         "header:Delivered-To:asAddresses:all": [
           [{ email: "me@solace.onl" }],
           null,
-          [{ email: "old@proton.me" }],
+          [{ email: "old@example.net" }],
         ],
       }),
-    ).toEqual([{ email: "me@solace.onl" }, { email: "old@proton.me" }]);
+    ).toEqual([{ email: "me@solace.onl" }, { email: "old@example.net" }]);
   });
 
   it("replies from the delivered mailbox, not the alias in To", () => {

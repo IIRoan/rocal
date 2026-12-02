@@ -1,6 +1,6 @@
 {
   "owner": "astralgrove",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "easCliVersion": "24.6.0",
   "initialBuildNumber": 1,
   "iosDeploymentTarget": "16.4",
@@ -10,7 +10,6 @@
   "notificationExtensionBundleSuffix": "NotificationService",
   "notificationKeychainService": "onl.solace.notification-extension",
   "developmentApiUrl": "http://localhost:4001",
-  "developmentTunnelUrl": "https://cloudflared.roan.dev",
   "apps": {
     "calendar": {
       "name": "Solace Calendar",

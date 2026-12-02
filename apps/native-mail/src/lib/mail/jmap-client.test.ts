@@ -17,7 +17,18 @@ import {
   StalwartJmapClient,
 } from "./jmap-client";
 
-beforeEach(() => clearMailSendAttempts());
+const mockDisableAppendEncryption = jest.fn(async () => ({
+  success: true,
+  message: "Encrypt-on-append is off.",
+}));
+jest.mock("./mail-api", () => ({
+  disableAppendEncryption: () => mockDisableAppendEncryption(),
+}));
+
+beforeEach(() => {
+  clearMailSendAttempts();
+  mockDisableAppendEncryption.mockClear();
+});
 
 describe("buildBearerAuthHeader", () => {
   it("prefixes and trims the access token", () => {
@@ -134,12 +145,12 @@ describe("ensureEncryptOnAppendDisabled", () => {
     await client.ensureEncryptOnAppendDisabled(session);
 
     expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(mockDisableAppendEncryption).not.toHaveBeenCalled();
   });
 
-  it("throws when Stalwart refuses to disable encryptOnAppend", async () => {
-    const fetcher = jest
-      .fn()
-      .mockResolvedValueOnce(
+  it("asks the API to turn it off instead of writing back the settings it read", async () => {
+    const fetcher = jest.fn(
+      async () =>
         new Response(
           JSON.stringify({
             methodResponses: [
@@ -164,34 +175,17 @@ describe("ensureEncryptOnAppendDisabled", () => {
           }),
           { status: 200, headers: { "Content-Type": "application/json" } },
         ),
-      )
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            methodResponses: [
-              [
-                "x:AccountSettings/set",
-                {
-                  notUpdated: {
-                    singleton: { description: "Permission denied" },
-                  },
-                },
-                "c1",
-              ],
-            ],
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        ),
-      );
+    );
     const client = new StalwartJmapClient({
       baseUrl: "http://localhost:4001/api/mail/jmap",
       getAccessToken: async () => "mail-access-token",
       fetcher,
     });
 
-    await expect(client.ensureEncryptOnAppendDisabled(session)).rejects.toThrow(
-      "did not confirm the encryption settings update",
-    );
+    await client.ensureEncryptOnAppendDisabled(session);
+
+    expect(mockDisableAppendEncryption).toHaveBeenCalledTimes(1);
+    expect(fetcher).toHaveBeenCalledTimes(1);
   });
 });
 

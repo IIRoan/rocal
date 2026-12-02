@@ -28,6 +28,8 @@ url.workspace = true
 
 [dev-dependencies]
 pbkdf2.workspace = true
+pgp.workspace = true
+rand08.workspace = true
 solace-server.workspace = true
 
 [lints]

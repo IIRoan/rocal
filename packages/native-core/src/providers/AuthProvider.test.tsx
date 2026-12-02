@@ -130,8 +130,8 @@ function createSessionData() {
       id: "user-1",
       createdAt: new Date("2025-01-01T00:00:00.000Z"),
       updatedAt: new Date("2025-01-01T00:00:00.000Z"),
-      name: "Roan",
-      email: "roan@example.com",
+      name: "Avery",
+      email: "avery@example.com",
       emailVerified: true,
       image: null,
     },
@@ -299,7 +299,7 @@ describe("AuthProvider", () => {
     await renderProvider();
 
     await act(async () => {
-      await getAuth().signIn("roan@example.com", "secret-password");
+      await getAuth().signIn("avery@example.com", "secret-password");
     });
 
     expect(getAuth().lastAuthMethod).toBe("email-password");
@@ -318,11 +318,11 @@ describe("AuthProvider", () => {
     });
 
     await act(async () => {
-      await getAuth().signIn("roan@example.com", "secret-password");
+      await getAuth().signIn("avery@example.com", "secret-password");
     });
 
     expect(mockEmailSignIn).toHaveBeenCalledWith({
-      email: "roan@example.com",
+      email: "avery@example.com",
       password: "secret-password",
     });
   });
@@ -332,8 +332,8 @@ describe("AuthProvider", () => {
 
     await act(async () => {
       await getAuth().signUp(
-        "Roan",
-        "roan@example.com",
+        "Avery",
+        "avery@example.com",
         "new-account-password",
       );
     });
@@ -527,7 +527,7 @@ describe("AuthProvider", () => {
     await renderProvider();
 
     await act(async () => {
-      await getAuth().signIn("roan@example.com", "secret-password");
+      await getAuth().signIn("avery@example.com", "secret-password");
     });
 
     expect(getAuth().isAuthenticated).toBe(true);
@@ -542,12 +542,12 @@ describe("AuthProvider", () => {
     await renderProvider();
 
     await act(async () => {
-      await getAuth().signIn("roan@example.com", "secret-password");
+      await getAuth().signIn("avery@example.com", "secret-password");
     });
 
     expect(getAuth().isAuthenticated).toBe(true);
     expect(getAuth().session?.token).toBe("session-token");
-    expect(getAuth().user?.email).toBe("roan@example.com");
+    expect(getAuth().user?.email).toBe("avery@example.com");
   });
 
   it("keeps a successful sign-in when auth status is temporarily unavailable", async () => {
@@ -556,7 +556,7 @@ describe("AuthProvider", () => {
     mockFetch.mockRejectedValueOnce(new Error("network"));
 
     await act(async () => {
-      await getAuth().signIn("roan@example.com", "secret-password");
+      await getAuth().signIn("avery@example.com", "secret-password");
     });
 
     expect(getAuth().isAuthenticated).toBe(true);
@@ -575,7 +575,7 @@ describe("AuthProvider", () => {
     });
 
     await act(async () => {
-      await getAuth().signIn("roan@example.com", "secret-password");
+      await getAuth().signIn("avery@example.com", "secret-password");
     });
     expect(getAuth().isAuthenticated).toBe(true);
 
@@ -595,11 +595,11 @@ describe("AuthProvider", () => {
     mockGetSession.mockRejectedValueOnce(new Error("Offline"));
 
     await act(async () => {
-      await getAuth().signIn("roan@example.com", "secret-password");
+      await getAuth().signIn("avery@example.com", "secret-password");
     });
 
     expect(getAuth().isAuthenticated).toBe(true);
-    expect(getAuth().user?.email).toBe("roan@example.com");
+    expect(getAuth().user?.email).toBe("avery@example.com");
   });
 
   it("does not replace the accepted account with a stale session for another user", async () => {
@@ -612,11 +612,11 @@ describe("AuthProvider", () => {
     mockGetSession.mockResolvedValueOnce({ data: stale, error: null });
 
     await act(async () => {
-      await getAuth().signIn("roan@example.com", "secret-password");
+      await getAuth().signIn("avery@example.com", "secret-password");
     });
 
     expect(getAuth().user?.id).toBe("user-1");
-    expect(getAuth().user?.email).toBe("roan@example.com");
+    expect(getAuth().user?.email).toBe("avery@example.com");
   });
 
   it("finishes login when a lost sign-in response still created the requested session", async () => {
@@ -626,7 +626,7 @@ describe("AuthProvider", () => {
     mockGetSession.mockResolvedValueOnce(createAuthResult());
 
     await act(async () => {
-      await getAuth().signIn("roan@example.com", "secret-password");
+      await getAuth().signIn("avery@example.com", "secret-password");
     });
 
     expect(mockGetSession).toHaveBeenLastCalledWith({
@@ -645,7 +645,7 @@ describe("AuthProvider", () => {
     mockGetSession.mockResolvedValue(createAuthResult());
 
     await act(async () => {
-      await expect(getAuth().signIn("roan@example.com", "wrong-password")).rejects.toThrow("Invalid email or password");
+      await expect(getAuth().signIn("avery@example.com", "wrong-password")).rejects.toThrow("Invalid email or password");
     });
 
     expect(getAuth().isAuthenticated).toBe(false);
@@ -658,7 +658,7 @@ describe("AuthProvider", () => {
     mockGetSession.mockResolvedValueOnce(createAuthResult());
 
     await act(async () => {
-      await expect(getAuth().signIn("roan@example.com", "unverified-password")).rejects.toThrow("response lost");
+      await expect(getAuth().signIn("avery@example.com", "unverified-password")).rejects.toThrow("response lost");
     });
 
     expect(getAuth().isAuthenticated).toBe(false);
@@ -702,7 +702,7 @@ describe("AuthProvider", () => {
     await renderProvider();
 
     await act(async () => {
-      await getAuth().signIn("roan@example.com", "secret-password");
+      await getAuth().signIn("avery@example.com", "secret-password");
     });
 
     await act(async () => {
@@ -728,7 +728,7 @@ describe("AuthProvider", () => {
     await renderProvider();
 
     await act(async () => {
-      await getAuth().signIn("roan@example.com", "secret-password");
+      await getAuth().signIn("avery@example.com", "secret-password");
     });
 
     await act(async () => {
@@ -748,7 +748,7 @@ describe("AuthProvider", () => {
   it("drops the decrypted query cache when the session ends", async () => {
     await renderProvider();
     await act(async () => {
-      await getAuth().signIn("roan@example.com", "secret-password");
+      await getAuth().signIn("avery@example.com", "secret-password");
     });
     queryClient.setQueryData(["decrypted-for-test"], { title: "Dentist" });
 
@@ -762,7 +762,7 @@ describe("AuthProvider", () => {
   it("ends the session with its notice even when a cleanup step fails", async () => {
     await renderProvider();
     await act(async () => {
-      await getAuth().signIn("roan@example.com", "secret-password");
+      await getAuth().signIn("avery@example.com", "secret-password");
     });
     mockOnSignedOut.mockRejectedValueOnce(new Error("cleanup failed"));
 
@@ -778,7 +778,7 @@ describe("AuthProvider", () => {
 
   it("still attempts server sign-out when push unregistration fails", async () => {
     await renderProvider();
-    await act(async () => { await getAuth().signIn("roan@example.com", "secret-password"); });
+    await act(async () => { await getAuth().signIn("avery@example.com", "secret-password"); });
     mockSignOut.mockClear();
     mockUnregisterNativePushDevice.mockRejectedValueOnce(new Error("Fixture push unavailable"));
     await act(async () => { await getAuth().signOut(); });
@@ -789,7 +789,7 @@ describe("AuthProvider", () => {
   it("reports notification-secret cleanup failure after ending the server and local sessions", async () => {
     await renderProvider();
     await act(async () => {
-      await getAuth().signIn("roan@example.com", "secret-password");
+      await getAuth().signIn("avery@example.com", "secret-password");
     });
     mockSignOut.mockClear();
     jest.mocked(clearNotificationExtensionSecrets).mockRejectedValueOnce(new Error("Fixture keychain unavailable"));
@@ -806,7 +806,7 @@ describe("AuthProvider", () => {
     await renderProvider();
 
     await act(async () => {
-      await getAuth().signIn("roan@example.com", "secret-password");
+      await getAuth().signIn("avery@example.com", "secret-password");
     });
     await act(async () => {
       await getAuth().signOut("Sign in again.");
@@ -815,7 +815,7 @@ describe("AuthProvider", () => {
     expect(getAuth().signInNotice).toBe("Sign in again.");
 
     await act(async () => {
-      await getAuth().signIn("roan@example.com", "secret-password");
+      await getAuth().signIn("avery@example.com", "secret-password");
     });
     expect(getAuth().signInNotice).toBeNull();
   });
@@ -842,6 +842,7 @@ describe("AuthProvider", () => {
     const cookie = "better-auth.session_token=session-token";
     expect(mockUnregisterNativePushDevice).toHaveBeenCalledWith(
       expect.objectContaining({ cookie }),
+      expect.anything(),
     );
     expect(mockSignOut).toHaveBeenCalledWith({
       fetchOptions: { headers: { cookie } },
@@ -1038,7 +1039,7 @@ describe("AuthProvider", () => {
     await renderProvider();
 
     await act(async () => {
-      await getAuth().signIn("roan@example.com", "secret-password");
+      await getAuth().signIn("avery@example.com", "secret-password");
     });
 
     expect(mockPasskeySignIn).toHaveBeenCalled();
@@ -1077,7 +1078,7 @@ describe("AuthProvider", () => {
     await renderProvider();
 
     await act(async () => {
-      await getAuth().signIn("roan@example.com", "secret-password");
+      await getAuth().signIn("avery@example.com", "secret-password");
     });
 
     expect(mockSignInWithBrowserPasskey).toHaveBeenCalled();
@@ -1117,7 +1118,7 @@ describe("AuthProvider", () => {
 
     let signInPromise: Promise<{ requiresPasskeyStepUp: boolean }> | undefined;
     await act(async () => {
-      signInPromise = getAuth().signIn("roan@example.com", "secret-password");
+      signInPromise = getAuth().signIn("avery@example.com", "secret-password");
       await Promise.resolve();
     });
 
@@ -1166,7 +1167,7 @@ describe("AuthProvider", () => {
     let thrown: unknown;
     await act(async () => {
       try {
-        await getAuth().signIn("roan@example.com", "secret-password");
+        await getAuth().signIn("avery@example.com", "secret-password");
       } catch (error) {
         thrown = error;
       }

@@ -117,11 +117,11 @@ describe("mail address parsing", () => {
       shouldEncryptOutgoingMail(["alice@solace.onl"], domain),
     ).toBe(true);
     expect(
-      shouldEncryptOutgoingMail(["friend@gmail.com"], domain),
+      shouldEncryptOutgoingMail(["friend@example.com"], domain),
     ).toBe(false);
     expect(
       shouldEncryptOutgoingMail(
-        ["alice@solace.onl", "friend@gmail.com"],
+        ["alice@solace.onl", "friend@example.com"],
         domain,
       ),
     ).toBe(false);
@@ -238,7 +238,7 @@ describe("mail address parsing", () => {
     expect(isReservedSystemEmail("root@external.org")).toBe(true);
     expect(isReservedSystemEmail("postmaster@external.org")).toBe(true);
 
-    expect(isReservedSystemEmail("testingproduction15@solace.onl")).toBe(false);
+    expect(isReservedSystemEmail("avery@solace.onl")).toBe(false);
     expect(isReservedSystemEmail("alice@example.com")).toBe(false);
     expect(isReservedSystemEmail("user@solace.onl")).toBe(false);
     expect(isReservedSystemEmail("john.doe@solace.onl")).toBe(false);

@@ -117,7 +117,7 @@ describe("sealOutgoingMessageBody", () => {
     const { encrypt, upload, sealer } = createSealer();
 
     const body = await sealOutgoingMessageBody({
-      recipients: ["bob@solace.onl", "friend@gmail.com"],
+      recipients: ["bob@solace.onl", "friend@example.com"],
       senderEmail: "alice@solace.onl",
       internalDomain: "solace.onl",
       content: {

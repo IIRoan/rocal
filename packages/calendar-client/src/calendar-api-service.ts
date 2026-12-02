@@ -1,5 +1,5 @@
 import type { Schema } from "@workspace/api-contracts";
-import { HttpClient, type ApiResponse } from "./http-client";
+import { HttpClient, type ApiResponse, type RequestOptions } from "./http-client";
 import {
   NoopE2eeProvider,
   hydrateEncryptedNameWithoutSession,
@@ -1216,6 +1216,14 @@ export class CalendarApiService {
     }
   }
 
+  async migrateAccountKeys(request: Schema<"MigrateAccountKeysRequest">, options?: RequestOptions): Promise<ApiResponse<"PasswordEnvelope">> {
+    return this.client.put<Schema<"PasswordEnvelope">>("/api/e2ee/migrate", request, options);
+  }
+
+  async getEncryptionMigrationStatus(options?: RequestOptions): Promise<Schema<"EncryptionMigrationStatus">> {
+    return this.client.get<Schema<"EncryptionMigrationStatus">>("/api/e2ee/migration", options);
+  }
+
   /** Removes this device's E2EE row once sign-out has deleted its private key. */
   async deleteE2eeDevice(
     deviceId: string,
@@ -1699,11 +1707,13 @@ export class CalendarApiService {
 
   async registerPushDevice(
     input: RegisterPushDeviceRequest,
+    options?: RequestOptions,
   ): Promise<PushDeviceRegistrationResult> {
     try {
       return await this.client.put<Schema<"PushDeviceRegistration">>(
         "/api/push/devices",
         input satisfies Schema<"RegisterPushDeviceRequest">,
+        options,
       );
     } catch (error) {
       throw this.transformError(error, "Failed to register push device");
@@ -1720,14 +1730,27 @@ export class CalendarApiService {
     }
   }
 
+  async authorizeMailNotificationPreview(
+    token: string,
+    isCurrent: () => boolean,
+  ): Promise<ApiResponse<"NotificationPreviewAuthorization">> {
+    return this.client.post<Schema<"NotificationPreviewAuthorization">>(
+      "/api/push/mail-preview-authorization",
+      { token } satisfies Schema<"NotificationPreviewAuthorizationRequest">,
+      { isCurrent, retries: 0, cache: "no-store" },
+    );
+  }
+
   async unregisterPushDevice(
     token?: string,
     headers?: Record<string, string>,
+    options?: RequestOptions,
   ): Promise<PushDeviceUnregisterResult> {
     try {
       return await this.client.delete<Schema<"PushDeviceUnregistration">>(
         "/api/push/devices",
         {
+          ...options,
           body: JSON.stringify(
             (token ? { token } : {}) satisfies Schema<"UnregisterPushDeviceRequest">,
           ),

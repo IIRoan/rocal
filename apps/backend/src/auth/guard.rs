@@ -37,6 +37,14 @@ impl FromRequestParts<AppState> for RouteUser {
             })
             .ok_or(AppError::Unauthenticated)?;
         step_up(state, &parts.headers, &active).await?;
+        encryption_protocol(
+            state,
+            &parts.headers,
+            &active.user.id,
+            &parts.method,
+            parts.uri.path(),
+        )
+        .await?;
         Ok(Self {
             id: active.user.id,
             email: active.user.email,
@@ -120,4 +128,53 @@ pub async fn has_passkeys(state: &AppState, user_id: &str) -> Result<bool, AppEr
         .count(&state.db)
         .await?;
     Ok(count > 0)
+}
+
+/// Legacy accounts keep working; a migrated account requires readers that understand both key generations.
+pub async fn encryption_protocol(
+    state: &AppState,
+    headers: &axum::http::HeaderMap,
+    user_id: &str,
+    method: &axum::http::Method,
+    path: &str,
+) -> Result<(), AppError> {
+    let path = path.trim_end_matches('/');
+    let writing = !method.is_safe();
+    let issuing_mail_token = path == "/api/mail/oauth/access-token";
+    if (*method == axum::http::Method::DELETE && path == "/api/push/devices")
+        || (!writing && !issuing_mail_token && !path.starts_with("/api/e2ee/"))
+    {
+        return Ok(());
+    }
+    let version = crate::e2ee::service::account_key_version(&state.db, user_id).await?;
+    if version < 2 {
+        return Ok(());
+    }
+    let header_version = |name| {
+        headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<i32>().ok())
+            .unwrap_or(0)
+    };
+    if (writing || issuing_mail_token || path.starts_with("/api/e2ee/"))
+        && header_version("x-solace-encryption-version") < 2
+    {
+        return Err(AppError::Conflict(
+            "Update Solace to open this account's encryption format.".into(),
+        ));
+    }
+    let unlocking = matches!(
+        path,
+        "/api/e2ee/password" | "/api/e2ee/device" | "/api/e2ee/migrate"
+    ) || path.starts_with("/api/e2ee/devices/");
+    if (writing || issuing_mail_token)
+        && !unlocking
+        && header_version("x-solace-account-key-version") < version
+    {
+        return Err(AppError::Conflict(
+            "Sign in again to update this device's encryption keys.".into(),
+        ));
+    }
+    Ok(())
 }

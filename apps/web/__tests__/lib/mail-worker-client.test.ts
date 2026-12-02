@@ -104,7 +104,6 @@ describe("MailCryptoWorkerClient", () => {
       payload: {
         publicKeyArmored: "public",
         privateKeyArmored: "private",
-        revocationCertificate: "revoke",
         fingerprint: "ABCD",
       },
     });
@@ -112,7 +111,6 @@ describe("MailCryptoWorkerClient", () => {
     await expect(secondRequest).resolves.toEqual({
       publicKeyArmored: "public",
       privateKeyArmored: "private",
-      revocationCertificate: "revoke",
       fingerprint: "ABCD",
     });
   });

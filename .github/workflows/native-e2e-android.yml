@@ -26,16 +26,29 @@ on:
     branches: [master, testing]
     paths: *paths
   workflow_dispatch:
+    inputs:
+      profile:
+        description: Native E2E coverage (auto selects full without a change diff)
+        type: choice
+        options: [full, smoke, auto]
+        default: full
+  schedule:
+    - cron: "17 3 * * *"
 
 permissions:
   contents: read
 
 # Android has its own run, so a failed Android job can be re-run without waiting for the iOS simulators.
 concurrency:
-  group: native-e2e-android-${{ github.event.pull_request.number || github.ref }}
+  group: native-e2e-android-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name }}-${{ inputs.profile || 'auto' }}
   cancel-in-progress: true
 
 jobs:
+  profile:
+    uses: ./.github/workflows/native-e2e-profile.yml
+    with:
+      profile: ${{ inputs.profile || 'auto' }}
+
   build-android:
     name: Build ${{ matrix.app }} (android)
     strategy:
@@ -47,10 +60,15 @@ jobs:
       platform: android
       app: ${{ matrix.app }}
 
+  build-harness:
+    uses: ./.github/workflows/native-e2e-harness.yml
+    with:
+      platform: android
+
   android:
-    name: Android
-    needs: build-android
-    if: ${{ always() && !cancelled() }}
+    name: Android ${{ needs.profile.outputs.profile }}
+    needs: [profile, build-android, build-harness]
     uses: ./.github/workflows/native-e2e-journeys.yml
     with:
       platform: android
+      smoke: ${{ needs.profile.outputs.profile == 'smoke' }}

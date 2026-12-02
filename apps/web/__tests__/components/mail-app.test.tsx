@@ -205,13 +205,19 @@ jest.mock("../../lib/mail/api-service", () => ({
     getRecipientKey: jest.fn(),
     upsertVaultBackup: jest.fn(),
     upsertAccountVaultBackup: jest.fn(),
+    rotateMailKey: jest.fn(),
     syncAccount: jest.fn(),
   },
 }));
 
 const mockE2eeSession = { unlocked: true, listeners: new Set<() => void>() };
+let mockActiveE2eeSession: { userId: string; accountKey: object } = {
+  userId: "user-1",
+  accountKey: {},
+};
 jest.mock("@/lib/e2ee-session", () => ({
-  getActiveE2eeSession: () => null,
+  getActiveE2eeSession: () =>
+    mockE2eeSession.unlocked ? mockActiveE2eeSession : null,
   hasActiveE2eeSession: () => mockE2eeSession.unlocked,
   subscribeActiveE2eeSession: (listener: () => void) => {
     mockE2eeSession.listeners.add(listener);
@@ -248,6 +254,45 @@ jest.mock("../../lib/mail/vault-secret", () => ({
     mockE2eeSession.unlocked && typeof wrapped === "string"
       ? wrapped.replace(/^wrapped:/, "")
       : null,
+}));
+
+const mockUpgradedVault = {
+  vault: {
+    userId: "user-1",
+    email: "alice@solace.onl",
+    publicKeyArmored: "pq-public",
+    publicKeyFingerprint: "PQ-FINGERPRINT",
+    encryptedPrivateKeyArmored: "pq-private",
+    kdf: "argon2id" as const,
+    kdfParams: { saltB64: "salt-v2", memoryKiB: 65536, iterations: 3, parallelism: 4 },
+    vaultVersion: 2,
+    createdAt: "2026-11-30T12:00:00.000Z",
+    previousKeys: [{ publicKeyFingerprint: "ABCD1234EF567890", privateKeyArmored: "old-protected" }],
+  },
+  passphrase: "new-secret",
+  stored: {
+    vaultVersion: 2,
+    encryptedVaultB64: "vault-v2",
+    kdf: "argon2id",
+    kdfParams: { saltB64: "salt-v2", memoryKiB: 65536, iterations: 3, parallelism: 4 },
+  },
+};
+const mockMailKeyUpgradeListeners = new Set<(opened: unknown) => void>();
+const mockEnsureMailKeyUpgraded = jest.fn(async () => null);
+const mockRecheckMailKeyUpgrade = async () => {
+  await mockEnsureMailKeyUpgraded();
+  for (const listener of mockMailKeyUpgradeListeners) listener(null);
+};
+jest.mock("../../lib/mail/mail-vault-session", () => ({
+  ...jest.requireActual<typeof import("../../lib/mail/mail-vault-session")>(
+    "../../lib/mail/mail-vault-session",
+  ),
+  ensureMailKeyUpgraded: () => mockEnsureMailKeyUpgraded(),
+  recheckMailKeyUpgrade: () => mockRecheckMailKeyUpgrade(),
+  subscribeMailKeyUpgrade: (listener: (opened: unknown) => void) => {
+    mockMailKeyUpgradeListeners.add(listener);
+    return () => mockMailKeyUpgradeListeners.delete(listener);
+  },
 }));
 
 jest.mock("../../lib/mail/vault-crypto", () => ({
@@ -343,7 +388,22 @@ jest.mock("../../lib/mail/jmap-client", () => ({
   ),
 }));
 
-const mockVerificationContext = { publicKeyArmored: "public-key-armored", fingerprint: "ABCD1234EF567890", ownAddresses: ["alice@solace.onl"] };
+const mockVerificationContext = { publicKeyArmored: "public-key-armored", fingerprint: "ABCD1234EF567890", ownerUserId: "user-1", ownAddresses: ["alice@solace.onl"] };
+// Key continuity is covered by __tests__/lib/mail-trust.test.ts; here every directory key is the saved one.
+jest.mock("../../lib/mail/mail-trust", () => {
+  const { mailDemoApiService } = jest.requireMock<typeof import("../../lib/mail/api-service")>("../../lib/mail/api-service");
+  const lifecycle = jest.requireActual<typeof import("../../lib/mail/mail-trust-lifecycle")>("../../lib/mail/mail-trust-lifecycle");
+  const published = async (email: string) => (await mailDemoApiService.getRecipientKey(email)).publicKeyArmored;
+  return {
+    mailTrustReviewBridge: lifecycle.mailTrustReviewBridge,
+    cancelMailTrustReview: lifecycle.cancelMailTrustReview,
+    configureMailTrustQueryClient: () => () => undefined,
+    resolveTrustedMailRecipient: published,
+    lookupPinnedMailSender: published,
+    inspectPinnedMailSender: async (email: string) => ({ senderPublicKeyArmored: await published(email), senderKeyTrustState: { kind: "pinned" } }),
+    reviewMailSenderKey: async () => undefined,
+  };
+});
 jest.mock("../../lib/mail/worker-client", () => ({
   mailCryptoWorkerClient: {
     getVerificationContext: jest.fn(),
@@ -578,6 +638,7 @@ jest.mock("../../hooks/use-smooth-router", () => ({
   useSmoothRouter: () => mockUseSmoothRouter(),
 }));
 
+import { registerAccountKeyRing } from "@workspace/e2ee";
 import { MailApp } from "../../components/mail/mail-app";
 import { getMailComposeBridge } from "@/components/mail/mail-compose-bridge";
 import { RouteTransitionProvider } from "@/components/route-transition-provider";
@@ -806,6 +867,8 @@ describe("MailApp", () => {
     mockUseSession.mockReturnValue(sessionPayload as any);
     mockGetSession.mockResolvedValue(sessionPayload as any);
     mockE2eeSession.unlocked = true;
+    mockActiveE2eeSession.userId = "user-1";
+    mockActiveE2eeSession.accountKey = {};
     mockClearAuthPasswords.mockReset();
 
     mockApi.getConfig.mockResolvedValue({
@@ -858,7 +921,6 @@ describe("MailApp", () => {
     mockWorkerClient.generateKeyPair.mockResolvedValue({
       publicKeyArmored: "public-key-armored",
       privateKeyArmored: "private-key-armored",
-      revocationCertificate: "revoke-cert",
       fingerprint: "ABCD1234EF567890",
     });
     mockCreateEncryptedMailVault.mockResolvedValue({
@@ -895,7 +957,7 @@ describe("MailApp", () => {
       },
     });
     mockUnlockEncryptedMailVault.mockResolvedValue({
-      userId: "mail-user-1",
+      userId: "user-1",
       email: "alice@solace.onl",
       publicKeyArmored: "public-key-armored",
       publicKeyFingerprint: "ABCD1234EF567890",
@@ -1248,6 +1310,7 @@ describe("MailApp", () => {
         name: "Alice Example",
         email: "alice@solace.onl",
         privateKeyPassphrase: "sealed-secret",
+        postQuantum: false,
       });
     });
     expect(mockCreateEncryptedMailVault).toHaveBeenCalledWith(
@@ -1363,11 +1426,91 @@ describe("MailApp", () => {
       privateKeyArmored: "private-key-armored",
       privateKeyPassphrase: "sealed-secret",
       publicKeyArmored: "public-key-armored",
-      ownerUserId: "mail-user-1",
+      previousPrivateKeysArmored: [],
+      ownerUserId: "user-1",
       ownAddresses: ["alice@solace.onl"],
     });
     expect(container.textContent).toContain("Encrypted hello");
     expect(container.textContent).toContain("Inbox");
+  });
+
+  it("opens the inbox without waiting for the mail key upgrade, then loads the upgraded keys when it lands", async () => {
+    let finishUpgrade = () => {};
+    mockEnsureMailKeyUpgraded.mockImplementationOnce(
+      () => new Promise((resolve) => (finishUpgrade = () => resolve(null))),
+    );
+    await renderApp();
+    await waitForExpectation(() => {
+      expect(container.textContent).toContain("Encrypted hello");
+    });
+    expect(mockEnsureMailKeyUpgraded).toHaveBeenCalled();
+    expect(mockApi.rotateMailKey).not.toHaveBeenCalled();
+    expect(mockWorkerClient.loadVault).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      for (const listener of mockMailKeyUpgradeListeners)
+        listener(mockUpgradedVault);
+      await Promise.resolve();
+    });
+
+    await waitForExpectation(() => {
+      expect(mockWorkerClient.loadVault).toHaveBeenLastCalledWith({
+        privateKeyArmored: "pq-private",
+        privateKeyPassphrase: "new-secret",
+        publicKeyArmored: "pq-public",
+        previousPrivateKeysArmored: ["old-protected"],
+        ownerUserId: "user-1",
+        ownAddresses: ["alice@solace.onl"],
+      });
+    });
+    finishUpgrade();
+  });
+
+  it("rereads the stored vault when another device finished the upgrade and loads its keys", async () => {
+    const accountKey = {};
+    registerAccountKeyRing(accountKey as CryptoKey, []);
+    mockActiveE2eeSession.accountKey = accountKey;
+    await renderApp();
+    await waitForExpectation(() => {
+      expect(container.textContent).toContain("Encrypted hello");
+    });
+    expect(mockWorkerClient.loadVault).toHaveBeenCalledTimes(1);
+
+    mockApi.getAccountVaultBackup.mockResolvedValue({
+      email: "alice@solace.onl",
+      ...mockUpgradedVault.stored,
+      wrappedSecret: "wrapped:new-secret",
+      wrapAlgorithm: "e2ee-account-key-v2",
+    });
+    mockUnlockEncryptedMailVault.mockResolvedValue(mockUpgradedVault.vault);
+    await act(async () => {
+      for (const listener of mockMailKeyUpgradeListeners) listener(null);
+      await Promise.resolve();
+    });
+
+    await waitForExpectation(() => {
+      expect(mockWorkerClient.loadVault).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          privateKeyArmored: "pq-private",
+          privateKeyPassphrase: "new-secret",
+          previousPrivateKeysArmored: ["old-protected"],
+        }),
+      );
+    });
+  });
+
+  it("does not load an upgraded vault once the encryption session belongs to another account", async () => {
+    await renderApp();
+    await waitForExpectation(() => {
+      expect(container.textContent).toContain("Encrypted hello");
+    });
+    mockActiveE2eeSession.userId = "user-2";
+    await act(async () => {
+      for (const listener of mockMailKeyUpgradeListeners)
+        listener(mockUpgradedVault);
+      await Promise.resolve();
+    });
+    expect(mockWorkerClient.loadVault).toHaveBeenCalledTimes(1);
   });
 
   it("automatically opens a provisioned mailbox when the auth password is still cached", async () => {
@@ -2005,7 +2148,7 @@ describe("MailApp", () => {
     });
     await act(async () => {
       resolveUnlock?.({
-        userId: "mail-user-1",
+        userId: "user-1",
         email: "alice@solace.onl",
         publicKeyArmored: "public-key-armored",
         publicKeyFingerprint: "ABCD1234EF567890",
@@ -2120,7 +2263,7 @@ describe("MailApp", () => {
       container.querySelector(
         'input[placeholder="Recipient"]',
       ) as HTMLInputElement,
-      "iiroan@proton.me",
+      "recipient@external.test",
     );
     setInputValue(
       container.querySelector(
@@ -2177,7 +2320,7 @@ describe("MailApp", () => {
         draftsMailboxId: "drafts-1",
         sentMailboxId: "sent-1",
         fromEmail: "alice@solace.onl",
-        to: ["iiroan@proton.me"],
+        to: ["recipient@external.test"],
         subject: "Hello",
         textBody: "Plaintext body",
         identityId: "identity-1",
@@ -2518,11 +2661,63 @@ describe("MailApp", () => {
     });
   });
 
-  it("retries opening the mailbox once the account keys unlock", async () => {
+  it("discards an inbox response that arrives after the account keys lock", async () => {
+    type Page = Awaited<ReturnType<StalwartJmapClient["getMailboxMessages"]>>;
+    let finish: (value: Page) => void = () => { throw new Error("Inbox request not started"); };
+    let requested = false;
+    mockJmapClient.getMailboxMessages.mockImplementationOnce(() => new Promise<Page>((resolve) => {
+      finish = resolve;
+      requested = true;
+    }));
+    await renderApp();
+    await waitForExpectation(() => expect(requested).toBe(true));
+    await act(async () => {
+      mockE2eeSession.unlocked = false;
+      for (const listener of mockE2eeSession.listeners) listener();
+      finish({ messages: [{ id: "synthetic-delayed-message", subject: "Synthetic delayed inbox", from: [], receivedAt: "2026-04-04T00:00:00Z" }], total: 1 });
+    });
+    expect(container.textContent).not.toContain("Synthetic delayed inbox");
+    expect(JSON.stringify(queryClient.getQueryCache().getAll().map((entry) => entry.state.data))).not.toContain("synthetic-delayed-message");
+    expect(mockToastError).not.toHaveBeenCalled();
+  });
+
+  it("withholds an already open inbox when the account keys lock", async () => {
+    await renderApp();
+    await waitForExpectation(() => expect(container.textContent).toContain("Encrypted hello"));
+    await act(async () => {
+      mockE2eeSession.unlocked = false;
+      for (const listener of mockE2eeSession.listeners) listener();
+    });
+    expect(container.textContent).not.toContain("Encrypted hello");
+    expect(mockToastError).not.toHaveBeenCalled();
+  });
+
+  it("reopens with the current keys when the same account unlocks again during startup", async () => {
+    type Page = Awaited<ReturnType<StalwartJmapClient["getMailboxMessages"]>>;
+    let finish: (value: Page) => void = () => { throw new Error("Inbox request not started"); };
+    let requested = false;
+    mockJmapClient.getMailboxMessages.mockImplementationOnce(() => new Promise<Page>((resolve) => {
+      finish = resolve;
+      requested = true;
+    }));
+    await renderApp();
+    await waitForExpectation(() => expect(requested).toBe(true));
+    await act(async () => {
+      mockActiveE2eeSession = { ...mockActiveE2eeSession, accountKey: {} };
+      for (const listener of mockE2eeSession.listeners) listener();
+      finish({ messages: [], total: 0 });
+    });
+    await waitForExpectation(() => expect(container.textContent).toContain("Encrypted hello"));
+    expect(mockToastError).not.toHaveBeenCalled();
+  });
+
+  it("waits for the account keys before requesting a mail token or opening the mailbox", async () => {
     mockE2eeSession.unlocked = false;
 
     await renderApp();
     expect(mockUnlockEncryptedMailVault).not.toHaveBeenCalled();
+    expect(mockJmapClient.discoverSession).not.toHaveBeenCalled();
+    expect(mockToastError).not.toHaveBeenCalled();
 
     await act(async () => {
       mockE2eeSession.unlocked = true;

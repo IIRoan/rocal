@@ -1,0 +1,85 @@
+Delivered-To: u05d847399305@solace.test
+X-Spam-Status: No
+DKIM-Signature: v=1; a=ed25519-sha256; s=v1-ed25519-20261111; d=solace.test; c=relaxed/relaxed; r=y;
+	h=Date:Message-ID:Subject:To:From; t=1796050073; bh=hSrghXe3gsLAt4FgDeNC3fs
+	B58GO046n87lHJnHJ98g=; b=PW+Vmt4CHhIh/YLiM2bnC/u5GFVpfyilnHOm7QLaA2UvqtS519
+	nVvriGTWIeWJnbe2XeyvUnY4aexH9EELN8AA==;
+DKIM-Signature: v=1; a=rsa-sha256; s=v1-rsa-20261111; d=solace.test; c=relaxed/relaxed; r=y;
+	h=Date:Message-ID:Subject:To:From; t=1796050073; bh=hSrghXe3gsLAt4FgDeNC3fs
+	B58GO046n87lHJnHJ98g=; b=XpJVYIudgLiqwmwSsZiCCtQKUq9qSoVfTZ7IwP4uXFFMLl9CVe
+	JusnYU3hzpCBCXuAkpQmRGDc9fuK5rE5qA7mIVi5mS0TLNC1u5QghTVOeyJAFdzZlpLaBmVXzU9
+	EWRG4hYe5P8iAH2G0vn4oe39MuUpqDlxC8NLu7k24rX00aHCD2ibjcfJynKDF2FHfR4UsgUIeuR
+	t0LEobMRlpsjz/IVQF7akEA3cT+7IN3zFdX99cnV4V8Nqp1NaRzcqzhobHsd+QfELm7/tA0zFqM
+	WSx3hYAuXBU9iXsvlhnjHCJwk5ZmohuYw3BCDSBcuwsbDW0LovhrcDs9ZAWr5v5KOgA==;
+From: <uf5a4b2724db4@solace.test>
+To: <u05d847399305@solace.test>
+Subject: SYNTHETIC PQ delivery 2b0cf990366e
+Message-ID: <18ecda06bc11f5a3.2e09c63a7508af52.717ebf52ab7c8ce8@mail.solace.test>
+Date: Mon, 30 Nov 2026 14:47:53 +0000
+MIME-Version: 1.0
+Content-Type: multipart/encrypted;
+	protocol="application/pgp-encrypted";
+	boundary="=_c71071f1ca0aabfa424bb46fb04b37fc"
+
+OpenPGP/MIME message (Automatically encrypted by Stalwart)
+
+--=_c71071f1ca0aabfa424bb46fb04b37fc
+Content-Type: application/pgp-encrypted
+
+Version: 1
+
+--=_c71071f1ca0aabfa424bb46fb04b37fc
+Content-Type: application/octet-stream; name="encrypted.asc"
+Content-Disposition: inline; filename="encrypted.asc"
+
+-----BEGIN PGP MESSAGE-----
+
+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
+fFE1e2Fy4rUaE0g7OUU9Lb8FcgAU
+-----END PGP MESSAGE-----
+
+--=_c71071f1ca0aabfa424bb46fb04b37fc--

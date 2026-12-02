@@ -31,7 +31,7 @@ import {
   restoreMailSession,
 } from "../src/lib/mail-session";
 
-/** Mail pushes only carry ids, so the extension needs the session to fetch sender and subject, never the title key. */
+/** Mail pushes carry opaque job ids, so the extension uses only a scoped preview credential. */
 const NOTIFICATION_EXTENSION_SECRETS: NotificationExtensionSecrets = {
   mailAuth: true,
   notificationKey: false,

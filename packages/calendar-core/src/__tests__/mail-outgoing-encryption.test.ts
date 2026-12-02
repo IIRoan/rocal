@@ -28,10 +28,10 @@ describe("shouldEncryptOutgoingMail", () => {
 
   it("encrypts only when every recipient is on the configured domain", () => {
     expect(shouldEncryptOutgoingMail(["alice@solace.onl"], domain)).toBe(true);
-    expect(shouldEncryptOutgoingMail(["friend@gmail.com"], domain)).toBe(false);
+    expect(shouldEncryptOutgoingMail(["friend@example.com"], domain)).toBe(false);
     expect(
       shouldEncryptOutgoingMail(
-        ["alice@solace.onl", "friend@gmail.com"],
+        ["alice@solace.onl", "friend@example.com"],
         domain,
       ),
     ).toBe(false);
@@ -42,7 +42,7 @@ describe("shouldEncryptOutgoingMail", () => {
       shouldEncryptOutgoingMail(["Alice <alice@solace.onl>"], domain),
     ).toBe(true);
     expect(
-      shouldEncryptOutgoingMail(["Friend <friend@gmail.com>"], domain),
+      shouldEncryptOutgoingMail(["Friend <friend@example.com>"], domain),
     ).toBe(false);
   });
 
@@ -51,14 +51,14 @@ describe("shouldEncryptOutgoingMail", () => {
       shouldEncryptOutgoingMail(["Alice@Solace.Onl", "BOB@solace.onl"], domain),
     ).toBe(true);
     expect(
-      shouldEncryptOutgoingMail(["User <Gmail@Gmail.COM>"], domain),
+      shouldEncryptOutgoingMail(["User <Gmail@Example.COM>"], domain),
     ).toBe(false);
   });
 
   it("requires every to, cc, and bcc recipient to be internal", () => {
     expect(
       shouldEncryptOutgoingMail(
-        ["alice@solace.onl", "bob@solace.onl", "cc@gmail.com"],
+        ["alice@solace.onl", "bob@solace.onl", "cc@example.com"],
         domain,
       ),
     ).toBe(false);

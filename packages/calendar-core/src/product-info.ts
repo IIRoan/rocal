@@ -22,6 +22,9 @@ export const FORGOT_PASSWORD_NOTICE = `No recovery kit? Email ${product.supportE
 export const RECOVERY_KIT_NOTICE =
   "Keep this key somewhere safe. Anyone with it and your email can reset your password.";
 
+export const RECOVERY_KIT_RENEWAL_NOTICE =
+  "Your encryption keys were upgraded. Create a new recovery kit; the previous kit no longer works.";
+
 /** After a recovery the used kit is gone, so the next sign-in asks for a new one. */
 export const RECOVERY_KIT_USED_NOTICE =
   "Your recovery kit was used up. Create a new one in Settings, under Security.";
@@ -32,6 +35,9 @@ export const SIGN_IN_TO_UNLOCK_NOTICE =
 
 /** A device still signed in elsewhere repairs the envelope by changing the password, which rewraps it in the same step. */
 export const UNLOCK_FAILED_NOTICE = `This device could not open your encrypted data with your password. If Solace is still open on another device, change your password there, then sign in here with the new one. Otherwise email ${product.supportEmail} from a different email address.`;
+
+/** Shown when this device's keys are missing from the account backup, or the only backup is a recovery kit; nothing was replaced. */
+export const KEY_RECOVERY_NOTICE = `Your encryption keys could not be restored on this device, so nothing was replaced. If you saved a recovery kit, use it to reset your password. Keep any device that still holds your keys, and contact ${product.supportEmail} before clearing app data or reinstalling.`;
 
 export function supportContactUrl(
   value: unknown = product.supportEmail,

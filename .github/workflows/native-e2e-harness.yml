@@ -1,0 +1,54 @@
+name: Build native E2E API
+
+on:
+  workflow_call:
+    inputs:
+      platform:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Test API
+    runs-on: ${{ inputs.platform == 'ios' && 'macos-latest' || 'ubuntu-latest' }}
+    timeout-minutes: 40
+    env:
+      CARGO_BUILD_JOBS: "3"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      DEVELOPER_DIR: ${{ inputs.platform == 'ios' && '/Applications/Xcode_26.6.app/Contents/Developer' || '' }}
+    steps:
+      - uses: chainguard-actions/actions-checkout@37298d8de412b35988dd165ffae45f45b329d365 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: echo "SOLACE_E2E_API_HOST=${ImageOS:-$RUNNER_OS}" >> "$GITHUB_ENV"
+        shell: bash
+      - uses: chainguard-actions/actions-cache/restore@46c2783c2418d3de33490be27a0d86c6268bc4fd # v6.1.0
+        id: binary
+        with:
+          path: target/debug/xtask
+          key: native-e2e-xtask-v1-${{ inputs.platform }}-${{ runner.arch }}-${{ env.SOLACE_E2E_API_HOST }}-${{ github.workspace }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', '.cargo/**', 'rust-toolchain.toml', 'apps/backend/**', 'crates/**', 'xtask/**', 'packages/calendar-ics/src/windows-zones.json', '.github/workflows/native-e2e-harness.yml') }}
+      - if: steps.binary.outputs.cache-hit != 'true'
+        run: rustup toolchain install --profile minimal
+      - uses: chainguard-actions/Swatinem-rust-cache@b83da835517599f3f42d100dde7195b7edfb9e30 # v2.9.3
+        if: steps.binary.outputs.cache-hit != 'true'
+        with:
+          shared-key: native-e2e-${{ runner.os }}
+          cache-on-failure: "true"
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+      - if: steps.binary.outputs.cache-hit != 'true'
+        run: cargo build -p xtask
+      - uses: chainguard-actions/actions-cache/save@46c2783c2418d3de33490be27a0d86c6268bc4fd # v6.1.0
+        if: steps.binary.outputs.cache-hit != 'true'
+        with:
+          path: target/debug/xtask
+          key: ${{ steps.binary.outputs.cache-primary-key }}
+      - uses: chainguard-actions/actions-upload-artifact@c91615377dcc230c6b156542d25044f9b8d80dd8 # v7.0.2
+        with:
+          name: native-e2e-harness-${{ inputs.platform }}
+          path: target/debug/xtask
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1

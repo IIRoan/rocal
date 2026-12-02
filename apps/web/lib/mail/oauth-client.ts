@@ -1,5 +1,6 @@
 import type { MailOAuthConfig } from "./types";
 import { createMailAccessTokenManager } from "@workspace/calendar-client";
+import { encryptionProtocolHeaders } from "@workspace/calendar-core";
 
 type StoredMailOAuthTokens = {
   accessToken: string;
@@ -53,6 +54,7 @@ async function fetchMailTokenFromServer(
   const response = await fetch(mailTokenEndpoint, {
     method: "GET",
     credentials: "include",
+    headers: encryptionProtocolHeaders(),
   });
   const payload: unknown = await response.json().catch(() => null);
   if (!response.ok || payload === null) {

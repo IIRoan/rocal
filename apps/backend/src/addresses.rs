@@ -124,15 +124,15 @@ mod tests {
             Some("solace.test")
         ));
         assert!(!is_reserved_system_email("security@example.com", None));
-        assert!(!is_reserved_system_email("roan@solace.onl", None));
+        assert!(!is_reserved_system_email("avery@solace.onl", None));
         assert!(is_reserved_system_email("Ops <no.reply@solace.onl>", None));
     }
 
     #[test]
     fn addresses_parse_and_validate_like_calendar_core() {
         assert_eq!(
-            parse_recipient(" Roan <Roan@Example.com> "),
-            "roan@example.com"
+            parse_recipient(" Avery <Avery@Example.com> "),
+            "avery@example.com"
         );
         assert!(is_valid("a@b.co") && is_valid("a@b.c.d"));
         assert!(!is_valid("a@b") && !is_valid("a b@c.d") && !is_valid("@c.d"));

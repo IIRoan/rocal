@@ -19,6 +19,7 @@ pub struct Recorded {
     pub authorization: Option<String>,
     pub gate: Option<String>,
     pub content_type: Option<String>,
+    pub apns_expiration: Option<String>,
     pub body: String,
 }
 
@@ -176,6 +177,7 @@ async fn answer(
         authorization: header("authorization"),
         gate: header(GATE_HEADER),
         content_type: header("content-type"),
+        apns_expiration: header("apns-expiration"),
         body: String::from_utf8_lossy(&body).into_owned(),
     };
     shared.requests.lock().unwrap().push(recorded.clone());

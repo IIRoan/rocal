@@ -26,7 +26,7 @@ appId: ${APP_ID}
     file: conversation-body.yaml
     env:
       BODY_TEXT: Maestro online recovery reply
-      SIGNATURE_LABEL: Signed with your local key
+      SIGNATURE_LABEL: "PGP encrypted: signed with your local key"
       CHECK_QUOTE: "true"
       OPEN_TIMEOUT_MS: 60000
 - takeScreenshot: ${SCREENSHOT_DIR}/mail-recovered-without-restart

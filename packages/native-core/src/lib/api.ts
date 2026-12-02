@@ -7,6 +7,7 @@ import {
   NoopE2eeProvider,
 } from "@workspace/calendar-client";
 import * as Linking from "expo-linking";
+import { encryptionProtocolHeaders } from "@workspace/calendar-core";
 import { createLogger } from "@workspace/logger";
 import { API_BASE_URL, APP_SCHEME } from "./constants";
 import {
@@ -32,6 +33,7 @@ export function getAuthHeaders(): Record<string, string> {
   const expoOrigin = getNativeExpoOrigin();
 
   return {
+    ...encryptionProtocolHeaders(),
     ...(cookie ? { cookie } : {}),
     ...(expoOrigin ? { "expo-origin": expoOrigin } : {}),
     "x-skip-oauth-proxy": "true",
@@ -49,6 +51,7 @@ export async function getAuthHeadersAsync(): Promise<Record<string, string>> {
   const expoOrigin = getNativeExpoOrigin();
 
   return {
+    ...encryptionProtocolHeaders(),
     ...(cookie ? { cookie } : {}),
     ...(expoOrigin ? { "expo-origin": expoOrigin } : {}),
     "x-skip-oauth-proxy": "true",

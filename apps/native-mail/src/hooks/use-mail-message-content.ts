@@ -37,8 +37,8 @@ export function useMailMessageContent(messageId: string) {
   const isEncrypted = encryption !== "plain";
 
   const {
-    data: decryptResult,
-    isSuccess: isDecryptSuccess,
+    data: cachedDecryptResult,
+    isSuccess: isFreshDecryptSuccess,
     isLoading: isDecryptLoading,
     isFetching: isDecryptFetching,
     error: decryptQueryError,
@@ -55,6 +55,20 @@ export function useMailMessageContent(messageId: string) {
       return decryptEncryptedMessage(runtime, message);
     },
   });
+
+  const hasCompleteCachedBody = Boolean(
+    cachedDecryptResult && !cachedDecryptResult.offlinePreviewOnly,
+  );
+  const decryptResult: MailDecryptResult | undefined =
+    MAIL_KEY_CONTINUITY_ENABLED &&
+    cachedDecryptResult &&
+    (isDecryptFetching || decryptQueryError)
+      ? {
+          ...cachedDecryptResult,
+          senderKeyTrustState: { kind: "unavailable", reason: "history" },
+        }
+      : cachedDecryptResult;
+  const isDecryptSuccess = isFreshDecryptSuccess || hasCompleteCachedBody;
 
   const selectedDecryptedPreview = decryptResult
     ? { text: decryptResult.plaintext, html: decryptResult.html }
@@ -74,8 +88,12 @@ export function useMailMessageContent(messageId: string) {
       decryptResult?.plaintext ?? (isEncrypted ? null : (bodies?.text ?? null)),
     truncated: decryptResult?.truncated,
   });
-  const isDecrypting = isEncrypted && (isDecryptLoading || isDecryptFetching);
-  const decryptError = isEncrypted ? decryptQueryError : null;
+  const isDecrypting =
+    isEncrypted &&
+    !hasCompleteCachedBody &&
+    (isDecryptLoading || isDecryptFetching);
+  const decryptError =
+    isEncrypted && !hasCompleteCachedBody ? decryptQueryError : null;
   const rawHtmlSource = limitMailDisplayContent({
     html: decryptResult?.html ?? bodies?.html ?? null,
   }).html;

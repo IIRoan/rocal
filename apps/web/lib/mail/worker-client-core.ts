@@ -1,3 +1,8 @@
+import type {
+  RekeyedMailKeys,
+  RotatableMailVault,
+} from "@workspace/calendar-core/mail-key-rotation";
+import type { MailTrustInspectedKey } from "@workspace/calendar-core";
 import type { GenerateKeyPairResult, MailDecryptResult } from "./types";
 
 type WorkerMessage = {
@@ -158,6 +163,7 @@ export class MailCryptoWorkerClient {
     name: string;
     email: string;
     privateKeyPassphrase: string;
+    postQuantum?: boolean;
   }): Promise<GenerateKeyPairResult> {
     return this.call<GenerateKeyPairResult>("GENERATE_PGP_KEYPAIR", input);
   }
@@ -166,6 +172,7 @@ export class MailCryptoWorkerClient {
     privateKeyArmored: string;
     privateKeyPassphrase: string;
     publicKeyArmored: string;
+    previousPrivateKeysArmored?: string[];
     ownAddresses?: readonly string[];
     ownerUserId?: string;
   }): Promise<{ fingerprint: string }> {
@@ -183,9 +190,14 @@ export class MailCryptoWorkerClient {
     return result;
   }
 
-  async inspectPublicKey(input: { armoredKey: string; knownArmoredKey?: string; forEncryption: boolean }): Promise<{ fingerprint: string; publicKeyArmored: string }> {
+  async inspectPublicKey(input: {
+    armoredKey: string;
+    knownArmoredKey?: string;
+    forEncryption: boolean;
+    certifiedAddress?: string;
+  }): Promise<MailTrustInspectedKey> {
     const generation = this.vaultGeneration;
-    const result = await this.call<{ fingerprint: string; publicKeyArmored: string }>("INSPECT_PUBLIC_KEY", input);
+    const result = await this.call<MailTrustInspectedKey>("INSPECT_PUBLIC_KEY", input);
     if (generation !== this.vaultGeneration) throw new Error("Mail encryption session changed.");
     return result;
   }
@@ -203,6 +215,7 @@ export class MailCryptoWorkerClient {
     /** The From address an attached signing key must name. */
     senderEmail?: string;
     senderPublicKeyArmored?: string;
+    senderIsSelf?: boolean;
     expectedVaultFingerprint?: string;
     /** A draft about to be edited keeps its whole HTML instead of the read limit. */
     editable?: boolean;
@@ -248,5 +261,18 @@ export class MailCryptoWorkerClient {
     kdfParams: import("./types").MailVaultKdfParams;
   }): Promise<{ keyB64: string }> {
     return this.call<{ keyB64: string }>("DERIVE_VAULT_KEY", input);
+  }
+
+  supportsPostQuantumMailKeys(): Promise<boolean> {
+    return this.call<boolean>("SUPPORTS_PQ_MAIL_KEYS");
+  }
+
+  rekeyMailVault(input: {
+    vault: RotatableMailVault;
+    passphrase: string;
+    newPassphrase: string;
+    userIDs: { name: string; email: string }[];
+  }): Promise<RekeyedMailKeys> {
+    return this.call<RekeyedMailKeys>("REKEY_MAIL_VAULT", input);
   }
 }

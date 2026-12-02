@@ -1,5 +1,6 @@
 import { expect, it, jest } from "@jest/globals";
 import {
+  MAIL_TRUST_MAX_PREVIOUS_KEYS,
   MAIL_TRUST_MAX_RECORDS,
   MailTrustBlockedError,
   normalizeMailTrustAddress,
@@ -156,7 +157,6 @@ it("keeps sender continuity notices separate from historical cryptographic signa
     typeof import("../encryption-notices")
   >("../encryption-notices");
   for (const state of [
-    { kind: "unpinned" },
     { kind: "missing" },
     { kind: "rollback" },
     { kind: "update_required" },
@@ -200,4 +200,69 @@ it("describes a failed signature against the retained key honestly when the dire
       newFingerprint: "B".repeat(40),
     }),
   ).toBe("Signature does not match saved key");
+});
+
+it("reads version 1 pins saved before key history existed, and starts their history on the next approved change", () => {
+  const saved = parseMailTrustState({
+    version: 1,
+    revision: 1,
+    pins: [
+      {
+        email: "alice@solace.test",
+        ...first,
+        revision: 1,
+        firstSeen: now,
+      },
+    ],
+  });
+  expect(saved.pins[0]?.previous).toBeUndefined();
+  const changed = observeMailTrustKey(
+    saved,
+    "alice@solace.test",
+    second,
+    now,
+    first.fingerprint,
+  );
+  expect(changed.pins[0]).toMatchObject({
+    ...second,
+    revision: 2,
+    previous: [first],
+  });
+  const back = observeMailTrustKey(
+    changed,
+    "alice@solace.test",
+    first,
+    now,
+    second.fingerprint,
+  );
+  expect(back.pins[0]?.previous).toEqual([second]);
+});
+
+it("keeps a bounded key history and rejects history entries it does not know", () => {
+  let state = observeMailTrustKey(empty, "alice@solace.test", first, now);
+  let current = first;
+  for (let index = 0; index < MAIL_TRUST_MAX_PREVIOUS_KEYS + 3; index += 1) {
+    const next = {
+      fingerprint: index.toString(16).toUpperCase().padStart(40, "C"),
+      publicKeyArmored: `SYNTHETIC rotated key ${index}`,
+    };
+    state = observeMailTrustKey(
+      state,
+      "alice@solace.test",
+      next,
+      now,
+      current.fingerprint,
+    );
+    current = next;
+  }
+  expect(state.pins[0]?.previous).toHaveLength(MAIL_TRUST_MAX_PREVIOUS_KEYS);
+  const [pin] = state.pins;
+  if (!pin) throw new Error("No pin.");
+  for (const previous of [
+    { ...first, note: "unknown" },
+    { ...first, publicKeyArmored: "x".repeat(16_385) },
+  ])
+    expect(() =>
+      parseMailTrustState({ ...state, pins: [{ ...pin, previous: [previous] }] }),
+    ).toThrow(MailTrustBlockedError);
 });

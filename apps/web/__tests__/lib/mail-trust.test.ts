@@ -4,6 +4,7 @@ import {
 } from "@workspace/calendar-core/mail-mime-limits";
 import {
   afterAll,
+  afterEach,
   beforeAll,
   beforeEach,
   expect,
@@ -98,6 +99,9 @@ import {
 } from "@/lib/mail/mail-sender-verification";
 
 const fixtures = loadStalwart110MailFixtures();
+const mockNetwork = jest
+  .spyOn(globalThis, "fetch")
+  .mockRejectedValue(new Error("Mail trust fixtures must never reach the network."));
 const originalSelf = Object.getOwnPropertyDescriptor(globalThis, "self");
 const owners = new Map<number, InProcessWorker>();
 const scope: {
@@ -161,6 +165,7 @@ beforeAll(async () => {
   await import("@/workers/mail-crypto.worker");
 });
 beforeEach(async () => {
+  mockNetwork.mockClear();
   clearActiveE2eeSession();
   mockCiphertext = null;
   mockAnchor = null;
@@ -202,7 +207,11 @@ beforeEach(async () => {
     fingerprint: fixtures.keyFor("unrelated").fingerprint,
   });
 });
+afterEach(() => {
+  expect(mockNetwork).not.toHaveBeenCalled();
+});
 afterAll(async () => {
+  mockNetwork.mockRestore();
   queries.clear();
   await mockClient.clear();
   clearActiveE2eeSession();
@@ -233,8 +242,10 @@ it("verifies received mail with the retained pin despite directory substitution 
     internalDomain: "mime-probe-6e3bc9.solace.test",
     context: context(),
   });
-  expect(unseen).toBeUndefined();
-  expect(mockDirectory).not.toHaveBeenCalled();
+  expect(
+    unseen && (await openpgp.readKey({ armoredKey: unseen })).getFingerprint(),
+  ).toBe(sender.fingerprint.toLowerCase());
+  expect(mockDirectory).toHaveBeenCalledTimes(1);
   expect(mockWrite).not.toHaveBeenCalled();
   await resolveTrustedMailRecipient(sender.email, context());
   mockDirectory.mockClear();
@@ -359,6 +370,7 @@ function mailbox(): ActiveMailboxState {
     email: key.email,
     accountEncryptedAtRest: true,
     mailServerPolicy: resolveMailServerPolicy({}),
+    storedVault: { vaultVersion: 1, encryptedVaultB64: "synthetic", kdf: "argon2id", kdfParams: { saltB64: "synthetic", memoryKiB: 8, iterations: 1, parallelism: 1 } },
     unlockedVault: {
       userId: "synthetic-user",
       email: key.email,

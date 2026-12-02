@@ -293,6 +293,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/e2ee/migrate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Commits a new account-key generation over the legacy envelope the client opened. */
+        put: operations["migrateE2eeAccountKeys"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/e2ee/migration": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The caller's completed migration state; no account identifiers or content are returned. */
+        get: operations["getEncryptionMigrationStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/e2ee/password": {
         parameters: {
             query?: never;
@@ -756,6 +790,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/mail/account/append-encryption/disable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Turns off Stalwart's encrypt-on-append for the caller's mailbox, keeping its current key; serialized with key rotation. */
+        post: operations["disableMailAppendEncryption"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/mail/account/bootstrap": {
         parameters: {
             query?: never;
@@ -767,6 +818,23 @@ export interface paths {
         put?: never;
         /** Provisions the caller's mailbox with the client-made OpenPGP key, encryption at rest and the sealed vault backup. */
         post: operations["bootstrapMailAccount"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/mail/account/key-rotation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Stores the vault holding the caller's new post-quantum key, then makes that key the mailbox's encryption key; a retry resumes. */
+        post: operations["rotateMailKey"];
         delete?: never;
         options?: never;
         head?: never;
@@ -992,6 +1060,38 @@ export interface paths {
         post?: never;
         /** Deletes one of the caller's tokens, or every device without one. */
         delete: operations["unregisterPushDevice"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/push/mail-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["getMailNotificationPreview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/push/mail-preview-authorization": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["authorizeMailNotificationPreview"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -1529,6 +1629,7 @@ export interface components {
             /** @description Always true; shipped native binaries reject a bootstrap without it. */
             enabled: boolean;
             passwordEnvelope: components["schemas"]["PasswordEnvelope"] | null;
+            recoveryKitRequired?: boolean;
         };
         EditRecurringRequest: {
             /** @description `this_only`, `this_and_future` or `all`. */
@@ -1651,6 +1752,15 @@ export interface components {
             timezone: string | null;
             title: string;
             updatedAt: components["schemas"]["Timestamp"];
+        };
+        /** @description Migration progress derived from committed key generations and activated mailbox encryption. */
+        EncryptionMigrationStatus: {
+            /** Format: int32 */
+            accountKeyVersion: number;
+            /** Format: int32 */
+            mailKeyVersion: number;
+            mailRequired: boolean;
+            migrated: boolean;
         };
         /** @description What the caller's account still stores in an older form, which the client re-seals in the background after unlock. */
         EncryptionUpgrades: {
@@ -1997,6 +2107,8 @@ export interface components {
         MailAccountStatus: {
             displayName: string | null;
             email: string;
+            /** @description The directory key's fingerprint, which a client compares with its vault to finish an interrupted key rotation. */
+            fingerprint?: string | null;
             mailboxApproved: boolean;
             provisioned: boolean;
         };
@@ -2063,6 +2175,29 @@ export interface components {
             status: string;
             /** Format: int32 */
             upstreamStatus: number;
+        };
+        /** @description `POST /api/mail/account/key-rotation`: the replacement key and the vault that already holds it with the earlier keys. */
+        MailKeyRotationRequest: {
+            createdAt: string;
+            encryptedVaultB64: string;
+            /** @description The stored vault this rotation replaces; a retry may send the vault it already stored. */
+            expectedEncryptedVaultB64: string;
+            fingerprint: string;
+            kdf: string;
+            kdfParams: components["schemas"]["MailVaultKdfParams"];
+            publicKeyArmored: string;
+            /** Format: int32 */
+            vaultVersion: number;
+            wrapAlgorithm: string;
+            wrappedSecret: string;
+        };
+        MailNotificationPreview: {
+            preview: string | null;
+            sender: string | null;
+            subject: string | null;
+        };
+        MailNotificationPreviewRequest: {
+            notificationJobId: string;
         };
         MailOAuthConfig: {
             mailTokenEndpoint: string;
@@ -2154,6 +2289,8 @@ export interface components {
         /** @description `PUT /api/mail/account/vault-backup`; an omitted or null seal keeps the stored one. */
         MailVaultBackupRequest: {
             encryptedVaultB64: string;
+            /** @description The stored vault this write replaces; required once the stored vault is version 2. */
+            expectedEncryptedVaultB64?: string;
             kdf: string;
             kdfParams: components["schemas"]["MailVaultKdfParams"];
             /** Format: int32 */
@@ -2176,6 +2313,12 @@ export interface components {
         MeResponse: {
             user: components["schemas"]["AuthUser"] | null;
         };
+        /** @description An unlocked client replaces a legacy root only over the password envelope it actually opened. */
+        MigrateAccountKeysRequest: {
+            expectedKdfSalt: string;
+            expectedWrappedAccountKey: string;
+            passwordEnvelope: components["schemas"]["PasswordEnvelopeRequest"];
+        };
         NotificationDeleteData: {
             /** Format: int64 */
             deletedCount: number;
@@ -2192,6 +2335,13 @@ export interface components {
             success: boolean;
         };
         NotificationId: string;
+        NotificationPreviewAuthorization: {
+            expiresAt: components["schemas"]["Timestamp"];
+            token: string;
+        };
+        NotificationPreviewAuthorizationRequest: {
+            token: string;
+        };
         NotificationSetting: {
             /** @description `minutes_before` sealed under the notification key, so a push shows the start time without carrying it; omitted keeps a stored one. */
             encryptedLead?: string | null;
@@ -2285,6 +2435,9 @@ export interface components {
             wrappedSearchKey: string;
         };
         PasswordEnvelopeRequest: {
+            createOnly?: boolean;
+            /** @description The current derived ak1 auth key for initial enrollment or key migration; never persisted or returned. */
+            enrollmentAuthKey?: string;
             kdfAlgorithm?: string;
             /** Format: int32 */
             kdfIterations?: number;
@@ -2410,6 +2563,7 @@ export interface components {
         RecoveryKitStatus: {
             createdAt?: components["schemas"]["Timestamp"];
             exists: boolean;
+            requiresRenewal?: boolean;
         };
         /** @description Proves the recovery key for an email, before the client unwraps the account keys. */
         RecoveryStartRequest: {
@@ -3377,6 +3531,48 @@ export interface operations {
             };
         };
     };
+    migrateE2eeAccountKeys: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MigrateAccountKeysRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PasswordEnvelope"];
+                };
+            };
+        };
+    };
+    getEncryptionMigrationStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EncryptionMigrationStatus"];
+                };
+            };
+        };
+    };
     putE2eePassword: {
         parameters: {
             query?: never;
@@ -4259,6 +4455,25 @@ export interface operations {
             };
         };
     };
+    disableMailAppendEncryption: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SuccessMessage"];
+                };
+            };
+        };
+    };
     bootstrapMailAccount: {
         parameters: {
             query?: never;
@@ -4269,6 +4484,29 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["MailBootstrapRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailSignup"];
+                };
+            };
+        };
+    };
+    rotateMailKey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MailKeyRotationRequest"];
             };
         };
         responses: {
@@ -4720,6 +4958,52 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PushDeviceUnregistration"];
+                };
+            };
+        };
+    };
+    getMailNotificationPreview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MailNotificationPreviewRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailNotificationPreview"];
+                };
+            };
+        };
+    };
+    authorizeMailNotificationPreview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NotificationPreviewAuthorizationRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationPreviewAuthorization"];
                 };
             };
         };

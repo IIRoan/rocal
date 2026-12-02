@@ -102,8 +102,8 @@ describe("AccountSettings", () => {
           handleReset={() => {}}
           deletingAccount={false}
           handleDeleteAccount={handleDeleteAccount}
-          accountName="Roan"
-          accountEmail="roan@example.com"
+          accountName="Avery"
+          accountEmail="avery@example.com"
           accountImage={null}
           sessionLoading={false}
           changingPassword={false}
@@ -113,8 +113,8 @@ describe("AccountSettings", () => {
       await Promise.resolve();
     });
 
-    expect(container.textContent).toContain("Roan");
-    expect(container.textContent).toContain("roan@example.com");
+    expect(container.textContent).toContain("Avery");
+    expect(container.textContent).toContain("avery@example.com");
     expect(container.textContent).toContain("Change Password");
 
     const openDeleteButton = Array.from(
@@ -150,12 +150,12 @@ describe("AccountSettings", () => {
     const errorId = emailInput?.getAttribute("aria-describedby");
     expect(errorId).toBeTruthy();
     expect(document.getElementById(errorId ?? "")?.textContent).toBe(
-      "That doesn’t match. Type roan@example.com to delete your account.",
+      "That doesn’t match. Type avery@example.com to delete your account.",
     );
     expect(document.activeElement).toBe(emailInput);
 
     await act(async () => {
-      setInputValue(emailInput as HTMLInputElement, "  ROAN@Example.com ");
+      setInputValue(emailInput as HTMLInputElement, "  AVERY@Example.com ");
       await Promise.resolve();
     });
     expect(emailInput?.hasAttribute("aria-invalid")).toBe(false);
@@ -180,8 +180,8 @@ describe("AccountSettings", () => {
           handleReset={() => {}}
           deletingAccount={false}
           handleDeleteAccount={() => {}}
-          accountName="Roan"
-          accountEmail="roan@example.com"
+          accountName="Avery"
+          accountEmail="avery@example.com"
           accountImage={accountImage}
           sessionLoading={false}
           changingPassword={false}
@@ -243,8 +243,8 @@ describe("AccountSettings", () => {
           handleReset={() => {}}
           deletingAccount={false}
           handleDeleteAccount={() => {}}
-          accountName="Roan"
-          accountEmail="roan@example.com"
+          accountName="Avery"
+          accountEmail="avery@example.com"
           sessionLoading={false}
           changingPassword={false}
           handleChangePassword={async () => {}}
@@ -271,8 +271,8 @@ describe("AccountSettings", () => {
           handleReset={() => {}}
           deletingAccount={false}
           handleDeleteAccount={() => {}}
-          accountName="Roan"
-          accountEmail="roan@example.com"
+          accountName="Avery"
+          accountEmail="avery@example.com"
           sessionLoading={false}
           changingPassword={false}
           handleChangePassword={handleChangePassword}
@@ -327,8 +327,8 @@ describe("AccountSettings", () => {
           handleReset={() => {}}
           deletingAccount={false}
           handleDeleteAccount={() => {}}
-          accountName="Roan"
-          accountEmail="roan@example.com"
+          accountName="Avery"
+          accountEmail="avery@example.com"
           sessionLoading={false}
           hasPasswordAccount={false}
           changingPassword={false}

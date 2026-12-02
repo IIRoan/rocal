@@ -97,7 +97,7 @@ describe("drafts and Sent copies sealed to the account key", () => {
     const [[, emailSet]] = buildDraftMethodCalls({
       draftsMailboxId: "drafts",
       fromEmail: "alice@solace.onl",
-      to: ["friend@gmail.com"],
+      to: ["friend@example.com"],
       subject: "Plans",
       ciphertext,
     });

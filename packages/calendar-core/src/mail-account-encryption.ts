@@ -28,21 +28,8 @@ export function isMailAccountEncryptedAtRest(settings: unknown): boolean {
   return encryption["@type"] === "Enabled";
 }
 
-export function disabledAppendEncryption(settings: unknown): MailAccountEncryption | null {
+/** Whether Stalwart still encrypts submissions on append; the API turns it off under the key-rotation lock. */
+export function encryptsOnAppend(settings: unknown): boolean {
   const encryption = parseMailAccountEncryption(settings);
-  if (encryption["@type"] === "Disabled" || !encryption.encryptOnAppend) {
-    return null;
-  }
-  return { ...encryption, encryptOnAppend: false };
-}
-
-export function assertMailEncryptionUpdate(result: unknown): void {
-  const update = z.object({
-    updated: z.record(z.string(), z.unknown()).optional(),
-    notUpdated: z.record(z.string(), z.unknown()).optional(),
-  }).safeParse(result);
-  if (!update.success || update.data.notUpdated?.singleton !== undefined
-    || !Object.prototype.hasOwnProperty.call(update.data.updated ?? {}, "singleton")) {
-    throw new Error("Mail server did not confirm the encryption settings update.");
-  }
+  return encryption["@type"] === "Enabled" && encryption.encryptOnAppend;
 }

@@ -66,6 +66,7 @@ export async function decryptMessageForCompose(
     armoredMessage,
     senderEmail: input.message.from?.[0]?.email ?? undefined,
     senderPublicKeyArmored: verification.senderPublicKeyArmored,
+    senderIsSelf: verification.senderKeyTrustState?.kind === "self",
     expectedVaultFingerprint: verificationContext.fingerprint,
     editable: input.editable,
   });

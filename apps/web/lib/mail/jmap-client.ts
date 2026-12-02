@@ -5,6 +5,7 @@ import type {
   JmapMailbox,
   JmapSession,
 } from "./types";
+import { mailDemoApiService } from "./api-service";
 import {
   buildBearerAuthHeader,
   getSubmissionAccountId,
@@ -38,6 +39,7 @@ import {
   AUTH_RESULTS_JMAP_PROPERTY,
   LIST_UNSUBSCRIBE_POST_JMAP_PROPERTY,
   SIMPLELOGIN_JMAP_PROPERTIES,
+  encryptionProtocolHeaders,
   type MailboxNameCipher,
 } from "@workspace/calendar-core";
 import { sanitizeContext } from "@workspace/calendar-core/report-redaction";
@@ -85,9 +87,13 @@ type JmapClientBearerAuthInput = {
 };
 
 function defaultFetcher(input: string, init?: RequestInit): Promise<Response> {
+  const headers = new Headers(init?.headers);
+  for (const [name, value] of Object.entries(encryptionProtocolHeaders()))
+    headers.set(name, value);
   // repo-rules-allow client-api-boundary: JMAP protocol transport to the mail server, not a Solace API route.
   return globalThis.fetch(input, {
     ...init,
+    headers,
     credentials: init?.credentials ?? "include",
   });
 }
@@ -217,6 +223,10 @@ export class StalwartJmapClient extends JmapMailClient {
     return this.mailServerPolicy
       ? resolveMailboxMessagesPageSize(this.mailServerPolicy, 25)
       : 25;
+  }
+
+  protected disableAppendEncryptionOnServer(): Promise<unknown> {
+    return mailDemoApiService.disableAppendEncryption();
   }
 
   private getUploadTtlMs(): number {

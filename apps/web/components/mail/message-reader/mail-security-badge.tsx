@@ -12,6 +12,7 @@ import {
 import { DropdownPanel } from "@workspace/ui/solace";
 import { Button } from "@workspace/ui/components/ui/button";
 import { cn } from "@workspace/ui/lib/utils";
+import { toast } from "@workspace/ui/lib/toast";
 
 export function MailSecurityBadge(
   props: MailSecurityNoticeInput & {
@@ -21,10 +22,19 @@ export function MailSecurityBadge(
   const meta = getMailSecurityNotice(props);
   const readingLimit = props.readState === "read_limit";
   const warning = meta.tone === "warning";
-  const signature = props.readState === "decrypted" ? props.signatureVerificationState : undefined;
+  const signature =
+    props.readState === "decrypted"
+      ? props.signatureVerificationState
+      : undefined;
   const signed = signature === "verified" || signature === "attached_key";
   if (!warning && !readingLimit && !signed) return null;
-  const Icon = readingLimit ? Info : warning ? ShieldAlert : signature === "verified" ? ShieldCheck : Shield;
+  const Icon = readingLimit
+    ? Info
+    : warning
+      ? ShieldAlert
+      : signature === "verified"
+        ? ShieldCheck
+        : Shield;
 
   return (
     <DropdownPanel
@@ -83,34 +93,25 @@ function SenderKeyReviewAction({
   state?: MailSenderKeyTrustState;
 }) {
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
   if (!MAIL_KEY_CONTINUITY_ENABLED || !email || state?.kind !== "key_changed")
     return null;
   const review = () => {
     setBusy(true);
-    setNotice(null);
     void reviewCurrentMailSenderKey(email)
       .then(() => {
         setBusy(false);
-        setNotice("Reopen this message to check its sender key again.");
+        toast.info("Reopen this message to check its sender key again.");
       })
       .catch(() => {
         setBusy(false);
-        setNotice(
+        toast.error(
           "The sender key could not be reviewed. Saved keys were kept.",
         );
       });
   };
   return (
-    <>
-      <Button variant="outline" disabled={busy} onClick={review}>
-        Review sender key
-      </Button>
-      {notice ? (
-        <p role="status" className="text-xs text-muted-foreground">
-          {notice}
-        </p>
-      ) : null}
-    </>
+    <Button variant="outline" disabled={busy} onClick={review}>
+      Review sender key
+    </Button>
   );
 }

@@ -65,7 +65,7 @@ export const commentRules: Rule[] = [
     examples: {
       path: "apps/notifications/internal/push/push.go",
       bad: ["package push\n// TODO handle retries\n", "package push\n/* FIXME: flaky */\n"],
-      good: ["package push\n// TODO(roan): handle retries\n", "package push\n// FIXME see #412\n", 'package push\nvar s = "// TODO in a string"\n'],
+      good: ["package push\n// TODO(owner): handle retries\n", "package push\n// FIXME see #412\n", 'package push\nvar s = "// TODO in a string"\n'],
     },
   },
 ];

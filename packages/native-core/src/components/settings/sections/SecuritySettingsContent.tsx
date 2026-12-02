@@ -1,5 +1,11 @@
 import { APP_SCHEME, CALENDAR_SCHEME } from "../../../lib/constants";
-import React, { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   Alert,
   Platform,
@@ -10,6 +16,7 @@ import {
 import { Feather } from "@expo/vector-icons";
 import { format } from "date-fns";
 import type { Passkey as AuthPasskey } from "@better-auth/passkey/client";
+import type { ApiResponse } from "@workspace/calendar-client";
 import {
   EVENT_ENCRYPTION_HINT,
   MAIL_ENCRYPTION_HINT,
@@ -42,8 +49,20 @@ import { useAuth } from "../../../providers/AuthProvider";
 import { useTheme } from "../../../providers/ThemeProvider";
 import { useToast } from "../../../providers/ToastProvider";
 
+function recoveryKitDetail(status: ApiResponse<"RecoveryKitStatus"> | undefined) {
+  if (status?.requiresRenewal) return "Create a new kit after upgrading encryption";
+  if (status?.exists && status.createdAt) {
+    return `Created ${format(new Date(status.createdAt), "MMM d, yyyy")}`;
+  }
+  return "Not set up";
+}
+
 /** `children` are app-specific sections, shown after Encryption. */
-export function SecuritySettingsContent({ children }: { children?: ReactNode }) {
+export function SecuritySettingsContent({
+  children,
+}: {
+  children?: ReactNode;
+}) {
   const { theme } = useTheme();
   const skin = useMailSkin();
   const styles = useMemo(() => createStyles(skin), [skin]);
@@ -156,7 +175,11 @@ export function SecuritySettingsContent({ children }: { children?: ReactNode }) 
       <SheetScroll>
         <SheetSection
           title="Encryption"
-          footer={APP_SCHEME === CALENDAR_SCHEME ? EVENT_ENCRYPTION_HINT : MAIL_ENCRYPTION_HINT}
+          footer={
+            APP_SCHEME === CALENDAR_SCHEME
+              ? EVENT_ENCRYPTION_HINT
+              : MAIL_ENCRYPTION_HINT
+          }
         >
           <SheetGroup>
             <SheetSwitchItem
@@ -190,11 +213,7 @@ export function SecuritySettingsContent({ children }: { children?: ReactNode }) 
               key="recovery-kit"
               icon="life-buoy"
               label="Recovery kit"
-              detail={
-                recoveryKit?.exists && recoveryKit.createdAt
-                  ? `Created ${format(new Date(recoveryKit.createdAt), "MMM d, yyyy")}`
-                  : "Not set up"
-              }
+              detail={recoveryKitDetail(recoveryKit)}
               onPress={() => setIsEditingRecoveryKit(true)}
               accessibilityState={{ expanded: isEditingRecoveryKit }}
             />
@@ -238,7 +257,11 @@ export function SecuritySettingsContent({ children }: { children?: ReactNode }) 
                       accessibilityRole="button"
                       accessibilityLabel={`Delete ${passkey.name || "passkey"}`}
                     >
-                      <Feather name="trash-2" size={16} color={theme.colors.destructive} />
+                      <Feather
+                        name="trash-2"
+                        size={16}
+                        color={theme.colors.destructive}
+                      />
                     </Pressable>
                   }
                 />

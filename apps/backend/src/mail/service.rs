@@ -255,7 +255,7 @@ async fn issue_access_token(
     })
 }
 
-async fn ensure_bridge_password(
+pub(super) async fn ensure_bridge_password(
     state: &AppState,
     admin: &Admin<'_>,
     account_id: &str,
@@ -283,7 +283,7 @@ async fn ensure_bridge_password(
     Ok(())
 }
 
-fn upstream(error: AdminError) -> AppError {
+pub(super) fn upstream(error: AdminError) -> AppError {
     unavailable(error.to_string())
 }
 
@@ -299,6 +299,9 @@ pub async fn status(state: &AppState, user: &RouteUser) -> Result<MailAccountSta
     let mailbox = find_or_attach(state, &user.id, &email).await?;
     Ok(MailAccountStatus {
         provisioned: mailbox.is_some(),
+        fingerprint: mailbox
+            .as_ref()
+            .map(|mailbox| mailbox.public_key_fingerprint.clone()),
         display_name: mailbox
             .as_ref()
             .and_then(|mailbox| mailbox.display_name.clone())
@@ -309,7 +312,7 @@ pub async fn status(state: &AppState, user: &RouteUser) -> Result<MailAccountSta
 }
 
 /// The caller's entry by owner, else an unowned entry with their address, which is linked to them.
-async fn find_or_attach(
+pub(super) async fn find_or_attach(
     state: &AppState,
     user_id: &str,
     email: &str,
@@ -359,6 +362,31 @@ async fn bootstrap_locked(
             "A vault secret sealed to your account key is required.",
             "wrappedSecret",
         ));
+    }
+    if super::rotation::is_post_quantum_key(&request.public_key_armored) {
+        if crate::e2ee::service::account_key_version(&state.db, &user.id).await? < 2 {
+            return Err(AppError::Conflict(
+                "Upgrade your account encryption key before your mail key.".into(),
+            ));
+        }
+        if request.vault_version != 2
+            || request
+                .wrap_algorithm
+                .as_ref()
+                .and_then(|value| value.as_deref())
+                != Some("e2ee-account-key-v2")
+        {
+            return Err(AppError::field(
+                "The mailbox key requires an upgraded encrypted vault.",
+                "wrapAlgorithm",
+            ));
+        }
+        if !super::rotation::is_usable_mail_key(&request.public_key_armored, &user.email) {
+            return Err(AppError::field(
+                "The mailbox key must be current, unrevoked and name your address.",
+                "publicKeyArmored",
+            ));
+        }
     }
     let address = mailbox_address(&user.email)?;
     let existing = find_or_attach(state, &user.id, &address.email).await?;
@@ -438,11 +466,18 @@ fn provisioning(
             "algorithm",
         ));
     }
-    let created_at = instant::parse_js_date(&request.created_at)
-        .and_then(instant::from_unix_millis)
-        .ok_or_else(|| {
-            AppError::field("Key creation time must be a valid ISO date.", "createdAt")
-        })?;
+    let algorithm = if super::rotation::is_post_quantum_key(&public_key_armored) {
+        super::rotation::POST_QUANTUM_KEY_ALGORITHM.to_owned()
+    } else {
+        algorithm
+    };
+    key_created_at(&request.created_at)?;
+    let created_at = super::rotation::key_created_at(&public_key_armored).ok_or_else(|| {
+        AppError::field(
+            "The submitted public key could not be parsed as OpenPGP.",
+            "publicKeyArmored",
+        )
+    })?;
     if encrypted_vault_b64.is_empty() {
         return Err(AppError::field(
             "An encrypted vault backup is required.",
@@ -466,8 +501,14 @@ fn provisioning(
     })
 }
 
+fn key_created_at(value: &str) -> Result<time::PrimitiveDateTime, AppError> {
+    instant::parse_js_date(value)
+        .and_then(instant::from_unix_millis)
+        .ok_or_else(|| AppError::field("Key creation time must be a valid ISO date.", "createdAt"))
+}
+
 /// `assertVaultParams` beyond the schema's numeric bounds, and the stored form of the vault.
-fn stored_vault(
+pub(super) fn stored_vault(
     vault_version: u32,
     encrypted_vault_b64: String,
     kdf: &str,
@@ -475,6 +516,12 @@ fn stored_vault(
     wrapped_secret: String,
     wrap_algorithm: Option<String>,
 ) -> Result<Vault, AppError> {
+    if vault_version >= 2 && wrap_algorithm.as_deref() != Some("e2ee-account-key-v2") {
+        return Err(AppError::field(
+            "The upgraded vault must stay sealed to your upgraded account key.",
+            "wrapAlgorithm",
+        ));
+    }
     let kdf = js_trim(kdf).to_lowercase();
     if kdf != "argon2id" {
         return Err(AppError::field(
@@ -505,13 +552,17 @@ fn stored_vault(
 
 /// The key's own fingerprint, which must match the one the client claims.
 fn verified_fingerprint(provisioning: &Provisioning) -> Result<String, AppError> {
-    let derived = fingerprint(&provisioning.public_key_armored).ok_or_else(|| {
+    verified_key_fingerprint(&provisioning.public_key_armored, &provisioning.fingerprint)
+}
+
+pub(super) fn verified_key_fingerprint(armored: &str, claimed: &str) -> Result<String, AppError> {
+    let derived = fingerprint(armored).ok_or_else(|| {
         AppError::field(
             "The submitted public key could not be parsed as OpenPGP.",
             "publicKeyArmored",
         )
     })?;
-    if derived != provisioning.fingerprint {
+    if derived != claimed {
         return Err(AppError::field(
             "The submitted public-key fingerprint does not match the uploaded key.",
             "fingerprint",
@@ -532,7 +583,7 @@ fn fingerprint(armored: &str) -> Option<String> {
     Some(hex::encode_upper(fingerprint.as_bytes()))
 }
 
-fn normalize_fingerprint(value: &str) -> String {
+pub(super) fn normalize_fingerprint(value: &str) -> String {
     value
         .chars()
         .filter(|c| !crate::http::zod::is_js_whitespace(*c))
@@ -845,6 +896,16 @@ async fn reconcile<C: sea_orm::ConnectionTrait>(
         );
         return Err(Persist::App(linked_elsewhere()));
     }
+    // A version 2 vault keeps the only copies of rotated keys; provisioning never replaces it.
+    if queries::vault(db, &existing.id)
+        .await?
+        .is_some_and(|vault| vault.vault_version >= 2)
+    {
+        return Err(Persist::App(AppError::Conflict(
+            "This mailbox needs operator recovery before its vault can be replaced. Contact support."
+                .into(),
+        )));
+    }
     if existing.email != address.email {
         tracing::warn!(
             user_id,
@@ -1115,6 +1176,7 @@ pub async fn put_vault_backup(
 ) -> Result<MailVaultBackup, AppError> {
     let missing =
         || AppError::NotFound("No encrypted vault backup was stored for that mailbox.".into());
+    let _lock = queries::acquire_provisioning_lock(state, &user.id).await?;
     let email = normalize_email_or_throw(&user.email)?;
     let mailbox = find_or_attach(state, &user.id, &email)
         .await?
@@ -1127,6 +1189,11 @@ pub async fn put_vault_backup(
         ));
     }
     let current = queries::vault(&state.db, &mailbox.id).await?;
+    check_vault_replacement(
+        current.as_ref(),
+        request.vault_version,
+        request.expected_encrypted_vault_b64.as_deref(),
+    )?;
     let Some(wrapped_secret) = optional_text(request.wrapped_secret.as_deref())
         .or_else(|| current.as_ref().map(|vault| vault.wrapped_secret.clone()))
     else {
@@ -1149,6 +1216,33 @@ pub async fn put_vault_backup(
     )?;
     let stored = queries::upsert_vault(&state.db, &mailbox.id, vault).await?;
     Ok(vault_record(mailbox.email, stored))
+}
+
+/// A version 2 vault holds keys older apps cannot open, so only a client that read it may replace it, and never with an older version.
+fn check_vault_replacement(
+    current: Option<&mail_vault_backup::Model>,
+    vault_version: u32,
+    expected: Option<&str>,
+) -> Result<(), AppError> {
+    let stored = current.map(|vault| vault.encrypted_vault_b64.as_str());
+    if let Some(expected) = expected.map(js_trim)
+        && stored != Some(expected)
+    {
+        return Err(vault_changed());
+    }
+    if current.is_some_and(|vault| vault.vault_version >= 2)
+        && (expected.is_none() || vault_version < 2)
+    {
+        return Err(AppError::Conflict(
+            "This mail vault was upgraded by a newer version of Solace. Update the app to change it."
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn vault_changed() -> AppError {
+    AppError::Conflict("The mail vault changed on another device. Reload it and try again.".into())
 }
 
 fn vault_record(email: String, vault: mail_vault_backup::Model) -> MailVaultBackup {
@@ -1245,7 +1339,7 @@ async fn delete_owned_mailbox_orphans(
 }
 
 /// `normalizeEmailOrThrow`: trimmed, lowercased, and a valid address by Zod's rule.
-fn normalize_email_or_throw(value: &str) -> Result<String, AppError> {
+pub(super) fn normalize_email_or_throw(value: &str) -> Result<String, AppError> {
     let email = addresses::normalize(value);
     if !addresses::is_zod_email(&email) {
         return Err(AppError::field(
@@ -1256,7 +1350,7 @@ fn normalize_email_or_throw(value: &str) -> Result<String, AppError> {
     Ok(email)
 }
 
-fn optional_text(value: Option<&str>) -> Option<String> {
+pub(super) fn optional_text(value: Option<&str>) -> Option<String> {
     value
         .map(js_trim)
         .filter(|text| !text.is_empty())

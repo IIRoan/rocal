@@ -602,7 +602,7 @@ describe("decrypted content in the snapshot", () => {
   });
 });
 
-it("restores historical signature facts without restoring a current pinned sender verdict", () => {
+it("rechecks restored sender history immediately while retaining the complete cached body", async () => {
   jest.replaceProperty(continuityFlag, "MAIL_KEY_CONTINUITY_ENABLED", true);
   const source = seededClient();
   source.setQueryData(
@@ -626,6 +626,34 @@ it("restores historical signature facts without restoring a current pinned sende
   expect(restored.getQueryData(QUERY_KEYS.mailDecrypted("a"))).toMatchObject({
     signatureVerificationState: "verified",
     senderKeyTrustState: { kind: "unavailable", reason: "history" },
+  });
+  expect(captureMailOfflineSnapshot(restored, { userId: "u1", emailState: "s1" })?.decrypted[0]?.partial).toBe(false);
+  const verify = jest.fn(async () => ({
+    plaintext: "Synthetic signed content",
+    hasVerifiedSignature: true,
+    signatureVerificationState: "verified",
+    senderKeyTrustState: { kind: "unpinned" },
+  }));
+  const result = await restored.fetchQuery({
+    queryKey: QUERY_KEYS.mailDecrypted("a"),
+    staleTime: 60_000,
+    queryFn: verify,
+  });
+  expect(verify).toHaveBeenCalledTimes(1);
+  expect(result.senderKeyTrustState.kind).toBe("unpinned");
+  await expect(restored.fetchQuery({
+    queryKey: QUERY_KEYS.mailDecrypted("a"),
+    staleTime: 0,
+    retry: false,
+    queryFn: async () => { throw new Error("Synthetic unavailable history"); },
+  })).rejects.toThrow("Synthetic unavailable history");
+  const recaptured = captureMailOfflineSnapshot(restored, { userId: "u1", emailState: "s1" });
+  expect(recaptured?.decrypted[0]).toMatchObject({
+    partial: false,
+    result: {
+      plaintext: "Synthetic signed content",
+      senderKeyTrustState: { kind: "unavailable", reason: "history" },
+    },
   });
 });
 
@@ -662,7 +690,7 @@ it.each([false, true])(
     const restored = new QueryClient();
     hydrateMailOfflineSnapshot(restored, snapshot);
     for (const [id, original, label] of [
-      ["foreign", foreign, "Signature verified"],
+      ["foreign", foreign, "Earlier signature check, key history unconfirmed"],
       ["own", own, "Signed with your local key"],
     ] as const) {
       const result = restored.getQueryData<MailDecryptResult>(

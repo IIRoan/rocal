@@ -16,6 +16,12 @@ function getPasskeyAssociatedDomain(origin) {
 function createNativeExpoConfig(app, environment = process.env) {
   const identity = settings.apps[app];
   if (!identity) throw new Error("Unknown native app configuration");
+  const runtimeOverride = environment.EAS_UPDATE_RUNTIME_VERSION?.trim();
+  if (runtimeOverride && runtimeOverride !== settings.version) {
+    throw new Error(
+      "Notification preview security requires a matching native runtime; publish older runtimes from their matching release checkout",
+    );
+  }
   const variant = environment.APP_VARIANT ?? "production";
   if (!["development", "preview", "production"].includes(variant)) {
     throw new Error("APP_VARIANT must be development, preview or production");
@@ -89,7 +95,7 @@ function createNativeExpoConfig(app, environment = process.env) {
     icon: isDev ? "./assets/icon-dev.png" : "./assets/icon.png",
     scheme,
     userInterfaceStyle: "automatic",
-    runtimeVersion: environment.EAS_UPDATE_RUNTIME_VERSION?.trim() || {
+    runtimeVersion: runtimeOverride || {
       policy: "appVersion",
     },
     updates: {

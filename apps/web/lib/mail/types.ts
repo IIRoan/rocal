@@ -8,6 +8,7 @@ import {
   type PgpSignatureVerificationState,
 } from "@workspace/calendar-core";
 import type { ParsedMailAttachment } from "@workspace/calendar-core/mail-mime-parser";
+import type { MailVaultPreviousKey } from "@workspace/calendar-core/mail-key-rotation";
 import { z } from "@workspace/calendar-core/zod";
 
 export type {
@@ -232,6 +233,8 @@ export type UserKeyVault = {
   vaultVersion: number;
   createdAt: string;
   labels?: LabelDef[];
+  /** Earlier mail keys, kept so mail sealed to them stays readable. */
+  previousKeys?: MailVaultPreviousKey[];
 };
 
 export type EncryptedMailVaultRecord = {
@@ -243,7 +246,6 @@ export type EncryptedMailVaultRecord = {
 export type GenerateKeyPairResult = {
   publicKeyArmored: string;
   privateKeyArmored: string;
-  revocationCertificate: string;
   fingerprint: string;
 };
 

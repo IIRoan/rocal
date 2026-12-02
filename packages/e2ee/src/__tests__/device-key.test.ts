@@ -1,8 +1,11 @@
-import { describe, expect, it } from "@jest/globals";
+import { describe, expect, it, jest } from "@jest/globals";
+import { registerAccountKeyRing } from "../account-key-ring";
 import {
   lockWithoutDeviceKeys,
+  isUnchangedLegacyEnvelope,
   resolveDeviceEnvelopeSalt,
   shouldUpgradePasswordEnvelope,
+  unwrapSignInPasswordEnvelope,
 } from "../device-key";
 import { testE2eeModule as e2ee } from "./envelope-fixtures";
 
@@ -92,6 +95,68 @@ describe("resolveDeviceEnvelopeSalt", () => {
   });
 });
 
+describe("unwrapSignInPasswordEnvelope", () => {
+  const SPACED = "  spaced sign-in password  ";
+
+  async function sameKey(expected: CryptoKey, opened: CryptoKey) {
+    const probe = await e2ee.encryptJsonPayload(expected, "probe");
+    return e2ee.decryptJsonPayload(opened, probe);
+  }
+
+  it("opens with the exact password the server accepted, whitespace included", async () => {
+    const { accountKey, envelope } = await envelopeFor(SPACED);
+    const opened = await unwrapSignInPasswordEnvelope(e2ee, SPACED, envelope);
+    await expect(sameKey(accountKey, opened.accountKey)).resolves.toBe("probe");
+  });
+
+  it("opens a version 1 envelope an earlier web client wrapped with the trimmed password", async () => {
+    const { accountKey, envelope } = await envelopeFor(SPACED.trim());
+    expect(envelope.keyVersion).toBe(1);
+    await expect(e2ee.unwrapPasswordEnvelope(SPACED, envelope)).rejects.toThrow();
+    const opened = await unwrapSignInPasswordEnvelope(e2ee, SPACED, envelope);
+    await expect(sameKey(accountKey, opened.accountKey)).resolves.toBe("probe");
+    await expect(
+      resolveDeviceEnvelopeSalt(e2ee, {
+        storedSalt: null,
+        envelope,
+        password: SPACED,
+        accountKey,
+      }),
+    ).resolves.toBe(envelope.kdfSalt);
+  });
+
+  it("never retries a version 2 envelope with the trimmed password", async () => {
+    const [accountKey, blindIndexKey] = await Promise.all([
+      e2ee.generateAccountKey(),
+      e2ee.generateBlindIndexKey(),
+    ]);
+    registerAccountKeyRing(accountKey, []);
+    const envelope = await e2ee.createPasswordEnvelope(
+      accountKey,
+      blindIndexKey,
+      SPACED.trim(),
+    );
+    expect(envelope.keyVersion).toBe(2);
+    await expect(
+      unwrapSignInPasswordEnvelope(e2ee, SPACED, envelope),
+    ).rejects.toThrow();
+  });
+
+  it.each(["   ", "no surrounding spaces"])(
+    "tries %j only once, since trimming leaves nothing new to try",
+    async (password) => {
+      const { envelope } = await envelopeFor("other");
+      const unwrapPasswordEnvelope = jest.fn(() =>
+        Promise.reject(new Error("wrong password")),
+      );
+      await expect(
+        unwrapSignInPasswordEnvelope({ unwrapPasswordEnvelope }, password, envelope),
+      ).rejects.toThrow("wrong password");
+      expect(unwrapPasswordEnvelope).toHaveBeenCalledTimes(1);
+    },
+  );
+});
+
 describe("shouldUpgradePasswordEnvelope", () => {
   const legacy = { kdfSalt: "salt", kdfAlgorithm: "PBKDF2-SHA-256" };
 
@@ -127,4 +192,12 @@ describe("lockWithoutDeviceKeys", () => {
     expect(lockWithoutDeviceKeys(noEnvelope)).toBe("cannot-open");
     expect(lockWithoutDeviceKeys({ ...noEnvelope, hasOtherDevices: false })).toBeNull();
   });
+});
+
+it("treats omitted legacy KDF parameters as the null values returned by the API", async () => {
+  const { envelope } = await envelopeFor("synthetic-password");
+  const legacy = { ...envelope, kdfMemoryKiB: undefined, kdfParallelism: undefined };
+  const stored = { ...legacy, kdfMemoryKiB: null, kdfParallelism: null };
+  expect(isUnchangedLegacyEnvelope(legacy, stored)).toBe(true);
+  expect(isUnchangedLegacyEnvelope(envelope, { ...stored, wrappedAccountKey: "different" })).toBe(false);
 });

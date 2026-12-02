@@ -9,7 +9,11 @@ export type LoginSearchParams = {
 };
 
 function readE2eeLock(value: string | null): E2eeLock | null {
-  return value === "sign-in-again" || value === "cannot-open" ? value : null;
+  return value === "sign-in-again" ||
+    value === "cannot-open" ||
+    value === "recovery-needed"
+    ? value
+    : null;
 }
 
 export function readLoginSearchParams(searchParams: {

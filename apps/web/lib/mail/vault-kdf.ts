@@ -1,4 +1,5 @@
 import type { Argon2idParams } from "@workspace/e2ee";
+import { mailVaultKdfParamsSchema } from "@workspace/calendar-core/mail-vault-kdf";
 import { argon2id } from "hash-wasm";
 import type { MailVaultKdfParams } from "./types";
 
@@ -42,8 +43,9 @@ export function argon2idBytes(
 
 export function deriveVaultKeyBytes(
   passphrase: string,
-  params: MailVaultKdfParams,
+  kdfParams: MailVaultKdfParams,
 ): Promise<Uint8Array> {
+  const params = mailVaultKdfParamsSchema.parse(kdfParams);
   return argon2idBytes(passphrase, base64ToBytes(params.saltB64), {
     memoryKiB: params.memoryKiB,
     passes: params.iterations,

@@ -68,6 +68,8 @@ percent-encoding = "2"
 # Mailbox key fingerprints: `readKey` from openpgp.js, which `lib/mail-key-utils.ts` used.
 pgp = { version = "0.21", default-features = false }
 rand = "0.10"
+# The API suite signs rotation certifications with pgp, which takes rand 0.8's RNG traits; the version pgp already pulls in.
+rand08 = { package = "rand", version = "0.8" }
 regex-lite = "0.1"
 # Decompression matches Bun's fetch, and safe fetch caps bodies after decoding.
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "json", "query", "form", "stream", "gzip", "deflate", "brotli"] }

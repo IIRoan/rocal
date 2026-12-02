@@ -1,6 +1,5 @@
 import {
-  assertMailEncryptionUpdate,
-  disabledAppendEncryption,
+  encryptsOnAppend,
   isMailAccountEncryptedAtRest,
   parseMailAccountEncryption,
 } from "../mail-account-encryption";
@@ -32,22 +31,9 @@ describe("target mail encryption policy", () => {
     expect(() => parseMailAccountEncryption(settings)).toThrow("require an update");
   });
 
-  it("preserves the exact key and header policy when disabling append encryption", () => {
-    expect(disabledAppendEncryption({ encryptionAtRest: { ...enabled, encryptOnAppend: true } }))
-      .toEqual(enabled);
-    expect(disabledAppendEncryption({ encryptionAtRest: enabled })).toBeNull();
-    expect(disabledAppendEncryption({ encryptionAtRest: { "@type": "Disabled" } })).toBeNull();
-  });
-
-  it.each([
-    null, {}, { updated: {} }, { updated: { other: null } },
-    { notUpdated: { singleton: { type: "forbidden" } } },
-    { updated: { singleton: null }, notUpdated: { singleton: { type: "forbidden" } } },
-  ])("requires an unambiguous singleton update acknowledgement", (result) => {
-    expect(() => assertMailEncryptionUpdate(result)).toThrow("did not confirm");
-  });
-
-  it("accepts an explicitly acknowledged update", () => {
-    expect(() => assertMailEncryptionUpdate({ updated: { singleton: null } })).not.toThrow();
+  it("reports append encryption only while it is on", () => {
+    expect(encryptsOnAppend({ encryptionAtRest: { ...enabled, encryptOnAppend: true } })).toBe(true);
+    expect(encryptsOnAppend({ encryptionAtRest: enabled })).toBe(false);
+    expect(encryptsOnAppend({ encryptionAtRest: { "@type": "Disabled" } })).toBe(false);
   });
 });

@@ -663,7 +663,7 @@ mod tests {
     fn ingest_events_parse_telemetry_ids_addresses_and_message_id_aliases() {
         let events = ingest_events(payload(json!([
             ingest(json!({"accountId": 13, "documentId": 1553, "to": ["Owner@Solace.onl", " "],
-                          "subject": "  Quarterly \n numbers ", "from": "Roan <Roan@Example.com>"})),
+                          "subject": "  Quarterly \n numbers ", "from": "Avery <Avery@Example.com>"})),
             ingest(json!({"accountId": " n ", "documentId": "7", "to": [{"email": " A@B.c ", "name": null}],
                           "from": [{"email": "noreply@solace.onl"}], "message-id": " <x@solace.onl> "})),
             ingest(json!({"accountId": "n", "documentId": "8", "to": " c@d.e ", "from": "no address",
@@ -683,7 +683,7 @@ mod tests {
                     recipient_emails: vec!["owner@solace.onl".into()],
                     message_id: None,
                     subject: Some("Quarterly numbers".into()),
-                    from_email: Some("roan@example.com".into()),
+                    from_email: Some("avery@example.com".into()),
                 },
                 MailIngestEvent {
                     account_id: "n".into(),

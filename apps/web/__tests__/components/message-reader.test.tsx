@@ -14,6 +14,7 @@ import {
   QueryClientProvider,
 } from "@tanstack/react-query";
 import { createRoot, type Root } from "react-dom/client";
+import { classifyMessageEncryption } from "@/lib/mail/message-security";
 import { MessageReaderReplyActions } from "@/components/mail/message-reader/message-reader-reply-actions";
 
 // jsdom does not implement matchMedia
@@ -209,7 +210,7 @@ jest.mock("../../components/mail/attachment-preview-dialog", () => ({
 }));
 
 jest.mock("../../lib/mail/message-security", () => ({
-  classifyMessageEncryption: () => "plain",
+  classifyMessageEncryption: jest.fn(() => "plain"),
   extractMessageBodies: (msg: any) => ({
     text: msg.bodyValues?.["1"]?.value ?? null,
     html: null,
@@ -279,6 +280,7 @@ let root: Root;
 let queryClient: QueryClient;
 
 beforeEach(() => {
+  jest.mocked(classifyMessageEncryption).mockReturnValue("plain");
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -1846,8 +1848,26 @@ describe("MessageReader — thread", () => {
   });
 });
 
-it("shows changed sender identity separately from a valid historical signature",()=>{
- render({signatureVerificationState:"verified",senderKeyTrustState:{kind:"key_changed",oldFingerprint:"A".repeat(40),newFingerprint:"B".repeat(40)}});expect(container.textContent).toContain("Sender key changed");expect(container.textContent).toContain("previously saved key");expect(container.textContent).not.toContain("PGP encrypted & verified");
+it.each([
+  { kind: "unpinned" },
+  { kind: "key_changed", oldFingerprint: "A".repeat(40), newFingerprint: "B".repeat(40) },
+] as const)("keeps $kind security status out of the readable message", (senderKeyTrustState) => {
+  jest.mocked(classifyMessageEncryption).mockReturnValue("pgp_mime");
+  render({ readState: "decrypted", signatureVerificationState: "verified", senderKeyTrustState });
+  expect(container.textContent).toContain("Hello World");
+  expect(container.textContent).not.toContain("Sender key not saved");
+  expect(container.textContent).not.toContain("Reading does not establish one");
+  expect(container.textContent).not.toContain("Sender key changed");
+  const security = Array.from(container.querySelectorAll("button")).find((button) =>
+    button.getAttribute("aria-label")?.startsWith("PGP encrypted"),
+  );
+  expect(security).toBeDefined();
+  if (!security) throw new Error("Security details action is missing");
+  act(() => security.click());
+  if (senderKeyTrustState.kind === "key_changed") {
+    expect(document.body.textContent).toContain("sender key changed");
+    expect(document.body.textContent).toContain("previous saved key");
+  }
 });
 
 describe("MessageReader — tracker line", () => {

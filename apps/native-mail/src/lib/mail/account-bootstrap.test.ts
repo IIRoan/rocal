@@ -34,6 +34,11 @@ jest.mock("./native-vault-crypto", () => ({
     mockCreateEncryptedMailVault(...args),
 }));
 
+let mockSession: { userId: string; accountKey: object } | null = null;
+jest.mock("@workspace/native-core/lib/e2ee-session", () => ({
+  getActiveE2eeSession: () => mockSession,
+}));
+
 const mockGenerateKey = jest.fn();
 const mockReadKey = jest.fn();
 jest.mock("openpgp", () => ({
@@ -44,6 +49,7 @@ jest.mock("openpgp", () => ({
 describe("bootstrapMailboxForAccount", () => {
   beforeEach(() => {
     jest.resetAllMocks();
+    mockSession = { userId: "user-1", accountKey: {} };
     mockWrapVaultSecret.mockImplementation(
       async (secret: string) => `wrapped:${secret}`,
     );
@@ -128,6 +134,23 @@ describe("bootstrapMailboxForAccount", () => {
       }),
     ).rejects.toThrow("encryption keys");
 
+    expect(mockBootstrapAccountMailbox).not.toHaveBeenCalled();
+  });
+
+  it("never provisions with a secret sealed under another account's key", async () => {
+    mockSession = { userId: "someone-else", accountKey: {} };
+    await expect(
+      bootstrapMailboxForAccount({ userId: "user-1", email: "alice@example.com" }),
+    ).rejects.toThrow("encryption keys");
+
+    mockSession = { userId: "user-1", accountKey: {} };
+    mockCreateEncryptedMailVault.mockImplementationOnce(async () => {
+      mockSession = { userId: "user-2", accountKey: {} };
+      return { encryptedVaultB64: "vault-b64", kdf: "argon2id", kdfParams: { saltB64: "salt", memoryKiB: 8192, iterations: 1, parallelism: 1 } };
+    });
+    await expect(
+      bootstrapMailboxForAccount({ userId: "user-1", email: "alice@example.com" }),
+    ).rejects.toThrow("Your account changed during mailbox setup.");
     expect(mockBootstrapAccountMailbox).not.toHaveBeenCalled();
   });
 });

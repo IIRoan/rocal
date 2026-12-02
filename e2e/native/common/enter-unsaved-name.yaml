@@ -10,6 +10,9 @@ appId: ${APP_ID}
     when:
       platform: iOS
     file: type.yaml
+    env:
+      VERIFY_TEXT: "true"
+      VERIFY_ID: ${INPUT_ID}
 - runFlow:
     when:
       platform: Android
@@ -17,7 +20,7 @@ appId: ${APP_ID}
       - assertVisible:
           id: ${INPUT_ID}
           focused: true
-      # Use the visible Gboard keys so the focused name receives real IME input.
+      # Let the keyboard finish composing before the caller verifies the complete name.
       - runFlow:
           when:
             notVisible:

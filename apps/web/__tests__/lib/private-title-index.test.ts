@@ -104,6 +104,7 @@ import {
 
 const ARMOR = "-----BEGIN PGP MESSAGE-----\nabc\n-----END PGP MESSAGE-----";
 const vault = {
+  userId: "u1",
   encryptedPrivateKeyArmored: "private",
   publicKeyArmored: "public",
 } as UserKeyVault;
@@ -182,6 +183,7 @@ describe("web private body index", () => {
       privateKeyArmored: "private",
       publicKeyArmored: "public",
       privateKeyPassphrase: "secret",
+      previousPrivateKeysArmored: [],
       ownAddresses: expect.any(Array),
       ownerUserId: "u1",
     });

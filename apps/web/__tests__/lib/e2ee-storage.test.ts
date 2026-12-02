@@ -2,7 +2,9 @@ import { afterEach, beforeEach, expect, it } from "@jest/globals";
 import {
   deleteRecoverableE2eeDevices,
   markStoredEventContentBound,
+  putStoredE2eeDevice,
   rememberStoredDeviceEnvelopeSalt,
+  type StoredE2eeDeviceRecord,
 } from "@/lib/e2ee-storage";
 
 type FakeRequest = { result: unknown; onsuccess: (() => void) | null; onupgradeneeded: (() => void) | null };
@@ -101,4 +103,16 @@ it("never writes back a stale record when sign-out cleanup overlaps an envelope 
   ]);
 
   expect(disk.get("user-1")).toEqual({ userId: "user-1", deviceId: "device-1", envelopeSalt: "salt" });
+});
+
+it("keeps a binding marker committed by another tab while replacing the device", async () => {
+  const record: StoredE2eeDeviceRecord = {
+    userId: "user-1", deviceId: "replacement", publicKey: "local-key",
+    privateKey: { algorithm: { name: "AES-GCM" }, type: "secret", extractable: false, usages: ["encrypt", "decrypt"] },
+    wrappedAccountKey: "synthetic-root-wrap", wrappedSearchKey: "synthetic-search-wrap",
+    wrapAlgorithm: "AES-GCM-256-LOCAL-v2", keyVersion: 2,
+    createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z",
+  };
+  await Promise.all([markStoredEventContentBound(record.userId), putStoredE2eeDevice(record)]);
+  expect(disk.get(record.userId)).toMatchObject({ deviceId: "replacement", eventContentBound: true });
 });

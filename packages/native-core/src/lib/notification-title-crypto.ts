@@ -1,5 +1,6 @@
 import {
   bytesToBase64Url,
+  getLegacyAccountKeys,
   deriveNotificationKeyBytes,
   encryptNotificationLead,
   encryptNotificationTitle,
@@ -32,6 +33,16 @@ export async function exportNotificationKey(
   accountKey: CryptoKey,
 ): Promise<string> {
   return bytesToBase64Url((await notificationKeyFor(accountKey)).bytes);
+}
+
+export async function exportNotificationKeyRing(
+  accountKey: CryptoKey,
+): Promise<string[]> {
+  return Promise.all(
+    [accountKey, ...getLegacyAccountKeys(accountKey)].map(
+      exportNotificationKey,
+    ),
+  );
 }
 
 /** Ciphertext for the reminder title, or null when the title is empty. */

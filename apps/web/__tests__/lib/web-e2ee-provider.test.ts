@@ -103,3 +103,17 @@ describe("WebE2eeProvider event content", () => {
     await expect(new WebE2eeProvider().refusesUnboundContent()).resolves.toBe(true);
   });
 });
+
+
+it("rechecks the event binding marker after a failed read and after a new encryption session", async () => {
+  const first = { userId: "same-user", deviceId: "device-a", accountKey: {} as CryptoKey, blindIndexKey: {} as CryptoKey, activatedAt: new Date() };
+  mockSession.mockResolvedValue(first);
+  mockStoredDevice.mockRejectedValueOnce(new Error("storage unavailable"));
+  const provider = new WebE2eeProvider();
+  await expect(provider.refusesUnboundContent()).rejects.toThrow("storage unavailable");
+  mockStoredDevice.mockResolvedValueOnce(null);
+  await expect(provider.refusesUnboundContent()).resolves.toBe(false);
+  mockSession.mockResolvedValue({ ...first, deviceId: "device-b" });
+  mockStoredDevice.mockResolvedValueOnce({ eventContentBound: true } as never);
+  await expect(provider.refusesUnboundContent()).resolves.toBe(true);
+});

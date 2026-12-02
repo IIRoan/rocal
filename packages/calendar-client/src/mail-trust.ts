@@ -4,6 +4,7 @@ import {
   normalizeMailTrustAddress,
   observeMailTrustKey,
   parseMailTrustState,
+  type MailTrustInspectedKey,
   type MailTrustObservedKey,
   type MailSenderVerification,
   type MailTrustProblem,
@@ -70,7 +71,8 @@ export type MailTrustClientOptions = {
     armored: string,
     knownArmored?: string,
     purpose?: "send" | "verify",
-  ) => Promise<MailTrustObservedKey>;
+    certifiedAddress?: string,
+  ) => Promise<MailTrustInspectedKey>;
   now?: () => string;
 };
 
@@ -206,19 +208,22 @@ export class MailTrustClient {
   private async verificationPin(email: string) {
     const { state } = await this.open();
     const pin = state.pins.find((candidate) => candidate.email === email);
-    return pin ? this.inspectSavedPin(pin) : undefined;
+    return pin ? { pin, key: await this.inspectSavedPin(pin) } : undefined;
   }
   async lookupVerificationKey(emailInput: string): Promise<string | undefined> {
-    return (await this.verificationPin(normalizeMailTrustAddress(emailInput)))
-      ?.publicKeyArmored;
+    const saved = await this.verificationPin(
+      normalizeMailTrustAddress(emailInput),
+    );
+    return saved && savedHistory(saved.pin, saved.key);
   }
   async verifySender(
     email: string,
     lookupDirectory: () => Promise<string>,
   ): Promise<MailSenderVerification> {
-    let saved: MailTrustObservedKey | undefined;
+    const address = normalizeMailTrustAddress(email);
+    let saved: { pin: MailTrustPin; key: MailTrustObservedKey } | undefined;
     try {
-      saved = await this.verificationPin(normalizeMailTrustAddress(email));
+      saved = await this.verificationPin(address);
     } catch (error: unknown) {
       this.assertCurrent();
       if (!(error instanceof MailTrustBlockedError)) throw error;
@@ -232,29 +237,53 @@ export class MailTrustClient {
             : { kind: "unavailable", reason: "history" },
       };
     }
-    if (!saved) return { senderKeyTrustState: { kind: "unpinned" } };
+    // A first-contact sender is checked against its published key; only sending saves a key.
+    if (!saved) {
+      const published = await this.checked(lookupDirectory)
+        .then((armored) =>
+          this.checked(() => this.options.inspectKey(armored, undefined, "send", address)),
+        )
+        .catch(() => {
+          this.assertCurrent();
+          return undefined;
+        });
+      return {
+        ...(published
+          ? { senderPublicKeyArmored: published.publicKeyArmored }
+          : {}),
+        senderKeyTrustState: { kind: "unpinned" },
+      };
+    }
+    const history = savedHistory(saved.pin, saved.key);
+    const { key } = saved;
     try {
       const current = await this.checked(lookupDirectory);
       const offered = await this.checked(() =>
-        this.options.inspectKey(current, undefined, "send"),
+        this.options.inspectKey(current, key.publicKeyArmored, "send", address),
       );
+      // A replacement the saved key certified is the sender's own rotation; its mail verifies against it and the saved keys.
+      const rotated =
+        offered.fingerprint !== key.fingerprint &&
+        offered.certifiedByKnown === true;
       return {
-        senderPublicKeyArmored: saved.publicKeyArmored,
+        senderPublicKeyArmored: rotated
+          ? `${offered.publicKeyArmored}\n${history}`
+          : history,
         senderKeyTrustState:
-          saved.fingerprint === offered.fingerprint
+          key.fingerprint === offered.fingerprint || rotated
             ? this.localAnchorAvailable
               ? { kind: "pinned" }
               : { kind: "unavailable", reason: "local" }
             : {
                 kind: "key_changed",
-                oldFingerprint: saved.fingerprint,
+                oldFingerprint: key.fingerprint,
                 newFingerprint: offered.fingerprint,
               },
       };
     } catch {
       this.assertCurrent();
       return {
-        senderPublicKeyArmored: saved.publicKeyArmored,
+        senderPublicKeyArmored: history,
         senderKeyTrustState: { kind: "unavailable", reason: "directory" },
       };
     }
@@ -275,16 +304,26 @@ export class MailTrustClient {
           );
           if (pin) await this.inspectSavedPin(pin);
           const key = await this.checked(() =>
-            this.options.inspectKey(armored, pin?.publicKeyArmored, "send"),
+            this.options.inspectKey(
+              armored,
+              pin?.publicKeyArmored,
+              "send",
+              email,
+            ),
           );
           if (reviewed && key.fingerprint !== reviewed.newFingerprint)
             throw new MailTrustBlockedError({ kind: "review_changed", email });
+          // A replacement the saved key certified for this address is a rotation, so it needs no review.
+          const certifiedRotation =
+            pin && pin.fingerprint !== key.fingerprint && key.certifiedByKnown
+              ? pin.fingerprint
+              : undefined;
           const next = observeMailTrustKey(
             opened.state,
             email,
-            key,
+            { fingerprint: key.fingerprint, publicKeyArmored: key.publicKeyArmored },
             this.options.now?.() ?? new Date().toISOString(),
-            reviewed?.oldFingerprint,
+            reviewed?.oldFingerprint ?? certifiedRotation,
           );
           if (next === opened.state) return key.publicKeyArmored;
           const encryptedTrust = `mt1.${await this.checked(() => this.options.encryptJson(next, this.aad))}`;
@@ -459,6 +498,14 @@ export class MailTrustClient {
       await this.rememberRevision(next.revision);
     });
   }
+}
+
+/** The saved key and the keys it replaced, so mail signed before a rotation still verifies. */
+function savedHistory(pin: MailTrustPin, key: MailTrustObservedKey): string {
+  return [
+    key.publicKeyArmored,
+    ...(pin.previous ?? []).map((earlier) => earlier.publicKeyArmored),
+  ].join("\n");
 }
 
 export function createMailTrustAnchor(options: {

@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, expect, it, jest } from "@jest/globals";
+import { afterAll, afterEach, beforeEach, expect, it, jest } from "@jest/globals";
 import {
   getMailReadLimitNotice,
   MAX_MAIL_MIME_HEADER_BYTES,
@@ -11,7 +11,7 @@ import {
   captureSessionDataScope,
   isSessionDataScopeCurrent,
 } from "@workspace/native-core/lib/session-data-lifecycle";
-import { setActiveE2eeSession } from "@workspace/native-core/lib/e2ee-session";
+import { getActiveE2eeSession, setActiveE2eeSession } from "@workspace/native-core/lib/e2ee-session";
 import { queryClient } from "@workspace/native-core/providers/QueryProvider";
 import { resolveMailServerPolicy } from "@workspace/calendar-core";
 import { StalwartJmapClient } from "./jmap-client";
@@ -21,6 +21,8 @@ import {
   clearVaultCache,
   ensureVaultLoaded,
   decryptPgpMimeMessage,
+  holdVaultUnlock,
+  releaseVaultUnlock,
 } from "./mail-crypto";
 import {
   clearSenderKeyCache,
@@ -124,6 +126,9 @@ jest.mock("./mail-password-cache", () => ({
 }));
 
 const fixtures = loadStalwart110MailFixtures();
+const mockNetwork = jest
+  .spyOn(globalThis, "fetch")
+  .mockRejectedValue(new Error("Mail trust fixtures must never reach the network."));
 const client = new StalwartJmapClient({
   baseUrl: "https://mail.example.test",
   accessToken: "SYNTHETIC",
@@ -227,12 +232,14 @@ it("commits an opaque native pin derived from the actual key rather than the dir
 });
 it("native reading never establishes trust and verifies from the existing pin despite a substituted directory", async () => {
   const sender = fixtures.keyFor("sender");
+  const unseen = await resolveSenderVerificationKey(runtime, sender.email);
   expect(
-    await resolveSenderVerificationKey(runtime, sender.email),
-  ).toBeUndefined();
-  expect(mockDirectory).not.toHaveBeenCalled();
+    unseen && (await openpgp.readKey({ armoredKey: unseen })).getFingerprint(),
+  ).toBe(sender.fingerprint.toLowerCase());
+  expect(mockDirectory).toHaveBeenCalledTimes(1);
   expect(mockWrite).not.toHaveBeenCalled();
   await resolveTrustedMailRecipient(runtime, sender.email, current());
+  clearSenderKeyCache();
   mockDirectory.mockClear();
   mockDirectory.mockResolvedValue({
     publicKeyArmored: fixtures.keyFor("unrelated").publicKeyArmored,
@@ -394,7 +401,12 @@ it("a cancelled native replacement reaches neither encryption nor plaintext uplo
   upload.mockRestore();
 });
 
+afterEach(() => {
+  expect(mockNetwork).not.toHaveBeenCalled();
+});
+
 afterAll(async () => {
+  mockNetwork.mockRestore();
   await closeSessionData();
   setActiveE2eeSession(null);
   queryClient.clear();
@@ -467,4 +479,41 @@ it("reuses the native read-only sender directory cache without mutating trust", 
   await resolveSenderVerification(runtime, sender.email);
   expect(mockDirectory).toHaveBeenCalledTimes(1);
   expect(mockWrite).toHaveBeenCalledTimes(writes);
+});
+
+it("waits for warm-start encryption unlock before checking sender history", async () => {
+  const session = getActiveE2eeSession();
+  clearVaultCache();
+  holdVaultUnlock();
+  setActiveE2eeSession(null);
+  const read = resolveSenderVerification(runtime, fixtures.keyFor("sender").email);
+  try {
+    expect(await Promise.race([
+      read.then(() => true),
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 0)),
+    ])).toBe(false);
+  } finally {
+    setActiveE2eeSession(session);
+    releaseVaultUnlock();
+  }
+  expect((await read).senderKeyTrustState?.kind).toBe("unpinned");
+  expect(mockWrite).not.toHaveBeenCalled();
+});
+
+it("does not inspect another account's sender history after warm-start unlock", async () => {
+  const session = getActiveE2eeSession();
+  if (!session) throw new Error("Expected a synthetic session");
+  clearVaultCache();
+  holdVaultUnlock();
+  setActiveE2eeSession(null);
+  const read = resolveSenderVerification(runtime, fixtures.keyFor("sender").email);
+  const rejected = expect(read).rejects.toThrow("The mail session ended.");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  suspendSessionData();
+  activateSessionData("synthetic-other");
+  setActiveE2eeSession({ ...session, userId: "synthetic-other" });
+  releaseVaultUnlock();
+  await rejected;
+  expect(mockDirectory).not.toHaveBeenCalled();
+  expect(mockWrite).not.toHaveBeenCalled();
 });

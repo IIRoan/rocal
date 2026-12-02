@@ -150,15 +150,23 @@ describe("shared native Expo configuration", () => {
     );
   });
 
-  it("keeps the explicit runtime override for already installed binaries", () => {
+  it("requires the scoped-preview bundle to match the native runtime", () => {
     expect(createNativeExpoConfig("calendar", {}).runtimeVersion).toEqual({
       policy: "appVersion",
     });
-    expect(
-      createNativeExpoConfig("calendar", {
-        EAS_UPDATE_RUNTIME_VERSION: "0.9.0",
-      }).runtimeVersion,
-    ).toBe("0.9.0");
+    for (const app of ["calendar", "mail"] as const) {
+      expect(() =>
+        createNativeExpoConfig(app, {
+          EAS_UPDATE_RUNTIME_VERSION: "0.9.0",
+        }),
+      ).toThrow("matching native runtime");
+      const current = createNativeExpoConfig(app, {});
+      expect(
+        createNativeExpoConfig(app, {
+          EAS_UPDATE_RUNTIME_VERSION: current.version,
+        }).runtimeVersion,
+      ).toBe(current.version);
+    }
   });
 
   it.each(["calendar", "mail"])(

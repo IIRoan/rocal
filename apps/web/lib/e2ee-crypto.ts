@@ -19,8 +19,9 @@ export function isWebCryptoAvailable(): boolean {
   return supportsSubtleCrypto({ runtime: detectRuntime() });
 }
 
-// DOM Crypto implements every provider method with narrower signatures; the loose shared interface needs this bridge.
-const webCrypto: CryptoProvider = globalThis.crypto as unknown as CryptoProvider;
+const webCrypto: CryptoProvider =
+  // DOM Crypto implements every provider method with narrower platform signatures.
+  globalThis.crypto as unknown as CryptoProvider;
 
 // Create the E2EE module instance with web crypto
 export const e2eeModule = createE2eeModule(webCrypto, {
@@ -30,6 +31,8 @@ export const e2eeModule = createE2eeModule(webCrypto, {
 
 // Re-export all functions from the module for backward compatibility
 export const generateWrappingKeyPair = e2eeModule.generateWrappingKeyPair;
+export const generateDeviceWrappingKey = e2eeModule.generateDeviceWrappingKey;
+export const migrateAccountKey = e2eeModule.migrateAccountKey;
 export const deriveAuthKey = e2eeModule.deriveAuthKey;
 export const exportWrappingPublicKey = e2eeModule.exportWrappingPublicKey;
 export const generateAccountKey = e2eeModule.generateAccountKey;

@@ -6,8 +6,10 @@ import {
 } from "./mail-addresses";
 import type { PgpSignatureVerificationState } from "./mail-pgp-layers";
 
-export const MAIL_KEY_CONTINUITY_ENABLED = false;
+export const MAIL_KEY_CONTINUITY_ENABLED = true;
 export const MAIL_TRUST_MAX_RECORDS = 256;
+/** Earlier keys a pin keeps after a rotation, so mail signed before it still verifies. */
+export const MAIL_TRUST_MAX_PREVIOUS_KEYS = 8;
 export const MAIL_TRUST_MAX_PLAINTEXT_BYTES = 1_048_576;
 export const MAIL_TRUST_MAX_CIPHERTEXT_LENGTH = 1_400_000;
 export const mailTrustQueryKeys = {
@@ -15,6 +17,10 @@ export const mailTrustQueryKeys = {
 };
 
 const fingerprintSchema = z.string().regex(/^(?:[A-F0-9]{40}|[A-F0-9]{64})$/);
+const publicKeyArmoredSchema = z.string().min(1).max(16_384);
+const previousKeySchema = z
+  .object({ fingerprint: fingerprintSchema, publicKeyArmored: publicKeyArmoredSchema })
+  .strict();
 const pinSchema = z
   .object({
     email: z
@@ -26,9 +32,13 @@ const pinSchema = z
           isValidEmailAddress(value) && value === normalizeEmailAddress(value),
       ),
     fingerprint: fingerprintSchema,
-    publicKeyArmored: z.string().min(1).max(16_384),
+    publicKeyArmored: publicKeyArmoredSchema,
     revision: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
     firstSeen: z.string().datetime(),
+    previous: z
+      .array(previousKeySchema)
+      .max(MAIL_TRUST_MAX_PREVIOUS_KEYS)
+      .optional(),
   })
   .strict();
 export const mailTrustStateSchema = z
@@ -53,6 +63,10 @@ export type MailTrustObservedKey = Pick<
   MailTrustPin,
   "publicKeyArmored" | "fingerprint"
 >;
+/** An offered key, and whether the key it replaces certified it for the pinned address. */
+export type MailTrustInspectedKey = MailTrustObservedKey & {
+  certifiedByKnown?: boolean;
+};
 export type MailTrustProblem = {
   kind:
     | "changed"
@@ -164,11 +178,22 @@ export function observeMailTrustKey(
     return state;
   if (!pin && state.pins.length >= MAIL_TRUST_MAX_RECORDS)
     throw new MailTrustBlockedError({ kind: "capacity", email });
+  const previous =
+    pin && pin.fingerprint !== key.fingerprint
+      ? [
+          { fingerprint: pin.fingerprint, publicKeyArmored: pin.publicKeyArmored },
+          ...(pin.previous ?? []).filter(
+            (earlier) => earlier.fingerprint !== key.fingerprint,
+          ),
+        ].slice(0, MAIL_TRUST_MAX_PREVIOUS_KEYS)
+      : pin?.previous;
   const next: MailTrustPin = {
     email,
-    ...key,
+    fingerprint: key.fingerprint,
+    publicKeyArmored: key.publicKeyArmored,
     revision: pin ? pin.revision + 1 : 1,
     firstSeen: pin?.firstSeen ?? now,
+    ...(previous?.length ? { previous } : {}),
   };
   return parseMailTrustState({
     version: 1,
@@ -238,39 +263,51 @@ export type MailSenderVerification = {
   senderKeyTrustState?: MailSenderKeyTrustState;
 };
 
+/** Warnings stay prominent; a new sender is ordinary information. */
+export type MailSenderTrustNotice = {
+  label: string;
+  description: string;
+  tone: "info" | "warning";
+};
+
 export function getMailSenderTrustNotice(
   state: MailSenderKeyTrustState | undefined,
-): { label: string; description: string } | null {
+): MailSenderTrustNotice | null {
   switch (state?.kind) {
     case "key_changed":
       return {
         label: "Sender key changed",
         description:
           "The directory offers a different key. This message was checked against the previously saved key. Reading does not approve the replacement.",
+        tone: "warning",
       };
     case "unpinned":
       return {
-        label: "Sender key not saved",
+        label: "New sender",
         description:
-          "No saved key is available for this sender. Reading does not establish one.",
+          "No key is saved for this sender yet. Solace saves one when you first send them protected mail and warns you if it later changes.",
+        tone: "info",
       };
     case "rollback":
       return {
         label: "Sender key history is older",
         description:
           "Saved history is older than this device last saw. Retry or deliberately recover the saved history; reading does not approve a reset.",
+        tone: "warning",
       };
     case "missing":
       return {
         label: "Sender key history missing",
         description:
           "Previously established history is missing. Sender-key continuity is unconfirmed.",
+        tone: "warning",
       };
     case "update_required":
       return {
         label: "Update required to check sender key",
         description:
           "Saved key history has a newer format. Update Solace; reading does not reset it.",
+        tone: "warning",
       };
     case "unavailable":
       if (state.reason === "local")
@@ -278,17 +315,20 @@ export function getMailSenderTrustNotice(
           label: "Local key-history protection unavailable",
           description:
           "The signature was checked with the saved key, but this device could not save or check its local history revision. After restarting, older server history cannot be checked against that unsaved revision.",
+          tone: "warning",
         };
       return state.reason === "directory"
         ? {
             label: "Sender key status unavailable",
             description:
               "The signature was checked with the saved key, but the current directory key could not be checked.",
+            tone: "warning",
           }
         : {
             label: "Sender key history unavailable",
             description:
               "Earlier signature verification does not establish current sender-key continuity while saved history is unavailable.",
+            tone: "warning",
           };
     default:
       return null;
@@ -313,6 +353,8 @@ export function getMailSignatureVerificationLabel(
     (trust?.kind === "unavailable" && trust.reason !== "history")
   )
     return "Signature matches saved key";
+  if (trust?.kind === "unpinned")
+    return "Signature matches the sender's published key";
   if (trust || MAIL_KEY_CONTINUITY_ENABLED)
     return "Earlier signature check, key history unconfirmed";
   return "Signature verified";

@@ -4,6 +4,8 @@ Subscribed calendar names are sealed in the shared client. Background sealing se
 
 Auth uses rolling 14-day app and passkey sessions; Better Auth checks hourly and on focus/reconnect, with renewal cookies forwarded by the API.
 
+Fresh password sign-ins migrate legacy account keys through `PUT /api/e2ee/migrate` using compare-and-replace and proof of the current derived auth key. A fresh AES account key retains the old key inside its encrypted keyring; local AES device wrapping keys stay non-extractable in IndexedDB. New mail vaults seal their fresh secret only under account key version 2. Keep legacy readers and preserve session guards around migration writes; rollout and retirement rules live in `docs/post-quantum-migration.md` at the repository root.
+
 Calendar’s Riftbound palette settings also ship in native Calendar’s account drawer. Preferences stay sealed; `/api/riftbound` returns public store/events and registered-identity hashes, never accepts a Riot ID or login. Matching and encryption run on-device for the past 30 days and upcoming events while Calendar is open; the existing ICS import skips duplicates for Riftbound and a sealed ledger of imported IDs keeps deleted copies gone; existing imports are not automatically edited or deleted. Registered-only matching is opt-in because imported times can reveal the Riot ID to the server.
 
 Public `/privacy`, `/support` and `/licenses` pages share their routes/contact configuration with native help settings and store metadata through `packages/calendar-core/src/product-info.json`; `/licenses` and native's in-app licenses page both render `third-party-notices.json` (`bun run notices`).

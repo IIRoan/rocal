@@ -715,8 +715,23 @@ impl<'a> Admin<'a> {
                     .ok_or_else(|| AdminError::Failed("Staged public key has no id.".into()))
             })
             .collect::<Result<Vec<_>, _>>()?;
+        self.destroy_public_keys(
+            account_id,
+            &ids,
+            "Staged public key cleanup was not acknowledged.",
+        )
+        .await?;
+        Ok(Vec::new())
+    }
+
+    async fn destroy_public_keys(
+        &self,
+        account_id: &str,
+        ids: &[String],
+        unacknowledged: &str,
+    ) -> Result<(), AdminError> {
         if ids.is_empty() {
-            return Ok(Vec::new());
+            return Ok(());
         }
         let result = self
             .call(
@@ -725,18 +740,68 @@ impl<'a> Admin<'a> {
                 "reset",
             )
             .await?;
-        if result["destroyed"].as_array()
-            != Some(&ids.iter().map(|id| json!(id)).collect::<Vec<_>>())
-            || result
-                .get("notDestroyed")
-                .and_then(Value::as_object)
-                .is_some_and(|errors| !errors.is_empty())
+        if !result["destroyed"].as_array().is_some_and(|destroyed| {
+            destroyed.len() == ids.len() && ids.iter().all(|id| destroyed.contains(&json!(id)))
+        }) || result
+            .get("notDestroyed")
+            .and_then(Value::as_object)
+            .is_some_and(|errors| !errors.is_empty())
         {
-            return Err(AdminError::Failed(
-                "Staged public key cleanup was not acknowledged.".into(),
-            ));
+            return Err(AdminError::Failed(unacknowledged.into()));
         }
-        Ok(Vec::new())
+        Ok(())
+    }
+
+    /// The id of the account's key with this fingerprint, registered and read back when it is not there yet; other keys are kept.
+    pub async fn ensure_public_key(
+        &self,
+        account_id: &str,
+        public_key_armored: &str,
+        description: Option<&str>,
+    ) -> Result<String, AdminError> {
+        let wanted = public_key_fingerprint(public_key_armored).ok_or_else(|| {
+            AdminError::Failed(
+                "Stalwart public-key registration requires a valid public key.".into(),
+            )
+        })?;
+        let existing = self.public_keys(account_id).await?;
+        let Some(key) = existing.iter().find(|key| {
+            str_field(key, "key")
+                .and_then(public_key_fingerprint)
+                .as_deref()
+                == Some(&wanted)
+        }) else {
+            return self
+                .create_public_key(account_id, public_key_armored, &wanted, description)
+                .await;
+        };
+        validate_public_key(key, &wanted)?;
+        str_field(key, "id")
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| AdminError::Failed("Stalwart public key has no id.".into()))
+    }
+
+    /// Removes every key but `keep_id`, once encryption at rest names only that one.
+    pub async fn destroy_other_public_keys(
+        &self,
+        account_id: &str,
+        keep_id: &str,
+    ) -> Result<(), AdminError> {
+        let ids: Vec<String> = self
+            .public_keys(account_id)
+            .await?
+            .iter()
+            .filter_map(|key| str_field(key, "id"))
+            .filter(|id| !id.is_empty() && *id != keep_id)
+            .map(str::to_owned)
+            .collect();
+        self.destroy_public_keys(
+            account_id,
+            &ids,
+            "Replaced public key cleanup was not acknowledged.",
+        )
+        .await
     }
 
     pub async fn needs_activation(
@@ -787,6 +852,17 @@ impl<'a> Admin<'a> {
                 .map(str::to_owned)
                 .ok_or_else(|| AdminError::Failed("Stalwart public key has no id.".into()));
         }
+        self.create_public_key(account_id, public_key_armored, &wanted, description)
+            .await
+    }
+
+    async fn create_public_key(
+        &self,
+        account_id: &str,
+        public_key_armored: &str,
+        wanted: &str,
+        description: Option<&str>,
+    ) -> Result<String, AdminError> {
         let result = self
             .call(
                 "x:PublicKey/set",
@@ -814,7 +890,7 @@ impl<'a> Admin<'a> {
             .into_iter()
             .find(|key| str_field(key, "id") == Some(id))
             .ok_or_else(|| AdminError::Failed("Stalwart public-key readback failed.".into()))?;
-        validate_public_key(&key, &wanted)?;
+        validate_public_key(&key, wanted)?;
         Ok(id.to_owned())
     }
 
@@ -1145,6 +1221,26 @@ impl<'a> Admin<'a> {
         public_key_id: &str,
     ) -> Result<(), AdminError> {
         if self.encryption_settings(account_id).await? != encryption_policy(public_key_id) {
+            return Err(AdminError::PolicyDrift);
+        }
+        Ok(())
+    }
+
+    /// Turns off encrypt-on-append on the settings Stalwart holds now, keeping their key and every other field.
+    pub async fn disable_append_encryption(&self, account_id: &str) -> Result<(), AdminError> {
+        let mut settings = self.encryption_settings(account_id).await?;
+        if settings["@type"] != "Enabled" || settings["encryptOnAppend"] != true {
+            return Ok(());
+        }
+        settings["encryptOnAppend"] = json!(false);
+        let result = self.call("x:AccountSettings/set", json!({"accountId": account_id, "update": {"singleton": {"encryptionAtRest": settings}}}), "c1").await?;
+        acknowledged(
+            &result,
+            "singleton",
+            "Stalwart append-encryption update failed.",
+            "Stalwart append-encryption update was not acknowledged.",
+        )?;
+        if self.encryption_settings(account_id).await? != settings {
             return Err(AdminError::PolicyDrift);
         }
         Ok(())

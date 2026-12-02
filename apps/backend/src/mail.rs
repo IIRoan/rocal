@@ -6,6 +6,7 @@ pub mod proxy;
 pub mod push;
 mod queries;
 pub mod realtime;
+mod rotation;
 pub mod routes;
 pub mod service;
 pub mod sync;

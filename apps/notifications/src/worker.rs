@@ -283,6 +283,9 @@ impl Worker {
                 let count = job.payload.inbound_count.unwrap_or_default().max(1);
                 let mut notification =
                     apns::new_mail(count, &job.payload.email_id, &job.payload.account_id);
+                notification.notification_job_id = job.id.clone();
+                notification.expires_at =
+                    Some(job.created_at.assume_utc().unix_timestamp() + 24 * 60 * 60);
                 if notification.collapse_id == "mail:" {
                     notification.collapse_id = format!("mail:{}", job.id);
                 }

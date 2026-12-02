@@ -52,10 +52,17 @@ async function upgradeEncryption(
 
 async function refreshEncryptedQueries(
   queryClient: ReturnType<typeof useQueryClient>,
+  isStale: () => boolean,
 ): Promise<void> {
   // Failures are swallowed on purpose: seeding and re-sealing retry on the next bootstrap.
   void ensureDefaultCalendars(queryClient).catch(() => undefined);
   void upgradeEncryption(queryClient).catch(() => undefined);
+  // The module loads lazily, so a sign-out or account switch meanwhile must not start the job.
+  void import("@/lib/mail/mail-vault-session")
+    .then(({ ensureMailKeyUpgraded }) =>
+      isStale() ? null : ensureMailKeyUpgraded(),
+    )
+    .catch(() => undefined);
 
   await Promise.all([
     queryClient.invalidateQueries({ queryKey: EVENTS_QUERY_KEY }),
@@ -70,6 +77,7 @@ function resolveBootstrapLock(
   result: Awaited<ReturnType<typeof ensureE2eeBootstrap>>,
 ) {
   const bootstrap = result.bootstrap;
+  if (result.recoveryNeeded) return "recovery-needed";
   if (!bootstrap || result.activated) return null;
   return lockWithoutDeviceKeys({
     hasEnvelope: Boolean(bootstrap.passwordEnvelope),
@@ -98,7 +106,7 @@ async function runBootstrapCycle(input: {
     }
 
     if (result.activated) {
-      await refreshEncryptedQueries(queryClient);
+      await refreshEncryptedQueries(queryClient, isStale);
     }
 
     const lock = resolveBootstrapLock(result);

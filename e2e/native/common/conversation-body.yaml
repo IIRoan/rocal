@@ -7,7 +7,7 @@ appId: ${APP_ID}
       containsDescendants:
         - text: ${BODY_TEXT}
     timeout: ${OPEN_TIMEOUT_MS}
-- assertVisible: '${typeof SIGNATURE_LABEL !== "undefined" ? SIGNATURE_LABEL : "Signature verified"}'
+- assertVisible: '${typeof SIGNATURE_LABEL !== "undefined" ? SIGNATURE_LABEL : "PGP encrypted: signature matches (saved key|the sender''s published key)"}'
 - assertNotVisible: This message has no content.
 - runFlow:
     when:
@@ -16,7 +16,7 @@ appId: ${APP_ID}
       - assertVisible:
           text: ${BODY_TEXT}
           below:
-            text: '${typeof SIGNATURE_LABEL !== "undefined" ? SIGNATURE_LABEL : "Signature verified"}'
+            text: '${typeof SIGNATURE_LABEL !== "undefined" ? SIGNATURE_LABEL : "PGP encrypted: signature matches (saved key|the sender''s published key)"}'
           above:
             text: ".*wrote:.*"
 - runFlow:

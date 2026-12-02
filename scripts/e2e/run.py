@@ -18,9 +18,13 @@ import connectivity
 
 CALENDAR_START = ("01-authentication", "02-calendar-management")
 CONVERSATION_JOURNEYS = frozenset(("07-conversation-first-message", "08-conversation-replies", "09-conversation-reader"))
-# Mail unlocks the account Calendar sets up, so its smoke run signs in through Calendar first.
-SMOKE = {"calendar": (("calendar", "01-authentication"), ("calendar", "02-calendar-management")),
-         "mail": (("calendar", "01-authentication"), ("mail", "01-unlock-and-draft"))}
+# Each smoke profile creates the state its existing persistence checks require.
+SMOKE_CALENDAR = (("calendar", "smoke/03-events"),)
+SMOKE_MAIL = (("mail", "01-unlock-and-draft"), ("mail", "smoke/02-delivery-and-reader"),
+              ("mail", "07-conversation-first-message"), ("mail", "sign-out"))
+SMOKE = {"calendar": (("calendar", "smoke/01-authentication"),) + SMOKE_CALENDAR,
+         "mail": (("calendar", "smoke/01-authentication"),) + SMOKE_MAIL,
+         "": (("calendar", "smoke/01-authentication"),) + SMOKE_CALENDAR + SMOKE_MAIL}
 # Maestro 2.12.0's iOS driver startup and per-call timeout classes, and the fixed call names its DriverTimeout message can carry.
 STARTUP_TIMEOUT_CLASS = "xcuitest.installer.LocalXCTestInstaller$IOSDriverTimeoutException"
 CALL_TIMEOUT_CLASS = "maestro.MaestroException$DriverTimeout"
@@ -37,6 +41,35 @@ INSTALLER_MARKERS = {"runnerAlreadyRunning": "UI Test runner already running, re
                      "driverResponded": "[Done] Perform XCUITest driver status check on "}
 PROGRESS_LOG_BYTES = 16 * 1024 * 1024
 PROGRESS_LOG_LINES = 400_000
+
+
+def mail_http_failures(content):
+    failures = []
+    for event in content.split("Mail API request failed")[1:51]:
+        event = event[:500]
+        operation = re.search(r'''["']?operation["']?\s*:\s*["'](config|account-status|bootstrap|append-encryption|vault-backup|directory|token)["']''', event)
+        status = re.search(r'''["']?statusCode["']?\s*:\s*([1-5]\d\d)\b''', event)
+        if operation and status:
+            failures.append({"operation": operation[1], "statusCode": int(status[1])})
+    return failures
+
+
+def capture_mail_http_failures(platform, device, target):
+    command = (["xcrun", "simctl", "spawn", device["id"], "log", "show", "--info", "--style", "json", "--last", "15m", "--predicate", 'eventMessage CONTAINS "Mail API request failed"']
+               if platform == "ios" else ["adb", "-s", device["id"], "logcat", "-d", "-t", "1000", "ReactNativeJS:W", "*:S"])
+    result = {"available": False, "failures": []}
+    try:
+        response = subprocess.run(command, capture_output=True, text=True, timeout=20, check=False)
+        if response.returncode == 0:
+            content = response.stdout
+            if not isinstance(content, str):
+                raise ValueError("Unavailable device log")
+            if platform == "ios":
+                content = "\n".join(event.get("eventMessage", "") for event in json.loads(content) if isinstance(event, dict))
+            result = {"available": True, "failures": mail_http_failures(content)}
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        pass
+    target.write_text(json.dumps(result, indent=2))
 
 
 def maestro_environment():
@@ -538,6 +571,8 @@ def run_journey(platform, app, flow, results, backend_expected=True):
             # After a failed journey this only observes: repairing here would hide what the journey ran against.
             details["connectivity"] = preflight if blocked else connectivity.observe(device["id"], backend_expected)
         (failures / f"{app}-{name}.json").write_text(json.dumps(details, indent=2))
+        if app == "mail":
+            capture_mail_http_failures(platform, device, failures / f"{app}-{name}-http.json")
         if state:
             # Read before any later capture starts another Maestro session in the same environment.
             (root / "artifacts/progress").mkdir(exist_ok=True)
@@ -605,9 +640,9 @@ def run_mail_tail(platform, scenarios, results):
 
 
 def run_smoke(platform):
-    app = os.environ.get("E2E_APP")
+    app = os.environ.get("E2E_APP", "")
     if app not in SMOKE:
-        raise SystemExit("A smoke run needs E2E_APP calendar or mail")
+        raise SystemExit("E2E_APP must be empty, calendar or mail")
     results = []
     for owner, name in SMOKE[app]:
         if not run_journey(platform, owner, REPO / f"e2e/native/{owner}/{name}.yaml", results):

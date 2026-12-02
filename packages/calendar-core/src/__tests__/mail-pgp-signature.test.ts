@@ -102,6 +102,18 @@ describe("verifyMailMimeSignature", () => {
     await expect(verifyMailMimeSignature({ signed }, openpgp)).resolves.toBe("unverified");
   });
 
+  it("verifies this account's own mail signed before a rotation only through the earlier keys it is given", async () => {
+    const rotated = await generate("alice@solace.onl");
+    const ownKeys = [await openpgp.readKey({ armoredKey: rotated.publicKeyArmored }), alice.privateKey.toPublic()];
+    const signed = signedParts(entity);
+    await expect(
+      verifyMailMimeSignature({ signed, senderEmail: "alice@solace.onl", senderPublicKeyArmored: rotated.publicKeyArmored }, openpgp),
+    ).resolves.toBe("failed");
+    await expect(
+      verifyMailMimeSignature({ signed, senderEmail: "alice@solace.onl", senderPublicKeyArmored: rotated.publicKeyArmored, ownKeys }, openpgp),
+    ).resolves.toBe("verified");
+  });
+
   it("fails against a different known key", async () => {
     await expect(
       verifyMailMimeSignature({ signed: signedParts(entity), senderEmail: "alice@solace.onl", senderPublicKeyArmored: mallory.publicKeyArmored }, openpgp),

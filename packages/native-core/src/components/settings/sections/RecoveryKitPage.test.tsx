@@ -2,14 +2,17 @@
 
 import React, { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { RECOVERY_KIT_NOTICE } from "@workspace/calendar-core/product-info";
+import {
+  RECOVERY_KIT_NOTICE,
+  RECOVERY_KIT_RENEWAL_NOTICE,
+} from "@workspace/calendar-core/product-info";
 import { RecoveryKitPage } from "./RecoveryKitPage";
 
 const mockMutate = jest.fn();
 const mockReset = jest.fn();
 const mockCopy = jest.fn(async (_value: string) => true);
 const mockShare = jest.fn(async (_content: { message: string }) => ({}));
-let mockKitState: { data?: string; exists: boolean };
+let mockKitState: { data?: string; exists: boolean; requiresRenewal?: boolean };
 
 jest.mock("react-native", () => ({
   Alert: { alert: jest.fn() },
@@ -26,7 +29,10 @@ jest.mock("../../../providers/ThemeProvider", () => ({
     theme: {
       spacing: { "2": 8, "3": 12 },
       colors: { foreground: "fg" },
-      typography: { fontFamily: { mono: "mono" }, fontSize: { base: { size: 16, lineHeight: 24 } } },
+      typography: {
+        fontFamily: { mono: "mono" },
+        fontSize: { base: { size: 16, lineHeight: 24 } },
+      },
     },
   }),
 }));
@@ -35,7 +41,12 @@ jest.mock("../../../providers/ToastProvider", () => ({
 }));
 jest.mock("../../../hooks/use-recovery-kit", () => ({
   useRecoveryKit: () => ({
-    statusQuery: { data: { exists: mockKitState.exists } },
+    statusQuery: {
+      data: {
+        exists: mockKitState.exists,
+        requiresRenewal: mockKitState.requiresRenewal,
+      },
+    },
     createMutation: {
       data: mockKitState.data,
       error: null,
@@ -47,19 +58,31 @@ jest.mock("../../../hooks/use-recovery-kit", () => ({
   }),
 }));
 jest.mock("../../sheet/SheetSections", () => {
-  const Pass = ({ children }: { children?: ReactNode }) => <div>{children}</div>;
+  const Pass = ({ children }: { children?: ReactNode }) => (
+    <div>{children}</div>
+  );
   return {
     SheetGroup: Pass,
-    SheetSection: ({ footer, children }: { footer?: string; children?: ReactNode }) => (
+    SheetSection: ({
+      footer,
+      children,
+    }: {
+      footer?: string;
+      children?: ReactNode;
+    }) => (
       <section>
         {children}
         <footer>{footer}</footer>
       </section>
     ),
     SheetMessage: ({ text }: { text: string }) => <p role="alert">{text}</p>,
-    SheetButton: ({ label, onPress }: { label: string; onPress: () => void }) => (
-      <button type="button" aria-label={label} onClick={onPress} />
-    ),
+    SheetButton: ({
+      label,
+      onPress,
+    }: {
+      label: string;
+      onPress: () => void;
+    }) => <button type="button" aria-label={label} onClick={onPress} />,
     SheetTextField: ({
       accessibilityLabel,
       value,
@@ -85,7 +108,9 @@ let container: HTMLDivElement;
 
 function click(label: string) {
   act(() => {
-    container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)?.click();
+    container
+      .querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)
+      ?.click();
   });
 }
 
@@ -104,8 +129,13 @@ afterEach(() => {
 it("creates a kit with the current password", () => {
   mockKitState = { exists: false };
   act(() => root.render(<RecoveryKitPage onClose={jest.fn()} />));
-  const input = container.querySelector<HTMLInputElement>('[aria-label="Current password"]');
-  const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+  const input = container.querySelector<HTMLInputElement>(
+    '[aria-label="Current password"]',
+  );
+  const setValue = Object.getOwnPropertyDescriptor(
+    HTMLInputElement.prototype,
+    "value",
+  )?.set;
   act(() => {
     setValue?.call(input, "current-pw");
     input?.dispatchEvent(new Event("input", { bubbles: true }));
@@ -117,7 +147,10 @@ it("creates a kit with the current password", () => {
 });
 
 it("shows the new key once, copies or shares it, and forgets it when saved", async () => {
-  mockKitState = { exists: true, data: "ABCD-EFGH-JKMN-PQRS-TVWX-YZ01-2345-6789" };
+  mockKitState = {
+    exists: true,
+    data: "ABCD-EFGH-JKMN-PQRS-TVWX-YZ01-2345-6789",
+  };
   const onClose = jest.fn();
   act(() => root.render(<RecoveryKitPage onClose={onClose} />));
 
@@ -134,4 +167,10 @@ it("shows the new key once, copies or shares it, and forgets it when saved", asy
 
   expect(mockReset).toHaveBeenCalled();
   expect(onClose).toHaveBeenCalled();
+});
+
+it("asks for a fresh kit after the encryption keys change", () => {
+  mockKitState = { exists: false, requiresRenewal: true };
+  act(() => root.render(<RecoveryKitPage onClose={() => undefined} />));
+  expect(container.textContent).toContain(RECOVERY_KIT_RENEWAL_NOTICE);
 });

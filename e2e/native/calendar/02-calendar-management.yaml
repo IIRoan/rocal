@@ -9,7 +9,17 @@ appId: ${APP_ID}
 - assertVisible: "(?i)My calendars"
 - tapOn: New calendar
 - assertVisible: Calendar name
-- hideKeyboard
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - hideKeyboard
+- runFlow:
+    when:
+      visible:
+        id: android:id/input_method_nav_back
+    commands:
+      - hideKeyboard
 - waitForAnimationToEnd
 - assertVisible:
     text: Create calendar

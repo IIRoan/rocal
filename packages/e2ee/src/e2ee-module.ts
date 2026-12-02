@@ -6,6 +6,12 @@ import {
   generateRecoverySecret,
   parseRecoveryKey,
 } from "./recovery-kit";
+import { z } from "@workspace/calendar-core/zod";
+import {
+  getAccountKeyVersion,
+  getLegacyAccountKeys,
+  registerAccountKeyRing,
+} from "./account-key-ring";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -114,7 +120,11 @@ export type Argon2idDerive = (
 
 type EnvelopeKdf = Pick<
   PasswordEnvelopeInput,
-  "kdfAlgorithm" | "kdfSalt" | "kdfIterations" | "kdfMemoryKiB" | "kdfParallelism"
+  | "kdfAlgorithm"
+  | "kdfSalt"
+  | "kdfIterations"
+  | "kdfMemoryKiB"
+  | "kdfParallelism"
 >;
 
 // ---------------------------------------------------------------------------
@@ -172,17 +182,29 @@ function isIntegerIn(
   value: number | null | undefined,
   [min, max]: readonly [number, number],
 ): value is number {
-  return typeof value === "number" && Number.isInteger(value) && value >= min && value <= max;
+  return (
+    typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= min &&
+    value <= max
+  );
 }
 
 /** Validated KDF of an envelope: a hostile server can neither pick weak parameters nor exhaust the device's memory. */
 function envelopeKdfParameters(envelope: EnvelopeKdf): Argon2idParams | null {
-  if (base64UrlToArrayBuffer(envelope.kdfSalt).byteLength !== PASSWORD_SALT_BYTES) {
+  if (
+    base64UrlToArrayBuffer(envelope.kdfSalt).byteLength !== PASSWORD_SALT_BYTES
+  ) {
     throw new Error("Password envelope has an invalid KDF salt.");
   }
   const algorithm = envelope.kdfAlgorithm ?? PASSWORD_KDF_ALGORITHM;
   if (algorithm === PASSWORD_KDF_ALGORITHM) {
-    if (!isIntegerIn(envelope.kdfIterations, [MIN_PASSWORD_KDF_ITERATIONS, MAX_PASSWORD_KDF_ITERATIONS])) {
+    if (
+      !isIntegerIn(envelope.kdfIterations, [
+        MIN_PASSWORD_KDF_ITERATIONS,
+        MAX_PASSWORD_KDF_ITERATIONS,
+      ])
+    ) {
       throw new Error("Password envelope has invalid KDF iterations.");
     }
     return null;
@@ -190,7 +212,11 @@ function envelopeKdfParameters(envelope: EnvelopeKdf): Argon2idParams | null {
   if (algorithm !== PASSWORD_ARGON2ID_ALGORITHM) {
     throw new Error("Password envelope has an unsupported KDF.");
   }
-  const { kdfMemoryKiB: memoryKiB, kdfIterations: passes, kdfParallelism: parallelism } = envelope;
+  const {
+    kdfMemoryKiB: memoryKiB,
+    kdfIterations: passes,
+    kdfParallelism: parallelism,
+  } = envelope;
   if (
     !isIntegerIn(memoryKiB, ARGON2ID_BOUNDS.memoryKiB) ||
     !isIntegerIn(passes, ARGON2ID_BOUNDS.passes) ||
@@ -202,9 +228,7 @@ function envelopeKdfParameters(envelope: EnvelopeKdf): Argon2idParams | null {
 }
 
 /** Wire shape of a wrapped key envelope; `version` defaults to 1 when the sender omits it. */
-function isEncryptedPayloadFields(
-  value: unknown,
-): value is {
+function isEncryptedPayloadFields(value: unknown): value is {
   version?: number;
   algorithm: "AES-GCM";
   iv: string;
@@ -264,6 +288,8 @@ function normalizeBlindIndexText(value: string): string[] {
 
 export interface E2eeModule {
   generateWrappingKeyPair(): Promise<CryptoKeyPair>;
+  generateDeviceWrappingKey(): Promise<CryptoKey>;
+  migrateAccountKey(accountKey: CryptoKey): Promise<CryptoKey>;
   exportWrappingPublicKey(publicKey: CryptoKey): Promise<string>;
   generateAccountKey(): Promise<CryptoKey>;
   generateBlindIndexKey(): Promise<CryptoKey>;
@@ -376,6 +402,70 @@ export function createE2eeModule(
     );
   }
 
+  const keyRingSchema = z.strictObject({
+    version: z.literal(2),
+    accountKey: z.string().min(1).max(64),
+    previous: z.array(z.string().min(1).max(64)).max(1),
+  });
+
+  async function encodeAccountKey(key: CryptoKey): Promise<ArrayBuffer> {
+    const raw = await crypto.subtle.exportKey("raw", key);
+    if (getAccountKeyVersion(key) < 2) return raw;
+    const previous = await Promise.all(
+      getLegacyAccountKeys(key).map(async (old) =>
+        bytesToBase64Url(
+          new Uint8Array(await crypto.subtle.exportKey("raw", old)),
+        ),
+      ),
+    );
+    return textEncoder.encode(
+      JSON.stringify({
+        version: 2,
+        accountKey: bytesToBase64Url(new Uint8Array(raw)),
+        previous,
+      }),
+    ).buffer;
+  }
+
+  async function importAccountKey(raw: ArrayBuffer): Promise<CryptoKey> {
+    if (raw.byteLength === 32)
+      return crypto.subtle.importKey("raw", raw, AES_GCM_ALGORITHM, true, [
+        "encrypt",
+        "decrypt",
+      ]);
+    const parsed: unknown = JSON.parse(textDecoder.decode(raw));
+    const ring = keyRingSchema.parse(parsed);
+    const importOne = async (value: string) => {
+      const bytes = base64UrlToArrayBuffer(value);
+      if (bytes.byteLength !== 32)
+        throw new Error("Invalid account key length.");
+      return crypto.subtle.importKey("raw", bytes, AES_GCM_ALGORITHM, true, [
+        "encrypt",
+        "decrypt",
+      ]);
+    };
+    const accountKey = await importOne(ring.accountKey);
+    registerAccountKeyRing(
+      accountKey,
+      await Promise.all(ring.previous.map(importOne)),
+    );
+    return accountKey;
+  }
+
+  async function generateDeviceWrappingKey(): Promise<CryptoKey> {
+    return crypto.subtle.generateKey(AES_GCM_ALGORITHM, false, [
+      "encrypt",
+      "decrypt",
+    ]);
+  }
+
+  async function migrateAccountKey(accountKey: CryptoKey): Promise<CryptoKey> {
+    if (getAccountKeyVersion(accountKey) >= 2) return accountKey;
+    const next = await generateAccountKey();
+    registerAccountKeyRing(next, [accountKey]);
+    return next;
+  }
+
   // -- public API -----------------------------------------------------------
 
   async function generateWrappingKeyPair(): Promise<CryptoKeyPair> {
@@ -408,6 +498,24 @@ export function createE2eeModule(
     key: CryptoKey,
     publicKey: CryptoKey,
   ): Promise<string> {
+    if (publicKey.algorithm.name === "AES-GCM") {
+      const account = key.algorithm.name === "AES-GCM";
+      const raw = account
+        ? await encodeAccountKey(key)
+        : await crypto.subtle.exportKey("raw", key);
+      return JSON.stringify(
+        await encryptBytes(
+          publicKey,
+          raw,
+          account ? "device-account-key:v2" : "device-search-key:v2",
+        ),
+      );
+    }
+    if (getAccountKeyVersion(key) >= 2) {
+      throw new Error(
+        "Version 2 account keys require local AES device wrapping.",
+      );
+    }
     const wrapped = await crypto.subtle.wrapKey("raw", key, publicKey, {
       name: "RSA-OAEP",
     });
@@ -431,11 +539,18 @@ export function createE2eeModule(
       if (!kdf.argon2id) {
         throw new Error("Argon2id is not available on this device.");
       }
-      const raw = await kdf.argon2id(passwordBytes, new Uint8Array(salt), argon2idParams);
-      return crypto.subtle.importKey("raw", new Uint8Array(raw), AES_GCM_ALGORITHM, false, [
-        "encrypt",
-        "decrypt",
-      ]);
+      const raw = await kdf.argon2id(
+        passwordBytes,
+        new Uint8Array(salt),
+        argon2idParams,
+      );
+      return crypto.subtle.importKey(
+        "raw",
+        new Uint8Array(raw),
+        AES_GCM_ALGORITHM,
+        false,
+        ["encrypt", "decrypt"],
+      );
     }
     const passwordKey = await crypto.subtle.importKey(
       "raw",
@@ -463,7 +578,7 @@ export function createE2eeModule(
     accountKey: CryptoKey,
     blindIndexKey: CryptoKey,
     password: string,
-    keyVersion: number = 1,
+    keyVersion: number = getAccountKeyVersion(accountKey),
   ): Promise<PasswordEnvelopePayload> {
     const kdfParameters = {
       kdfAlgorithm: PASSWORD_ARGON2ID_ALGORITHM,
@@ -472,10 +587,19 @@ export function createE2eeModule(
       kdfMemoryKiB: PASSWORD_ARGON2ID_PARAMS.memoryKiB,
       kdfParallelism: PASSWORD_ARGON2ID_PARAMS.parallelism,
     };
-    const wrappingKey = await derivePasswordWrappingKey(password, kdfParameters);
+    const wrappingKey = await derivePasswordWrappingKey(
+      password,
+      kdfParameters,
+    );
     return {
       ...kdfParameters,
-      ...(await sealKeys(wrappingKey, accountKey, blindIndexKey, keyVersion, "")),
+      ...(await sealKeys(
+        wrappingKey,
+        accountKey,
+        blindIndexKey,
+        keyVersion,
+        "",
+      )),
       wrapAlgorithm: PASSWORD_WRAP_ALGORITHM,
     };
   }
@@ -496,8 +620,13 @@ export function createE2eeModule(
     keyVersion: number,
     aadPrefix: WrapAadPrefix,
   ): Promise<RecoveryEnvelopePayload> {
-    const rawAccountKey = await crypto.subtle.exportKey("raw", accountKey);
-    const rawBlindIndexKey = await crypto.subtle.exportKey("raw", blindIndexKey);
+    if (getAccountKeyVersion(accountKey) !== keyVersion)
+      throw new Error("Account key generation does not match the envelope.");
+    const rawAccountKey = await encodeAccountKey(accountKey);
+    const rawBlindIndexKey = await crypto.subtle.exportKey(
+      "raw",
+      blindIndexKey,
+    );
     const wrappedAccountKey = await encryptBytes(
       wrappingKey,
       rawAccountKey,
@@ -531,13 +660,9 @@ export function createE2eeModule(
       `${aadPrefix}blind-index-key:${envelope.keyVersion}`,
     );
 
-    const accountKey = await crypto.subtle.importKey(
-      "raw",
-      rawAccountKey,
-      AES_GCM_ALGORITHM,
-      true,
-      ["encrypt", "decrypt"],
-    );
+    const accountKey = await importAccountKey(rawAccountKey);
+    if (getAccountKeyVersion(accountKey) !== envelope.keyVersion)
+      throw new Error("Account key generation does not match the envelope.");
     const blindIndexKey = await crypto.subtle.importKey(
       "raw",
       rawBlindIndexKey,
@@ -559,7 +684,9 @@ export function createE2eeModule(
     return hkdfSha256(crypto, new Uint8Array(secret), info);
   }
 
-  async function deriveRecoveryWrappingKey(secret: Uint8Array): Promise<CryptoKey> {
+  async function deriveRecoveryWrappingKey(
+    secret: Uint8Array,
+  ): Promise<CryptoKey> {
     const raw = await deriveRecoveryKeyBytes(secret, RECOVERY_WRAP_INFO);
     return crypto.subtle.importKey("raw", raw, AES_GCM_ALGORITHM, false, [
       "encrypt",
@@ -576,17 +703,27 @@ export function createE2eeModule(
     accountKey: CryptoKey,
     blindIndexKey: CryptoKey,
     secret: Uint8Array,
-    keyVersion: number = 1,
+    keyVersion: number = getAccountKeyVersion(accountKey),
   ): Promise<RecoveryEnvelopePayload> {
     const wrappingKey = await deriveRecoveryWrappingKey(secret);
-    return sealKeys(wrappingKey, accountKey, blindIndexKey, keyVersion, "recovery-");
+    return sealKeys(
+      wrappingKey,
+      accountKey,
+      blindIndexKey,
+      keyVersion,
+      "recovery-",
+    );
   }
 
   async function unwrapRecoveryEnvelope(
     secret: Uint8Array,
     envelope: RecoveryEnvelopePayload,
   ): Promise<{ accountKey: CryptoKey; blindIndexKey: CryptoKey }> {
-    return openKeys(await deriveRecoveryWrappingKey(secret), envelope, "recovery-");
+    return openKeys(
+      await deriveRecoveryWrappingKey(secret),
+      envelope,
+      "recovery-",
+    );
   }
 
   async function generateRecoveryKey(): Promise<{
@@ -601,6 +738,15 @@ export function createE2eeModule(
     wrappedKey: string,
     privateKey: CryptoKey,
   ): Promise<CryptoKey> {
+    if (privateKey.algorithm.name === "AES-GCM") {
+      return importAccountKey(
+        await decryptBytes(
+          privateKey,
+          parseEncryptedBinaryPayload(wrappedKey),
+          "device-account-key:v2",
+        ),
+      );
+    }
     return crypto.subtle.unwrapKey(
       "raw",
       base64UrlToArrayBuffer(wrappedKey),
@@ -616,6 +762,16 @@ export function createE2eeModule(
     wrappedKey: string,
     privateKey: CryptoKey,
   ): Promise<CryptoKey> {
+    if (privateKey.algorithm.name === "AES-GCM") {
+      const raw = await decryptBytes(
+        privateKey,
+        parseEncryptedBinaryPayload(wrappedKey),
+        "device-search-key:v2",
+      );
+      return crypto.subtle.importKey("raw", raw, HMAC_ALGORITHM, true, [
+        "sign",
+      ]);
+    }
     return crypto.subtle.unwrapKey(
       "raw",
       base64UrlToArrayBuffer(wrappedKey),
@@ -647,7 +803,7 @@ export function createE2eeModule(
     );
 
     return {
-      version: 1,
+      version: getAccountKeyVersion(key),
       algorithm: "AES-GCM",
       iv: bytesToBase64Url(iv),
       ciphertext: bytesToBase64Url(new Uint8Array(ciphertext)),
@@ -659,17 +815,20 @@ export function createE2eeModule(
     payload: EncryptedJsonPayload,
     additionalData?: string,
   ): Promise<T> {
-    const plaintext = await crypto.subtle.decrypt(
-      {
-        name: "AES-GCM",
-        iv: base64UrlToArrayBuffer(payload.iv),
-        ...(additionalData
-          ? { additionalData: textEncoder.encode(additionalData) }
-          : {}),
-      },
-      key,
-      base64UrlToArrayBuffer(payload.ciphertext),
-    );
+    if (!Number.isInteger(payload.version) || payload.version < 1)
+      throw new Error("Invalid encrypted content version.");
+    if (payload.version >= 2 && payload.version !== getAccountKeyVersion(key))
+      throw new Error("Encrypted content requires the current account key.");
+    const candidates =
+      payload.version >= 2 ? [key] : [key, ...getLegacyAccountKeys(key)];
+    let plaintext: ArrayBuffer | undefined;
+    for (const candidate of candidates) {
+      plaintext = await decryptBytes(candidate, payload, additionalData).catch(
+        () => undefined,
+      );
+      if (plaintext) break;
+    }
+    if (!plaintext) throw new Error("Encrypted content could not be opened.");
 
     const decoded: unknown = JSON.parse(textDecoder.decode(plaintext));
     // AES-GCM authenticates the plaintext, so its shape is whatever this device encrypted.
@@ -703,7 +862,10 @@ export function createE2eeModule(
     return crypto.randomUUID();
   }
 
-  async function deriveAuthKey(password: string, email: string): Promise<string> {
+  async function deriveAuthKey(
+    password: string,
+    email: string,
+  ): Promise<string> {
     const passwordKey = await crypto.subtle.importKey(
       "raw",
       textEncoder.encode(password.normalize("NFKC")),
@@ -732,6 +894,8 @@ export function createE2eeModule(
 
   return {
     generateWrappingKeyPair,
+    generateDeviceWrappingKey,
+    migrateAccountKey,
     exportWrappingPublicKey,
     generateAccountKey,
     generateBlindIndexKey,

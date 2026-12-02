@@ -50,30 +50,25 @@ async function withStore<T>(
     return null;
   }
 
-  return new Promise((resolve, reject) => {
-    const transaction = database.transaction(DERIVED_KEY_STORE, mode);
-    const store = transaction.objectStore(DERIVED_KEY_STORE);
-    const request = callback(store);
-
-    request.onsuccess = () => {
-      resolve((request.result as T | undefined) ?? null);
-    };
-    request.onerror = () => {
-      reject(
-        request.error ??
-          new Error("Derived vault key IndexedDB request failed."),
-      );
-    };
-    transaction.oncomplete = () => {
-      database.close();
-    };
-    transaction.onerror = () => {
-      reject(
-        transaction.error ??
-          new Error("Derived vault key IndexedDB transaction failed."),
-      );
-    };
-  });
+  try {
+    return await new Promise((resolve, reject) => {
+      const transaction = database.transaction(DERIVED_KEY_STORE, mode);
+      let result: T | null = null;
+      transaction.oncomplete = () => resolve(result);
+      const failed = () =>
+        reject(transaction.error ?? new Error("IndexedDB transaction failed"));
+      transaction.onerror = failed;
+      transaction.onabort = failed;
+      const request = callback(transaction.objectStore(DERIVED_KEY_STORE));
+      request.onsuccess = () => {
+        result = (request.result as T | undefined) ?? null;
+      };
+      request.onerror = () =>
+        reject(request.error ?? new Error("IndexedDB request failed"));
+    });
+  } finally {
+    database.close();
+  }
 }
 
 export async function getStoredDerivedVaultKey(

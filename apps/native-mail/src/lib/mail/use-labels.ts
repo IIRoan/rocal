@@ -74,11 +74,12 @@ async function migrateLegacyLabelsIntoVault(
   if (legacy.length === 0) return vaultLabels;
 
   const merged = mergeLabelsById(vaultLabels, legacy);
-  if (merged.length !== vaultLabels.length) {
-    await saveVaultLabels(merged);
-  }
+  const saved =
+    merged.length !== vaultLabels.length
+      ? await saveVaultLabels((current) => mergeLabelsById(current, legacy))
+      : merged;
   await clearLegacyLocalLabels();
-  return merged;
+  return saved;
 }
 
 async function loadLabelsFromVault(runtime: MailRuntime): Promise<LabelDef[]> {
@@ -122,13 +123,12 @@ export function useLabels(options: UseLabelsOptions = {}) {
 
   const labels = query.data ?? NO_LABELS;
 
-  const persistLabels = async (updated: LabelDef[]) => {
+  const persistLabels = async (change: (current: LabelDef[]) => LabelDef[]) => {
     if (!runtime) {
       throw new Error("Mail is not ready yet.");
     }
     await ensureVaultLoaded(runtime);
-    await saveVaultLabels(updated);
-    queryClient.setQueryData(QUERY_KEYS.mailLabels(), updated);
+    queryClient.setQueryData(QUERY_KEYS.mailLabels(), await saveVaultLabels(change));
   };
 
   const createLabel = async (name: string, color: string): Promise<LabelDef> => {
@@ -137,14 +137,12 @@ export function useLabels(options: UseLabelsOptions = {}) {
       name,
       color,
     };
-    const updated = [...labels, newLabel];
-    await persistLabels(updated);
+    await persistLabels((current) => [...current, newLabel]);
     return newLabel;
   };
 
   const deleteLabel = async (labelId: string): Promise<void> => {
-    const updated = labels.filter((l) => l.id !== labelId);
-    await persistLabels(updated);
+    await persistLabels((current) => current.filter((l) => l.id !== labelId));
   };
 
   const refreshLabels = () => {

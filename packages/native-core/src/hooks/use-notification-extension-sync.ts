@@ -4,32 +4,26 @@ import { useAuth } from "../providers/AuthProvider";
 import { useE2ee } from "../providers/E2eeProvider";
 import { useUserTimeFormat } from "./use-user-time-format";
 import { useUserTimezone } from "./use-user-timezone";
-import { getNativeExpoOrigin } from "../lib/api";
-import { API_BASE_URL } from "../lib/constants";
 import {
   clearNotificationExtensionSecrets,
+  clearNotificationExtensionMailPreviewAuth,
+  clearLegacyNotificationMailAuth,
   writeNotificationExtensionKey,
-  writeNotificationExtensionMailAuth,
+  writeNotificationExtensionKeyRing,
   writeNotificationExtensionReminderFormat,
 } from "../lib/notification-extension-store";
-import { exportNotificationKey } from "../lib/notification-title-crypto";
-import { getSessionCookieAsync } from "../lib/session-cookie";
-
-async function syncMailAuth(): Promise<void> {
-  const cookie = await getSessionCookieAsync();
-  if (!cookie) {
-    return;
-  }
-  await writeNotificationExtensionMailAuth({
-    apiBaseUrl: API_BASE_URL,
-    cookie,
-    origin: getNativeExpoOrigin() || null,
-  });
-}
+import { exportNotificationKeyRing } from "../lib/notification-title-crypto";
+import { subscribeNativePushRegistration } from "../lib/push-notifications";
+import {
+  captureSessionDataScope,
+  subscribeSessionDataScope,
+  isSessionDataScopeCurrent,
+} from "../lib/session-data-lifecycle";
+import { syncNotificationMailPreviewAuth } from "../lib/notification-preview-auth";
 
 /** Which secrets an app's notification extension needs; share nothing more than its pushes require. */
 export interface NotificationExtensionSecrets {
-  /** Session cookie so the extension can fetch sender and subject for mail pushes. */
+  /** Scoped preview authorization, bound to this session and registered Mail device. */
   mailAuth: boolean;
   /** Notification key so the extension can decrypt reminder titles, with the account's time zone and format for their start. */
   notificationKey: boolean;
@@ -40,10 +34,21 @@ export function useNotificationExtensionSync({
   mailAuth,
   notificationKey,
 }: NotificationExtensionSecrets): void {
-  const { isAuthenticated, isLoading } = useAuth();
+  const { isAuthenticated, isLoading, user, session } = useAuth();
   const { isEnabled, isReady, runWithAccountKey } = useE2ee();
   const timeZone = useUserTimezone();
   const timeFormat = useUserTimeFormat();
+
+  useEffect(() => {
+    clearLegacyNotificationMailAuth().catch(() => undefined);
+    let previous = captureSessionDataScope();
+    return subscribeSessionDataScope(() => {
+      const current = captureSessionDataScope();
+      if (previous && current?.accountId !== previous.accountId)
+        clearNotificationExtensionMailPreviewAuth().catch(() => undefined);
+      previous = current;
+    });
+  }, []);
 
   useEffect(() => {
     if (Platform.OS !== "ios" || isLoading) {
@@ -54,18 +59,28 @@ export function useNotificationExtensionSync({
       void clearNotificationExtensionSecrets();
       return;
     }
-    if (!mailAuth) {
+    if (!mailAuth || !isReady || !user) {
       return;
     }
 
-    void syncMailAuth().catch(() => undefined);
+    let cancelled = false;
+    const scope = captureSessionDataScope(user.id);
+    const isCurrent = () => !cancelled && isSessionDataScopeCurrent(scope);
+    void syncNotificationMailPreviewAuth(isCurrent).catch(() => undefined);
+    const unsubscribe = subscribeNativePushRegistration(() => {
+      syncNotificationMailPreviewAuth(isCurrent).catch(() => undefined);
+    });
     const subscription = AppState.addEventListener("change", (state) => {
       if (state === "active") {
-        void syncMailAuth().catch(() => undefined);
+        void syncNotificationMailPreviewAuth(isCurrent).catch(() => undefined);
       }
     });
-    return () => subscription.remove();
-  }, [isAuthenticated, isLoading, mailAuth]);
+    return () => {
+      cancelled = true;
+      subscription.remove();
+      unsubscribe();
+    };
+  }, [isAuthenticated, isLoading, isReady, mailAuth, user, session?.token]);
 
   useEffect(() => {
     if (
@@ -73,28 +88,48 @@ export function useNotificationExtensionSync({
       Platform.OS !== "ios" ||
       !isAuthenticated ||
       !isReady ||
-      !isEnabled
+      !isEnabled ||
+      !user
     ) {
       return;
     }
     let cancelled = false;
+    const scope = captureSessionDataScope(user.id);
+    const isCurrent = () => !cancelled && isSessionDataScopeCurrent(scope);
     void runWithAccountKey(async (accountKey) => {
-      const exportedKey = await exportNotificationKey(accountKey);
-      if (!cancelled) {
-        await writeNotificationExtensionKey(exportedKey);
+      const keys = await exportNotificationKeyRing(accountKey);
+      const current = keys[0];
+      if (isCurrent() && current) {
+        await writeNotificationExtensionKeyRing(keys, isCurrent);
+        if (isCurrent())
+          await writeNotificationExtensionKey(current, isCurrent);
       }
     }).catch(() => undefined);
     return () => {
       cancelled = true;
     };
-  }, [isAuthenticated, isEnabled, isReady, notificationKey, runWithAccountKey]);
+  }, [
+    isAuthenticated,
+    isEnabled,
+    isReady,
+    notificationKey,
+    runWithAccountKey,
+    user,
+  ]);
 
   useEffect(() => {
-    if (!notificationKey || Platform.OS !== "ios" || !isAuthenticated) {
+    if (
+      !notificationKey ||
+      Platform.OS !== "ios" ||
+      !isAuthenticated ||
+      !user
+    ) {
       return;
     }
-    void writeNotificationExtensionReminderFormat({ timeZone, timeFormat }).catch(
-      () => undefined,
-    );
-  }, [isAuthenticated, notificationKey, timeFormat, timeZone]);
+    const scope = captureSessionDataScope(user.id);
+    void writeNotificationExtensionReminderFormat(
+      { timeZone, timeFormat },
+      () => isSessionDataScopeCurrent(scope),
+    ).catch(() => undefined);
+  }, [isAuthenticated, notificationKey, timeFormat, timeZone, user]);
 }

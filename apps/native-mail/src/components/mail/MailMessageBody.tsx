@@ -12,9 +12,6 @@ import {
 import { Feather } from "@expo/vector-icons";
 import {
   getErrorMessage,
-  getMailSenderTrustNotice,
-  getMailSignatureVerificationLabel,
-  MAIL_KEY_CONTINUITY_ENABLED,
   resolveMailContentIsDark,
   resolveReaderRemoteContent,
 } from "@workspace/calendar-core";
@@ -22,7 +19,6 @@ import { analyzeEmailHtml } from "@workspace/calendar-core/mail-html";
 import type { ThemeTokens } from "@workspace/design-tokens";
 import { useTheme } from "@workspace/native-core/providers/ThemeProvider";
 import { useToast } from "@workspace/native-core/providers/ToastProvider";
-import type { MailDecryptResult } from "../../lib/mail/mail-crypto";
 import type { useMailMessageContent } from "../../hooks/use-mail-message-content";
 import type { useMailMessageCalendar } from "../../hooks/use-mail-message-calendar";
 import { HtmlEmailView } from "./HtmlEmailView";
@@ -70,7 +66,7 @@ export function MailMessageBody({
     linkedCalendarEventId,
     linkedEventError,
   } = calendar;
-  const { decryptError, decryptResult, htmlContent, plainContent } = content;
+  const { decryptError, htmlContent, plainContent } = content;
   const { settings: displaySettings, addTrustedSender } = useMailDisplaySettings();
   const onLinkPress = useMailLinkPress();
   const [loadedMessageId, setLoadedMessageId] = useState<string | null>(null);
@@ -89,15 +85,6 @@ export function MailMessageBody({
   });
   const invite = calendarInvitation.mailCalendarInvite;
   const inviteEvent = calendarInvitation.currentCalendarInviteEvent?.event;
-  const signatureBadge = decryptResult ? (
-    <SignatureBadge
-      theme={theme}
-      styles={styles}
-      state={decryptResult.signatureVerificationState}
-      trust={decryptResult.senderKeyTrustState ?? (MAIL_KEY_CONTINUITY_ENABLED ? { kind: "unavailable", reason: "history" } : undefined)}
-    />
-  ) : null;
-
   const respondToCalendarInvite = (
     status: "accepted" | "declined" | "tentative",
   ) => {
@@ -114,7 +101,6 @@ export function MailMessageBody({
 
   return (
     <>
-      {decryptResult && (decryptResult.senderKeyTrustState || MAIL_KEY_CONTINUITY_ENABLED) ? <SenderKeyTrustNotice result={decryptResult} /> : null}
       {isEventReminderEmail && linkedCalendarEventId ? (
         <EventReminderBanner
           loading={isReminderEventLoading}
@@ -173,7 +159,6 @@ export function MailMessageBody({
         </View>
       ) : htmlContent ? (
         <>
-          {signatureBadge}
           <MailTrackerRow trackers={trackers} />
           {remoteContent.prompt ? (
             <RemoteContentBanner
@@ -201,7 +186,6 @@ export function MailMessageBody({
         </>
       ) : plainContent ? (
         <>
-          {signatureBadge}
           <Text testID="mail-message-text" style={styles.bodyText}>
             {plainContent}
           </Text>
@@ -297,50 +281,8 @@ function RemoteContentBanner({
   );
 }
 
-function SenderKeyTrustNotice({ result }: { result: MailDecryptResult }) {
-  const { theme } = useTheme();
-  const notice = getMailSenderTrustNotice(result.senderKeyTrustState ?? { kind: "unavailable", reason: "history" });
-  if (!notice) return null;
-  return <Text accessibilityRole="alert" style={{ color: theme.colors.destructive, fontSize: theme.typography.fontSize.sm.size }}>{notice.label}. {notice.description}</Text>;
-}
-
-function SignatureBadge({
-  theme,
-  styles,
-  state,
-  trust,
-}: {
-  theme: ThemeTokens;
-  styles: ReturnType<typeof createStyles>;
-  state: MailDecryptResult["signatureVerificationState"];
-  trust: MailDecryptResult["senderKeyTrustState"];
-}) {
-  if (state !== "verified" && state !== "failed") return null;
-
-  const verified = state === "verified";
-  const color = verified ? theme.colors.primaryBase : theme.colors.destructive;
-
-  return (
-    <View style={styles.signatureBadge}>
-      <Feather
-        name={verified ? "check-circle" : "x-circle"}
-        size={14}
-        color={color}
-      />
-      <Text style={[styles.signatureBadgeText, { color }]}>
-        {getMailSignatureVerificationLabel(state, trust)}
-      </Text>
-    </View>
-  );
-}
-
 function createStyles(theme: ThemeTokens, skin: MailSkin) {
   const view = {
-    signatureBadge: {
-      flexDirection: "row" as const,
-      alignItems: "center" as const,
-      gap: theme.spacing["1"],
-    },
     errorCard: {
       alignItems: "center" as const,
       gap: theme.spacing["3"],
@@ -431,10 +373,6 @@ function createStyles(theme: ThemeTokens, skin: MailSkin) {
     remoteBannerButtonText: {
       fontSize: theme.typography.fontSize.sm.size,
       color: theme.colors.foreground,
-    },
-    signatureBadgeText: {
-      fontSize: theme.typography.fontSize.xs.size,
-      color: theme.colors.mutedForeground,
     },
   } satisfies Record<string, TextStyle>;
 

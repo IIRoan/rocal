@@ -116,11 +116,12 @@ function clientFor(context: MailVaultVerificationContext): MailTrustClient {
     },
     readAnchor: anchor.read,
     markEstablished: anchor.mark,
-    inspectKey: (armoredKey, knownArmoredKey, purpose) =>
+    inspectKey: (armoredKey, knownArmoredKey, purpose, certifiedAddress) =>
       mailCryptoWorkerClient.inspectPublicKey({
         armoredKey,
         knownArmoredKey,
         forEncryption: purpose === "send",
+        certifiedAddress,
       }),
   });
   active = { session, context, client };

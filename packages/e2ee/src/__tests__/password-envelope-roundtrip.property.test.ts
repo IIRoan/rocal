@@ -4,28 +4,11 @@ import fc from "fast-check";
 import type { E2eeModule } from "../e2ee-module";
 import { pbkdf2Envelope, testE2eeModule } from "./envelope-fixtures";
 
-/**
- * Property 11: Password envelope round-trip
- *
- * For any non-empty password, account key, and blind index key, creating a
- * password envelope via `createPasswordEnvelope` and then unwrapping it via
- * `unwrapPasswordEnvelope` with the same password SHALL recover keys that
- * produce identical encryption and blind-index results as the original keys.
- *
- * **Validates: Requirements 11.5**
- */
-
-// ─── Setup ───────────────────────────────────────────────────────────────────
-
 const e2eeModule: E2eeModule = testE2eeModule;
-
-// ─── Arbitraries ─────────────────────────────────────────────────────────────
 
 const passwordArb = fc.string({ minLength: 1, maxLength: 64 });
 
-const keyVersionArb = fc.integer({ min: 1, max: 10 });
-
-// ─── Property Tests ──────────────────────────────────────────────────────────
+const keyVersionArb = fc.constantFrom(1, 2);
 
 describe("Password envelope round-trip - Property Tests", () => {
   describe("Creating then unwrapping a password envelope recovers equivalent keys", () => {
@@ -35,11 +18,13 @@ describe("Password envelope round-trip - Property Tests", () => {
           passwordArb,
           keyVersionArb,
           async (password, keyVersion) => {
-            // Generate fresh keys for each run
-            const accountKey = await e2eeModule.generateAccountKey();
+            const retired = await e2eeModule.generateAccountKey();
+            const accountKey =
+              keyVersion === 2
+                ? await e2eeModule.migrateAccountKey(retired)
+                : retired;
             const blindIndexKey = await e2eeModule.generateBlindIndexKey();
 
-            // Create envelope
             const envelope = await e2eeModule.createPasswordEnvelope(
               accountKey,
               blindIndexKey,
@@ -47,14 +32,11 @@ describe("Password envelope round-trip - Property Tests", () => {
               keyVersion,
             );
 
-            // Unwrap envelope with the same password
             const recovered = await e2eeModule.unwrapPasswordEnvelope(
               password,
               envelope,
             );
 
-            // Verify recovered accountKey produces identical encryption results:
-            // Encrypt with original key, decrypt with recovered key
             const testPayload = { test: "round-trip-verification" };
             const encrypted = await e2eeModule.encryptJsonPayload(
               accountKey,
@@ -66,7 +48,6 @@ describe("Password envelope round-trip - Property Tests", () => {
             >(recovered.accountKey, encrypted, "test:v1");
             expect(decrypted.test).toBe(testPayload.test);
 
-            // Also verify the reverse: encrypt with recovered, decrypt with original
             const encrypted2 = await e2eeModule.encryptJsonPayload(
               recovered.accountKey,
               testPayload,
@@ -77,7 +58,6 @@ describe("Password envelope round-trip - Property Tests", () => {
             >(accountKey, encrypted2, "test:v1");
             expect(decrypted2.test).toBe(testPayload.test);
 
-            // Verify recovered blindIndexKey produces identical blind index tokens
             const testValue = "calendar meeting";
             const originalTokens = await e2eeModule.createBlindIndexTokens(
               blindIndexKey,
@@ -109,16 +89,27 @@ describe("Password envelope round-trip - Property Tests", () => {
     });
   });
 
-  it.each([310000, 600000])("still opens a PBKDF2 envelope written at %i iterations", async (kdfIterations) => {
-    const accountKey = await e2eeModule.generateAccountKey();
-    const blindIndexKey = await e2eeModule.generateBlindIndexKey();
-    const envelope = await pbkdf2Envelope({ password: "pw", accountKey, blindIndexKey, kdfIterations });
+  it.each([310000, 600000])(
+    "still opens a PBKDF2 envelope written at %i iterations",
+    async (kdfIterations) => {
+      const accountKey = await e2eeModule.generateAccountKey();
+      const blindIndexKey = await e2eeModule.generateBlindIndexKey();
+      const envelope = await pbkdf2Envelope({
+        password: "pw",
+        accountKey,
+        blindIndexKey,
+        kdfIterations,
+      });
 
-    const recovered = await e2eeModule.unwrapPasswordEnvelope("pw", envelope);
+      const recovered = await e2eeModule.unwrapPasswordEnvelope("pw", envelope);
 
-    const sealed = await e2eeModule.encryptJsonPayload(accountKey, "legacy");
-    await expect(e2eeModule.decryptJsonPayload(recovered.accountKey, sealed)).resolves.toBe("legacy");
-  }, 30_000);
+      const sealed = await e2eeModule.encryptJsonPayload(accountKey, "legacy");
+      await expect(
+        e2eeModule.decryptJsonPayload(recovered.accountKey, sealed),
+      ).resolves.toBe("legacy");
+    },
+    30_000,
+  );
 
   describe("Unwrapping with a wrong password fails", () => {
     it("should throw an error when unwrapping with a different password", async () => {
@@ -128,10 +119,13 @@ describe("Password envelope round-trip - Property Tests", () => {
           passwordArb.filter((p) => p.length > 0),
           keyVersionArb,
           async (password, wrongSuffix, keyVersion) => {
-            // Ensure the wrong password is actually different
             const wrongPassword = password + wrongSuffix + "!";
 
-            const accountKey = await e2eeModule.generateAccountKey();
+            const retired = await e2eeModule.generateAccountKey();
+            const accountKey =
+              keyVersion === 2
+                ? await e2eeModule.migrateAccountKey(retired)
+                : retired;
             const blindIndexKey = await e2eeModule.generateBlindIndexKey();
 
             const envelope = await e2eeModule.createPasswordEnvelope(
@@ -141,7 +135,6 @@ describe("Password envelope round-trip - Property Tests", () => {
               keyVersion,
             );
 
-            // Unwrapping with a wrong password should throw
             await expect(
               e2eeModule.unwrapPasswordEnvelope(wrongPassword, envelope),
             ).rejects.toThrow();

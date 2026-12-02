@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, jest } from "@jest/globals";
+import { afterAll, afterEach, beforeEach, expect, it, jest } from "@jest/globals";
 import { activateSessionData } from "@workspace/native-core/lib/session-data-lifecycle";
 import {
   clearVaultCache,
@@ -16,6 +16,9 @@ import { createMailSealer } from "./outgoing-message-crypto";
 import { loadStalwart110MailFixtures } from "../../../../../packages/calendar-core/test-fixtures/stalwart-1.1.0-mail/fixture-loader";
 
 const fixtures = loadStalwart110MailFixtures();
+const mockNetwork = jest
+  .spyOn(globalThis, "fetch")
+  .mockRejectedValue(new Error("Mail corpus fixtures must never reach the network."));
 let mockVault: UserKeyVault | null = null;
 let mockCachedPrivateKey = "";
 let mockCiphertext = "";
@@ -31,6 +34,23 @@ jest.mock("@workspace/logger", () => ({
 }));
 jest.mock("@workspace/native-core/lib/constants", () => ({
   API_BASE_URL: "https://api.example.test",
+}));
+// Key continuity is covered by mail-trust.test.ts; here the directory key is the saved key.
+jest.mock("./mail-trust", () => ({
+  inspectPinnedMailSender: async (
+    _runtime: unknown,
+    _email: string,
+    lookup: () => Promise<string>,
+  ) => ({
+    senderPublicKeyArmored: await lookup().catch(() => undefined),
+    senderKeyTrustState: { kind: "pinned" },
+  }),
+  resolveTrustedMailRecipient: async (_runtime: unknown, email: string) =>
+    (
+      await jest
+        .requireMock<typeof import("./mail-api")>("./mail-api")
+        .getRecipientKey(email)
+    ).publicKeyArmored,
 }));
 jest.mock("./mail-api", () => ({
   getRecipientKey: () => mockRecipientLookup(),
@@ -124,6 +144,14 @@ async function loadKey(name: string) {
 beforeEach(() => {
   activateSessionData("synthetic-user");
   clearVaultCache();
+});
+
+afterEach(() => {
+  expect(mockNetwork).not.toHaveBeenCalled();
+});
+
+afterAll(() => {
+  mockNetwork.mockRestore();
 });
 
 it.each(fixtures.records)(

@@ -130,6 +130,7 @@ export async function decryptEncryptedMessage(
   );
   assertCurrent();
   const senderPublicKeyArmored = verification.senderPublicKeyArmored;
+  const senderIsSelf = verification.senderKeyTrustState?.kind === "self";
   const encryption = classifyMessageEncryption(message);
 
   if (encryption === "inline_pgp") {
@@ -146,6 +147,7 @@ export async function decryptEncryptedMessage(
       senderPublicKeyArmored,
       undefined,
       message.from?.[0]?.email,
+      senderIsSelf,
     );
     assertCurrent();
     return { ...result, senderKeyTrustState: verification.senderKeyTrustState };
@@ -159,6 +161,7 @@ export async function decryptEncryptedMessage(
       senderPublicKeyArmored,
       undefined,
       message.from?.[0]?.email,
+      senderIsSelf,
     );
     assertCurrent();
     return { ...result, senderKeyTrustState: verification.senderKeyTrustState };

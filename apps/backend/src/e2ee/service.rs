@@ -3,17 +3,21 @@
 use solace_api_types::SuccessMessage;
 use solace_api_types::e2ee::{
     E2eeAlgorithms, E2eeBootstrap, EncryptionCalendar, EncryptionCategory, EncryptionDevice,
-    EncryptionEvent, PasswordEnvelope, PasswordEnvelopeRequest, RegisterDeviceRequest,
-    ResetSnapshot,
+    EncryptionEvent, EncryptionMigrationStatus, PasswordEnvelope, PasswordEnvelopeRequest,
+    RegisterDeviceRequest, ResetSnapshot,
 };
 
 pub use super::queries::PasswordKeys;
-use sea_orm::ConnectionTrait;
+use sea_orm::{
+    ColumnTrait, Condition, ConnectionTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect,
+    TransactionTrait,
+};
 
 use super::queries::{self, DeviceKeys, EventRow};
 use crate::auth::guard::RouteUser;
 use crate::db::entities::{
-    calendar, event_category, user_encryption_device, user_encryption_password,
+    calendar, event_category, mail_directory_entry, mail_vault_backup, user_encryption_device,
+    user_encryption_password,
 };
 use crate::error::AppError;
 use crate::http::zod::js_trim;
@@ -25,10 +29,67 @@ const DEFAULT_WRAP_ALGORITHM: &str = "RSA-OAEP-256";
 const PBKDF2_ALGORITHM: &str = "PBKDF2-SHA-256";
 const ARGON2ID_ALGORITHM: &str = "Argon2id";
 const DEFAULT_PASSWORD_WRAP_ALGORITHM: &str = "AES-GCM-256";
+pub const KEY_RECOVERY_REQUIRED: &str =
+    "Recover your existing encryption keys before setting up this device.";
 /// Describes legacy clients that omit `kdfIterations`.
 const DEFAULT_PASSWORD_KDF_ITERATIONS: i32 = 310_000;
 /// Mirrors `unwrapPasswordEnvelope` in `packages/e2ee/src/e2ee-module.ts`, which refuses anything else.
 const ARGON2ID_PASSES: std::ops::RangeInclusive<i32> = 3..=10;
+
+pub async fn migration_status(
+    state: &AppState,
+    user: &RouteUser,
+) -> Result<EncryptionMigrationStatus, AppError> {
+    let account_key_version = account_key_version(&state.db, &user.id).await?;
+    let directory = mail_directory_entry::Entity::find()
+        .select_only()
+        .column(mail_directory_entry::Column::Id)
+        .column(mail_directory_entry::Column::KeyAlgorithm)
+        .filter(
+            Condition::any()
+                .add(mail_directory_entry::Column::UserId.eq(&user.id))
+                .add(
+                    Condition::all()
+                        .add(mail_directory_entry::Column::UserId.is_null())
+                        .add(
+                            mail_directory_entry::Column::Email
+                                .eq(user.email.trim().to_lowercase()),
+                        ),
+                ),
+        )
+        .order_by_asc(mail_directory_entry::Column::UserId)
+        .into_tuple::<(String, String)>()
+        .one(&state.db)
+        .await?;
+    let mail_required = directory.is_some();
+    let mail_key_version = if let Some((directory_id, key_algorithm)) = directory {
+        let vault = mail_vault_backup::Entity::find()
+            .select_only()
+            .column(mail_vault_backup::Column::VaultVersion)
+            .column(mail_vault_backup::Column::WrapAlgorithm)
+            .filter(mail_vault_backup::Column::DirectoryEntryId.eq(directory_id))
+            .into_tuple::<(i32, Option<String>)>()
+            .one(&state.db)
+            .await?;
+        if key_algorithm == "openpgp-mlkem768-x25519"
+            && vault.is_some_and(|(version, wrapping)| {
+                version >= 2 && wrapping.as_deref() == Some("e2ee-account-key-v2")
+            })
+        {
+            2
+        } else {
+            1
+        }
+    } else {
+        0
+    };
+    Ok(EncryptionMigrationStatus {
+        account_key_version,
+        mail_key_version,
+        mail_required,
+        migrated: account_key_version >= 2 && (!mail_required || mail_key_version >= 2),
+    })
+}
 
 pub async fn bootstrap(state: &AppState, user: &RouteUser) -> Result<E2eeBootstrap, AppError> {
     let (devices, password_envelope, calendars) = tokio::try_join!(
@@ -36,6 +97,8 @@ pub async fn bootstrap(state: &AppState, user: &RouteUser) -> Result<E2eeBootstr
         queries::password_envelope(&state.db, &user.id),
         queries::calendars(&state.db, &user.id, false),
     )?;
+    let recovery_kit_required =
+        password_envelope.is_none() && super::recovery::has_legacy_kit(&state.db, &user.id).await?;
     Ok(E2eeBootstrap {
         enabled: true,
         algorithms: E2eeAlgorithms {
@@ -46,6 +109,7 @@ pub async fn bootstrap(state: &AppState, user: &RouteUser) -> Result<E2eeBootstr
         },
         devices: devices.into_iter().map(device_record).collect(),
         password_envelope: password_envelope.map(password_record),
+        recovery_kit_required: recovery_kit_required.then_some(true),
         calendars: calendars.into_iter().map(calendar_record).collect(),
     })
 }
@@ -115,11 +179,8 @@ pub(super) fn wrapped_keys(
 
 fn key_version(key_version: Option<i32>) -> Result<i32, AppError> {
     let key_version = key_version.unwrap_or(1);
-    if key_version < 1 {
-        return Err(AppError::field(
-            "Key version must be at least 1",
-            "keyVersion",
-        ));
+    if !(1..=2).contains(&key_version) {
+        return Err(AppError::field("Key version must be 1 or 2", "keyVersion"));
     }
     Ok(key_version)
 }
@@ -201,7 +262,29 @@ pub async fn register_device(
         wrap_algorithm: trimmed_or(request.wrap_algorithm.as_deref(), DEFAULT_WRAP_ALGORITHM),
         key_version,
     };
-    let device = queries::upsert_device(&state.db, &user.id, device_id, keys).await?;
+    let transaction = state.db.begin().await?;
+    super::migration::lock_account(&transaction, &user.id).await?;
+    if requires_key_recovery(&transaction, &user.id).await? {
+        return Err(AppError::Conflict(KEY_RECOVERY_REQUIRED.into()));
+    }
+    if let Some(envelope) = queries::password_envelope(&transaction, &user.id).await? {
+        if keys.key_version != envelope.key_version {
+            return Err(AppError::Conflict(
+                "Sign in again to update this device's encryption keys.".into(),
+            ));
+        }
+        if envelope.key_version >= 2
+            && (keys.wrap_algorithm != "AES-GCM-256-LOCAL-v2"
+                || keys.public_key_algorithm != "AES-GCM-256-LOCAL-v2"
+                || keys.public_key != "local-device-key-v2")
+        {
+            return Err(AppError::Conflict(
+                "Update Solace to register this device's encryption keys.".into(),
+            ));
+        }
+    }
+    let device = queries::upsert_device(&transaction, &user.id, device_id, keys).await?;
+    transaction.commit().await?;
     tracing::info!(device_row_id = %device.id, "E2EE device registered");
     Ok(device_record(device))
 }
@@ -227,20 +310,91 @@ pub async fn store_password_envelope(
     user: &RouteUser,
     request: PasswordEnvelopeRequest,
 ) -> Result<PasswordEnvelope, AppError> {
+    if request.enrollment_auth_key.as_deref().is_some_and(|proof| {
+        !matches!(
+            crate::auth::password::Presented::of(proof),
+            crate::auth::password::Presented::AuthKey(_)
+        )
+    }) {
+        return Err(AppError::field(
+            "Only a derived auth key is accepted",
+            "enrollmentAuthKey",
+        ));
+    }
+    let create_only = request.create_only.unwrap_or(false);
+    let was_initial = !has_password_envelope(&state.db, &user.id).await?;
+    let credential = if was_initial {
+        crate::auth::store::credential_account(&state.db, &user.id)
+            .await?
+            .and_then(|account| account.password)
+    } else {
+        None
+    };
+    let supplied_proof = request.enrollment_auth_key.is_some();
+    let verified = match (
+        request.enrollment_auth_key.as_deref(),
+        credential.as_deref(),
+    ) {
+        (Some(proof), Some(stored))
+            if matches!(
+                crate::auth::password::Presented::of(proof),
+                crate::auth::password::Presented::AuthKey(_)
+            ) =>
+        {
+            matches!(
+                crate::auth::password::verify(stored, proof, &user.email)
+                    .await
+                    .map_err(AppError::internal)?,
+                crate::auth::password::Verdict::Match { .. }
+            )
+        }
+        _ => false,
+    };
     let keys = password_keys(request)?;
-    let envelope = queries::upsert_password_envelope(&state.db, &user.id, keys).await?;
+    let transaction = state.db.begin().await?;
+    super::migration::lock_account(&transaction, &user.id).await?;
+    if let Some(current) = queries::password_envelope(&transaction, &user.id).await? {
+        if create_only || was_initial || supplied_proof {
+            return Ok(password_record(current));
+        }
+        if keys.key_version != current.key_version {
+            return Err(AppError::Conflict(
+                "Use the encryption migration before changing key generations.".into(),
+            ));
+        }
+    } else {
+        if requires_key_recovery(&transaction, &user.id).await? {
+            return Err(AppError::Conflict(KEY_RECOVERY_REQUIRED.into()));
+        }
+        let current = crate::auth::store::credential_account(&transaction, &user.id)
+            .await?
+            .and_then(|account| account.password);
+        if current != credential || ((keys.key_version >= 2 || supplied_proof) && !verified) {
+            return Err(AppError::Conflict(
+                "Sign in again before setting up encryption.".into(),
+            ));
+        }
+    }
+    let envelope = queries::upsert_password_envelope(&transaction, &user.id, keys).await?;
+    transaction.commit().await?;
     tracing::info!(envelope_id = %envelope.id, "E2EE password envelope stored");
     Ok(password_record(envelope))
 }
 
 /// Whether the account's keys are wrapped with its password, which a password change must then rewrap.
-pub async fn has_password_envelope(
-    state: &AppState,
+pub async fn has_password_envelope<C: ConnectionTrait>(
+    db: &C,
     user_id: &str,
 ) -> Result<bool, sea_orm::DbErr> {
-    Ok(queries::password_envelope(&state.db, user_id)
-        .await?
-        .is_some())
+    Ok(queries::password_envelope(db, user_id).await?.is_some())
+}
+
+pub async fn requires_key_recovery<C: ConnectionTrait>(
+    db: &C,
+    user_id: &str,
+) -> Result<bool, sea_orm::DbErr> {
+    Ok(!has_password_envelope(db, user_id).await?
+        && super::recovery::has_legacy_kit(db, user_id).await?)
 }
 
 /// Stores `keys` on `db`, which a password change passes as the transaction that also writes the new hash.
@@ -249,6 +403,14 @@ pub async fn store_password_keys<C: ConnectionTrait>(
     user_id: &str,
     keys: PasswordKeys,
 ) -> Result<(), sea_orm::DbErr> {
+    super::migration::lock_account(db, user_id).await?;
+    if let Some(current) = queries::password_envelope(db, user_id).await?
+        && current.key_version != keys.key_version
+    {
+        return Err(sea_orm::DbErr::Custom(
+            "Encryption key generation changed".into(),
+        ));
+    }
     let envelope = queries::upsert_password_envelope(db, user_id, keys).await?;
     tracing::info!(envelope_id = %envelope.id, "E2EE password envelope stored");
     Ok(())
@@ -312,7 +474,7 @@ fn device_record(device: user_encryption_device::Model) -> EncryptionDevice {
     }
 }
 
-fn password_record(envelope: user_encryption_password::Model) -> PasswordEnvelope {
+pub(super) fn password_record(envelope: user_encryption_password::Model) -> PasswordEnvelope {
     PasswordEnvelope {
         id: envelope.id,
         user_id: envelope.user_id.into(),
@@ -387,6 +549,21 @@ fn event_record(event: EventRow) -> EncryptionEvent {
     }
 }
 
+/// The password envelope identifies the account-key generation without exposing key material.
+pub async fn account_key_version<C: ConnectionTrait>(
+    db: &C,
+    user_id: &str,
+) -> Result<i32, sea_orm::DbErr> {
+    Ok(user_encryption_password::Entity::find()
+        .select_only()
+        .column(user_encryption_password::Column::KeyVersion)
+        .filter(user_encryption_password::Column::UserId.eq(user_id))
+        .into_tuple::<i32>()
+        .one(db)
+        .await?
+        .unwrap_or(1))
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used)]
@@ -409,6 +586,8 @@ mod tests {
         parallelism: Option<i32>,
     ) -> PasswordEnvelopeRequest {
         PasswordEnvelopeRequest {
+            create_only: None,
+            enrollment_auth_key: None,
             kdf_algorithm: algorithm.map(Into::into),
             kdf_salt: "salt".into(),
             kdf_iterations: iterations,
