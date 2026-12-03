@@ -1,202 +1,91 @@
 /** Boot an isolated iOS simulator or Android emulator and install both test apps. */
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import * as net from "node:net";
+import { once } from "node:events";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import net from "node:net";
 import { join } from "node:path";
 
-import { APPS, directory, isMainModule, output, run, sleepMs, spawnManaged, unpack, type RunOptions } from "./common.ts";
+import { APPS, directory, host, spawnManaged, unpack } from "./common.ts";
 
-export type DeviceDeps = {
-  directory: () => string;
-  run: (command: readonly string[], options?: RunOptions) => string;
-  output: (command: readonly string[]) => string;
-};
+const ANDROID_IMAGE = "system-images;android-36;google_apis;x86_64";
+const EMULATOR_OPTIONS =
+  "-avd solace-e2e -port 5580 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader " +
+  "-memory 2048 -cores 2 -camera-back none -camera-front none";
 
-export const deviceDeps: DeviceDeps = {
-  directory,
-  run,
-  output,
-};
+type DeviceType = { name: string; identifier: string };
+type Runtime = { version: string; identifier: string; isAvailable?: boolean; supportedDeviceTypes?: DeviceType[] };
 
-type SimRuntime = {
-  version: string;
-  identifier: string;
-  isAvailable?: boolean;
-  supportedDeviceTypes?: Array<{ name: string; identifier: string }>;
-};
-
-type SimList = {
-  runtimes: SimRuntime[];
-  devicetypes: Array<{ name: string; identifier: string }>;
-};
-
-function compareVersions(a: string, b: string): number {
-  const partsA = a.split(".").map((part) => Number.parseInt(part, 10));
-  const partsB = b.split(".").map((part) => Number.parseInt(part, 10));
-  const len = Math.max(partsA.length, partsB.length);
-  for (let i = 0; i < len; i++) {
-    const diff = (partsA[i] ?? 0) - (partsB[i] ?? 0);
-    if (diff !== 0) return diff;
-  }
-  return 0;
+function saveDevice(id: string, platform: "ios" | "android"): void {
+  writeFileSync(join(directory(), "private/device.json"), JSON.stringify({ id, platform }));
 }
 
 export function ios(): void {
-  const developer = process.env.DEVELOPER_DIR || deviceDeps.output(["xcode-select", "-p"]);
+  const developer = process.env.DEVELOPER_DIR || host.output(["xcode-select", "-p"]);
   const simulator = join(developer, "Applications/Simulator.app");
-  const available = JSON.parse(deviceDeps.output(["xcrun", "simctl", "list", "-j"])) as SimList;
-  let runtimes = available.runtimes.filter(
-    (runtime) => runtime.isAvailable && runtime.identifier.includes(".SimRuntime.iOS-"),
-  );
+  const available: { runtimes: Runtime[]; devicetypes: DeviceType[] } = JSON.parse(host.output(["xcrun", "simctl", "list", "-j"]));
   const requested = process.env.SOLACE_E2E_IOS_RUNTIME;
-  if (requested) {
-    runtimes = runtimes.filter(
-      (runtime) => runtime.version === requested || runtime.version.startsWith(`${requested}.`),
-    );
-  }
-  if (runtimes.length === 0) {
-    throw new Error("The configured iOS simulator runtime is not installed");
-  }
-  const runtime = runtimes.reduce((best, current) =>
-    compareVersions(current.version, best.version) > 0 ? current : best,
-  );
-  const deviceTypes = runtime.supportedDeviceTypes ?? available.devicetypes;
-  const models = new Map<string, string>();
-  for (const model of deviceTypes) {
-    if (model.name.startsWith("iPhone")) {
-      models.set(model.name, model.identifier);
-    }
-  }
-  const firstModel = models.values().next().value;
-  if (!firstModel) {
-    throw new Error(`iOS ${runtime.version} has no supported iPhone simulator model`);
-  }
-  const model = models.get("iPhone 17 Pro Max") ?? models.get("iPhone 18 Pro Max") ?? firstModel;
-  console.log(`Creating ${model} on iOS ${runtime.version}`);
-  const identifier = deviceDeps.output(["xcrun", "simctl", "create", "Solace E2E", model, runtime.identifier]);
-  writeFileSync(join(deviceDeps.directory(), "private/device.json"), JSON.stringify({ id: identifier, platform: "ios" }));
-  deviceDeps.run(["defaults", "write", "com.apple.iphonesimulator", "ConnectHardwareKeyboard", "-bool", "false"]);
-  deviceDeps.run(["xcrun", "simctl", "boot", identifier]);
-  deviceDeps.run(["xcrun", "simctl", "bootstatus", identifier, "-b"]);
+  const [runtime] = available.runtimes
+    .filter(({ identifier, isAvailable }) => isAvailable && identifier.includes(".SimRuntime.iOS-"))
+    .filter(({ version }) => !requested || `${version}.`.startsWith(`${requested}.`))
+    .sort((a, b) => b.version.localeCompare(a.version, "en", { numeric: true }));
+  if (!runtime) throw new Error("The configured iOS simulator runtime is not installed");
+  const phones = (runtime.supportedDeviceTypes ?? available.devicetypes).filter(({ name }) => name.startsWith("iPhone"));
+  const named = (name: string) => phones.find((phone) => phone.name === name);
+  const model = named("iPhone 17 Pro Max") ?? named("iPhone 18 Pro Max") ?? phones[0];
+  if (!model) throw new Error(`iOS ${runtime.version} has no supported iPhone simulator model`);
+  console.log(`Creating ${model.identifier} on iOS ${runtime.version}`);
+  const device = host.output(["xcrun", "simctl", "create", "Solace E2E", model.identifier, runtime.identifier]);
+  saveDevice(device, "ios");
+  host.run(["defaults", "write", "com.apple.iphonesimulator", "ConnectHardwareKeyboard", "-bool", "false"]);
+  host.run(["xcrun", "simctl", "boot", device]);
+  host.run(["xcrun", "simctl", "bootstatus", device, "-b"]);
   // Xcode 27 replaced Simulator.app with Device Hub; a headless simulator has no host keyboard to disconnect.
-  if (existsSync(simulator) && statSync(simulator).isDirectory()) {
-    deviceDeps.run([
-      "open",
-      "-a",
-      simulator,
-      "--args",
-      "-CurrentDeviceUDID",
-      identifier,
-      "-ConnectHardwareKeyboard",
-      "NO",
-    ]);
+  if (existsSync(simulator)) {
+    host.run(["open", "-a", simulator, "--args", "-CurrentDeviceUDID", device, "-ConnectHardwareKeyboard", "NO"]);
   }
-  deviceDeps.run(["xcrun", "simctl", "ui", identifier, "appearance", "light"]);
-  for (const app of APPS) {
-    deviceDeps.run(["xcrun", "simctl", "install", identifier, join(deviceDeps.directory(), `binaries/${app}.app`)]);
-  }
+  host.run(["xcrun", "simctl", "ui", device, "appearance", "light"]);
+  for (const app of APPS) host.run(["xcrun", "simctl", "install", device, join(directory(), `binaries/${app}.app`)]);
 }
 
-function assertPortFree(port: number): Promise<void> {
-  return new Promise((resolvePromise, reject) => {
-    const server = net.createServer();
-    server.once("error", reject);
-    server.listen(port, "127.0.0.1", () => {
-      server.close((err) => (err ? reject(err) : resolvePromise()));
-    });
-  });
-}
-
-export async function android(): Promise<void> {
+async function android(): Promise<void> {
   for (const port of [5580, 5581]) {
-    await assertPortFree(port);
+    const probe = net.createServer().listen(port, "127.0.0.1");
+    await once(probe, "listening");
+    probe.close();
   }
   const sdk = process.env.ANDROID_HOME ?? process.env.ANDROID_SDK_ROOT ?? "";
-  const sdkmanager = join(sdk, "cmdline-tools/latest/bin/sdkmanager");
-  const avdmanager = join(sdk, "cmdline-tools/latest/bin/avdmanager");
-  const image = "system-images;android-36;google_apis;x86_64";
-  deviceDeps.run([sdkmanager, image, "platform-tools", "emulator"], { quietStdout: true });
-  const avdHome = join(deviceDeps.directory(), "private/android/avd");
-  mkdirSync(avdHome, { recursive: true });
-  const environment: NodeJS.ProcessEnv = {
-    ...process.env,
-    ANDROID_AVD_HOME: avdHome,
-    ANDROID_USER_HOME: join(deviceDeps.directory(), "private/android"),
-  };
-  deviceDeps.run(
-    [avdmanager, "create", "avd", "--force", "--name", "solace-e2e", "--package", image, "--device", "pixel_6"],
-    { input: "no\n", env: environment },
-  );
-  const emulator = join(sdk, "emulator/emulator");
-  const child = spawnManaged(
-    "emulator",
-    [
-      emulator,
-      "-avd",
-      "solace-e2e",
-      "-port",
-      "5580",
-      "-no-window",
-      "-no-audio",
-      "-no-boot-anim",
-      "-no-snapshot",
-      "-gpu",
-      "swiftshader",
-      "-memory",
-      "2048",
-      "-cores",
-      "2",
-      "-camera-back",
-      "none",
-      "-camera-front",
-      "none",
-    ],
-    environment,
-  );
-  const identifier = "emulator-5580";
-  const adb = [join(sdk, "platform-tools/adb"), "-s", identifier];
+  const tools = join(sdk, "cmdline-tools/latest/bin");
+  host.run([join(tools, "sdkmanager"), ANDROID_IMAGE, "platform-tools", "emulator"], { stdout: "ignore" });
+  const home = join(directory(), "private/android");
+  const env = { ...process.env, ANDROID_AVD_HOME: join(home, "avd"), ANDROID_USER_HOME: home };
+  mkdirSync(env.ANDROID_AVD_HOME, { recursive: true });
+  const avd = ["--name", "solace-e2e", "--package", ANDROID_IMAGE, "--device", "pixel_6"];
+  host.run([join(tools, "avdmanager"), "create", "avd", "--force", ...avd], { input: "no\n", env });
+  const emulator = spawnManaged("emulator", [join(sdk, "emulator/emulator"), ...EMULATOR_OPTIONS.split(" ")], env);
+
+  const device = "emulator-5580";
+  const adb = (...args: string[]) => [join(sdk, "platform-tools/adb"), "-s", device, ...args];
   const deadline = Date.now() + 240_000;
-  let booted = false;
-  while (Date.now() < deadline) {
-    if (child.exitCode !== null || child.signalCode !== null) {
-      const log = readFileSync(join(deviceDeps.directory(), "private/emulator.log"), "utf8");
-      for (const line of log.split(/\r?\n/).slice(-80)) {
-        if (/\b(ERROR|FATAL|PANIC)\s*[|:]/.test(line)) {
-          console.log(line);
-        }
-      }
-      throw new Error(`The isolated Android emulator exited with status ${child.exitCode ?? child.signalCode}`);
+  while (host.attempt(adb("shell", "getprop", "sys.boot_completed")).stdout.trim() !== "1") {
+    if (emulator.exitCode !== null || emulator.signalCode !== null) {
+      const log = readFileSync(join(directory(), "private/emulator.log"), "utf8").split("\n").slice(-80);
+      console.log(log.filter((line) => /\b(ERROR|FATAL|PANIC)\s*[|:]/.test(line)).join("\n"));
+      throw new Error(`The isolated Android emulator exited with status ${emulator.exitCode ?? emulator.signalCode}`);
     }
-    const result = spawnSync(adb[0], [...adb.slice(1), "shell", "getprop", "sys.boot_completed"], { encoding: "utf8" });
-    if ((result.stdout ?? "").trim() === "1") {
-      booted = true;
-      break;
-    }
-    await sleepMs(2000);
+    if (Date.now() > deadline) throw new Error("Android emulator did not boot");
+    await Bun.sleep(2000);
   }
-  if (!booted) {
-    throw new Error("Android emulator did not boot");
-  }
-  writeFileSync(join(deviceDeps.directory(), "private/device.json"), JSON.stringify({ id: identifier, platform: "android" }));
+  saveDevice(device, "android");
   for (const scale of ["window_animation_scale", "transition_animation_scale", "animator_duration_scale"]) {
-    deviceDeps.run([...adb, "shell", "settings", "put", "global", scale, "1"]);
+    host.run(adb("shell", "settings", "put", "global", scale, "1"));
   }
   // Maestro reads rendered mail through accessibility as the reader switches WebViews.
-  deviceDeps.run([...adb, "shell", "echo '_ --force-renderer-accessibility=complete' > /data/local/tmp/webview-command-line"]);
-  deviceDeps.run([...adb, "reverse", "tcp:4001", "tcp:4001"]);
-  deviceDeps.run([...adb, "reverse", "tcp:59000", "tcp:59000"]);
-  for (const app of APPS) {
-    deviceDeps.run([...adb, "install", "-r", join(deviceDeps.directory(), `binaries/${app}.apk`)]);
-  }
+  host.run(adb("shell", "echo '_ --force-renderer-accessibility=complete' > /data/local/tmp/webview-command-line"));
+  for (const port of [4001, 59000]) host.run(adb("reverse", `tcp:${port}`, `tcp:${port}`));
+  for (const app of APPS) host.run(adb("install", "-r", join(directory(), `binaries/${app}.apk`)));
 }
 
-if (isMainModule(import.meta.url)) {
-  const platform = process.argv[2];
-  const tool = await unpack("maestro", "maestro");
-  writeFileSync(join(directory(), "private/maestro-path"), tool);
-  if (platform === "ios") {
-    ios();
-  } else {
-    await android();
-  }
+if (import.meta.main) {
+  writeFileSync(join(directory(), "private/maestro-path"), unpack("maestro", "maestro"));
+  if (process.argv[2] === "ios") ios();
+  else await android();
 }

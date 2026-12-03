@@ -1,25 +1,17 @@
 /** Adds the iOS Notification Service Extension; the App Group id doubles as its keychain access group. */
 const fs = require("node:fs") as typeof import("node:fs");
 const path = require("node:path") as typeof import("node:path");
-const settings = require("../../expo-apps.json") as {
-  version: string;
-  initialBuildNumber: number;
-  notificationExtensionTargetName: string;
-  notificationExtensionBundleSuffix: string;
-};
-const {
-  withDangerousMod,
-  withEntitlementsPlist,
-  withXcodeProject,
-} = require("expo/config-plugins") as typeof import("expo/config-plugins");
+const settings =
+  require("../../expo-apps.json") as typeof import("../../expo-apps.json");
+const { withDangerousMod, withEntitlementsPlist, withXcodeProject } =
+  require("expo/config-plugins") as typeof import("expo/config-plugins");
 
+type ExpoConfig = import("expo/config").ExpoConfig;
 type ExtensionProps = {
   appGroup: string;
   keychainService: string;
   deploymentTarget: string;
 };
-
-type ExpoConfig = import("expo/config").ExpoConfig;
 
 const TARGET_NAME = settings.notificationExtensionTargetName;
 const SWIFT_FILE = "NotificationService.swift";
@@ -28,12 +20,15 @@ const ENTITLEMENTS_FILE = `${TARGET_NAME}.entitlements`;
 const PRIVACY_FILE = "PrivacyInfo.xcprivacy";
 const APP_GROUPS_ENTITLEMENT = "com.apple.security.application-groups";
 
-function extensionBundleIdentifier(appBundleIdentifier: string): string {
+function extensionBundleIdentifier(appBundleIdentifier: string) {
   return `${appBundleIdentifier}.${settings.notificationExtensionBundleSuffix}`;
 }
 
-function escapeXml(value: string): string {
-  return String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+function escapeXml(value: string) {
+  return String(value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
 }
 
 function infoPlist({
@@ -41,12 +36,7 @@ function infoPlist({
   buildNumber,
   appGroup,
   keychainService,
-}: {
-  version: string;
-  buildNumber: string;
-  appGroup: string;
-  keychainService: string;
-}): string {
+}: Record<"version" | "buildNumber" | "appGroup" | "keychainService", string>) {
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -85,7 +75,7 @@ function infoPlist({
 `;
 }
 
-function entitlementsPlist(appGroup: string): string {
+function entitlementsPlist(appGroup: string) {
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -99,47 +89,64 @@ function entitlementsPlist(appGroup: string): string {
 `;
 }
 
-function withAppGroupEntitlement(config: ExpoConfig, { appGroup }: ExtensionProps): ExpoConfig {
+function withAppGroupEntitlement(
+  config: ExpoConfig,
+  { appGroup }: ExtensionProps,
+) {
   return withEntitlementsPlist(config, (mod) => {
-    const existing = Array.isArray(mod.modResults[APP_GROUPS_ENTITLEMENT])
-      ? (mod.modResults[APP_GROUPS_ENTITLEMENT] as string[])
-      : [];
-    const groups = new Set(existing);
+    const groups = new Set(
+      mod.modResults[APP_GROUPS_ENTITLEMENT] as string[] | undefined,
+    );
     groups.add(appGroup);
     mod.modResults[APP_GROUPS_ENTITLEMENT] = [...groups];
     return mod;
   });
 }
 
-function withExtensionFiles(config: ExpoConfig, props: ExtensionProps): ExpoConfig {
+function withExtensionFiles(config: ExpoConfig, props: ExtensionProps) {
   return withDangerousMod(config, [
     "ios",
     async (mod) => {
-      const targetDir = path.join(mod.modRequest.platformProjectRoot, TARGET_NAME);
+      const targetDir = path.join(
+        mod.modRequest.platformProjectRoot,
+        TARGET_NAME,
+      );
       await fs.promises.mkdir(targetDir, { recursive: true });
-      await fs.promises.copyFile(require.resolve(`./${SWIFT_FILE}`), path.join(targetDir, SWIFT_FILE));
-      await fs.promises.copyFile(require.resolve(`./${PRIVACY_FILE}`), path.join(targetDir, PRIVACY_FILE));
+      await fs.promises.copyFile(
+        require.resolve(`./${SWIFT_FILE}`),
+        path.join(targetDir, SWIFT_FILE),
+      );
+      await fs.promises.copyFile(
+        require.resolve(`./${PRIVACY_FILE}`),
+        path.join(targetDir, PRIVACY_FILE),
+      );
       await fs.promises.writeFile(
         path.join(targetDir, INFO_PLIST_FILE),
         infoPlist({
           version: mod.version ?? settings.version,
-          buildNumber: mod.ios?.buildNumber ?? String(settings.initialBuildNumber),
+          buildNumber:
+            mod.ios?.buildNumber ?? String(settings.initialBuildNumber),
           appGroup: props.appGroup,
           keychainService: props.keychainService,
         }),
       );
-      await fs.promises.writeFile(path.join(targetDir, ENTITLEMENTS_FILE), entitlementsPlist(props.appGroup));
+      await fs.promises.writeFile(
+        path.join(targetDir, ENTITLEMENTS_FILE),
+        entitlementsPlist(props.appGroup),
+      );
       return mod;
     },
   ]);
 }
 
-function withExtensionTarget(config: ExpoConfig, props: ExtensionProps): ExpoConfig {
+function withExtensionTarget(config: ExpoConfig, props: ExtensionProps) {
   return withXcodeProject(config, (mod) => {
     const project = mod.modResults;
     const bundleIdentifier = mod.ios?.bundleIdentifier;
     if (!bundleIdentifier) {
-      throw new Error("notification-service-extension: ios.bundleIdentifier is required");
+      throw new Error(
+        "notification-service-extension: ios.bundleIdentifier is required",
+      );
     }
 
     // `xcode` assumes these sections exist when adding target dependencies.
@@ -147,10 +154,16 @@ function withExtensionTarget(config: ExpoConfig, props: ExtensionProps): ExpoCon
     objects.PBXTargetDependency = objects.PBXTargetDependency ?? {};
     objects.PBXContainerItemProxy = objects.PBXContainerItemProxy ?? {};
 
-    let targetId = project.findTargetKey(TARGET_NAME) || project.findTargetKey(`"${TARGET_NAME}"`);
+    let targetId =
+      project.findTargetKey(TARGET_NAME) ||
+      project.findTargetKey(`"${TARGET_NAME}"`);
     const mainGroupId = project.getFirstProject().firstProject.mainGroup;
     if (!targetId) {
-      const group = project.addPbxGroup([SWIFT_FILE, INFO_PLIST_FILE, ENTITLEMENTS_FILE], TARGET_NAME, TARGET_NAME);
+      const group = project.addPbxGroup(
+        [SWIFT_FILE, INFO_PLIST_FILE, ENTITLEMENTS_FILE],
+        TARGET_NAME,
+        TARGET_NAME,
+      );
       project.addToPbxGroup(group.uuid, mainGroupId);
 
       const target = project.addTarget(
@@ -159,17 +172,38 @@ function withExtensionTarget(config: ExpoConfig, props: ExtensionProps): ExpoCon
         TARGET_NAME,
         extensionBundleIdentifier(bundleIdentifier),
       );
-      project.addBuildPhase([SWIFT_FILE], "PBXSourcesBuildPhase", "Sources", target.uuid);
-      project.addBuildPhase([], "PBXResourcesBuildPhase", "Resources", target.uuid);
-      project.addBuildPhase([], "PBXFrameworksBuildPhase", "Frameworks", target.uuid);
+      project.addBuildPhase(
+        [SWIFT_FILE],
+        "PBXSourcesBuildPhase",
+        "Sources",
+        target.uuid,
+      );
+      project.addBuildPhase(
+        [],
+        "PBXResourcesBuildPhase",
+        "Resources",
+        target.uuid,
+      );
+      project.addBuildPhase(
+        [],
+        "PBXFrameworksBuildPhase",
+        "Frameworks",
+        target.uuid,
+      );
       targetId = target.uuid;
       if (mod.ios?.appleTeamId) {
-        project.addTargetAttribute("DevelopmentTeam", mod.ios.appleTeamId, target);
+        project.addTargetAttribute(
+          "DevelopmentTeam",
+          mod.ios.appleTeamId,
+          target,
+        );
       }
     }
-    const privacyFile = project.addFile(`${TARGET_NAME}/${PRIVACY_FILE}`, mainGroupId, {
-      lastKnownFileType: "text.xml",
-    });
+    const privacyFile = project.addFile(
+      `${TARGET_NAME}/${PRIVACY_FILE}`,
+      mainGroupId,
+      { lastKnownFileType: "text.xml" },
+    );
     if (privacyFile) {
       privacyFile.uuid = project.generateUuid();
       privacyFile.target = targetId;
@@ -177,10 +211,7 @@ function withExtensionTarget(config: ExpoConfig, props: ExtensionProps): ExpoCon
       project.addToPbxResourcesBuildPhase(privacyFile);
     }
 
-    const configurations = project.pbxXCBuildConfigurationSection() as Record<
-      string,
-      { buildSettings?: Record<string, string> }
-    >;
+    const configurations = project.pbxXCBuildConfigurationSection();
     for (const key of Object.keys(configurations)) {
       const buildSettings = configurations[key]?.buildSettings;
       if (!buildSettings || buildSettings.PRODUCT_NAME !== `"${TARGET_NAME}"`) {
@@ -191,9 +222,12 @@ function withExtensionTarget(config: ExpoConfig, props: ExtensionProps): ExpoCon
       buildSettings.INFOPLIST_FILE = `${TARGET_NAME}/${INFO_PLIST_FILE}`;
       buildSettings.IPHONEOS_DEPLOYMENT_TARGET = props.deploymentTarget;
       buildSettings.MARKETING_VERSION = mod.version ?? settings.version;
-      buildSettings.CURRENT_PROJECT_VERSION = mod.ios?.buildNumber ?? String(settings.initialBuildNumber);
+      buildSettings.CURRENT_PROJECT_VERSION =
+        mod.ios?.buildNumber ?? String(settings.initialBuildNumber);
       buildSettings.SWIFT_VERSION = "5.0";
-      buildSettings.TARGETED_DEVICE_FAMILY = mod.ios?.supportsTablet ? `"1,2"` : `"1"`;
+      buildSettings.TARGETED_DEVICE_FAMILY = mod.ios?.supportsTablet
+        ? `"1,2"`
+        : `"1"`;
       buildSettings.GENERATE_INFOPLIST_FILE = "NO";
       if (mod.ios?.appleTeamId) {
         buildSettings.DEVELOPMENT_TEAM = mod.ios.appleTeamId;
@@ -203,24 +237,21 @@ function withExtensionTarget(config: ExpoConfig, props: ExtensionProps): ExpoCon
   });
 }
 
-function withNotificationServiceExtension(config: ExpoConfig, props?: Partial<ExtensionProps>): ExpoConfig {
+function withNotificationServiceExtension(
+  config: ExpoConfig,
+  props: ExtensionProps,
+) {
   if (!props?.appGroup || !props?.keychainService || !props?.deploymentTarget) {
-    throw new Error("notification-service-extension: appGroup, keychainService, and deploymentTarget are required");
+    throw new Error(
+      "notification-service-extension: appGroup, keychainService, and deploymentTarget are required",
+    );
   }
-  const validated: ExtensionProps = {
-    appGroup: props.appGroup,
-    keychainService: props.keychainService,
-    deploymentTarget: props.deploymentTarget,
-  };
-  let updated = withAppGroupEntitlement(config, validated);
-  updated = withExtensionFiles(updated, validated);
-  updated = withExtensionTarget(updated, validated);
-  return updated;
+  config = withAppGroupEntitlement(config, props);
+  config = withExtensionFiles(config, props);
+  config = withExtensionTarget(config, props);
+  return config;
 }
 
-const exported = Object.assign(withNotificationServiceExtension, {
-  TARGET_NAME,
-  extensionBundleIdentifier,
-});
-
-module.exports = exported;
+module.exports = withNotificationServiceExtension;
+module.exports.TARGET_NAME = TARGET_NAME;
+module.exports.extensionBundleIdentifier = extensionBundleIdentifier;

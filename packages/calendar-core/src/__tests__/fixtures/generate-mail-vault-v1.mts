@@ -4,20 +4,20 @@ import { writeFile } from "node:fs/promises";
 import * as openpgp from "openpgp";
 import { createE2eeModule } from "@workspace/e2ee";
 
-(globalThis as { Worker?: unknown }).Worker = undefined;
+globalThis.Worker = undefined;
 mock.module("@workspace/logger", () => ({
   createLogger: () => ({ debug() {}, info() {}, warn() {}, error() {} }),
 }));
 mock.module("expo-crypto", () => ({
-  getRandomValues: <T extends ArrayBufferView>(bytes: T) => crypto.getRandomValues(bytes),
+  getRandomValues: (bytes) => crypto.getRandomValues(bytes),
 }));
 mock.module("@workspace/native-core/lib/load-quick-crypto", () => ({
   loadQuickCrypto: () => null,
 }));
 
 const web = await import("../../../../../apps/web/lib/mail/vault-crypto.ts");
-const native = await import("../../../../../apps/native-mail/src/lib/mail/native-vault-crypto.ts");
-
+const native =
+  await import("../../../../../apps/native-mail/src/lib/mail/native-vault-crypto.ts");
 const singleLane = {
   saltB64: "AAECAwQFBgcICQoLDA0ODw==",
   memoryKiB: 512,
@@ -27,13 +27,32 @@ const singleLane = {
 const fourLanes = { ...singleLane, memoryKiB: 1024, parallelism: 4 };
 const secret = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
 const inputs = [
-  { id: "web-base64url-p1", producer: "web", passphrase: secret, kdfParams: singleLane },
-  { id: "native-base64url-p4", producer: "native-noble", passphrase: secret, kdfParams: fourLanes },
-  { id: "web-unicode-p4", producer: "web", passphrase: "synthetic-é-🔑-日本語", kdfParams: fourLanes },
-  { id: "native-unicode-p1", producer: "native-noble", passphrase: "synthetic-é-🔑-日本語", kdfParams: singleLane },
-] as const;
-
-const rawReference: unknown = JSON.parse(
+  {
+    id: "web-base64url-p1",
+    producer: "web",
+    passphrase: secret,
+    kdfParams: singleLane,
+  },
+  {
+    id: "native-base64url-p4",
+    producer: "native-noble",
+    passphrase: secret,
+    kdfParams: fourLanes,
+  },
+  {
+    id: "web-unicode-p4",
+    producer: "web",
+    passphrase: "synthetic-é-🔑-日本語",
+    kdfParams: fourLanes,
+  },
+  {
+    id: "native-unicode-p1",
+    producer: "native-noble",
+    passphrase: "synthetic-é-🔑-日本語",
+    kdfParams: singleLane,
+  },
+];
+const reference = JSON.parse(
   execFileSync(
     "node",
     [
@@ -55,9 +74,9 @@ const rawReference: unknown = JSON.parse(
     { input: JSON.stringify(inputs), encoding: "utf8" },
   ),
 );
-const reference = rawReference as { node: string; openssl: string; vectors: Array<{ expectedKeyHex: string }> };
-
-const accountKeyB64 = Buffer.from(Array.from({ length: 32 }, (_, index) => index)).toString("base64");
+const accountKeyB64 = Buffer.from(
+  Array.from({ length: 32 }, (_, index) => index),
+).toString("base64");
 const accountKey = await crypto.subtle.importKey(
   "raw",
   Buffer.from(accountKeyB64, "base64"),
@@ -66,20 +85,24 @@ const accountKey = await crypto.subtle.importKey(
   ["encrypt", "decrypt"],
 );
 const e2ee = createE2eeModule(crypto);
-const fixtures: Array<Record<string, unknown>> = [];
+const fixtures = [];
 
 for (const [index, input] of inputs.entries()) {
   const generated = await openpgp.generateKey({
     type: "ecc",
     curve: "curve25519Legacy",
-    userIDs: [{ name: "Synthetic fixture only", email: "vault-fixture@solace.test" }],
+    userIDs: [
+      { name: "Synthetic fixture only", email: "vault-fixture@solace.test" },
+    ],
     passphrase: input.passphrase,
     format: "armored",
     date: new Date("2026-11-10T00:00:00Z"),
   });
   const publicKey = await openpgp.readKey({ armoredKey: generated.publicKey });
   const privateKey = await openpgp.decryptKey({
-    privateKey: await openpgp.readPrivateKey({ armoredKey: generated.privateKey }),
+    privateKey: await openpgp.readPrivateKey({
+      armoredKey: generated.privateKey,
+    }),
     passphrase: input.passphrase,
   });
   const expectedVault = {
@@ -88,18 +111,25 @@ for (const [index, input] of inputs.entries()) {
     publicKeyArmored: generated.publicKey,
     publicKeyFingerprint: publicKey.getFingerprint(),
     encryptedPrivateKeyArmored: generated.privateKey,
-    kdf: "argon2id" as const,
+    kdf: "argon2id",
     kdfParams: input.kdfParams,
-    vaultVersion: 1 as const,
+    vaultVersion: 1,
     createdAt: "2026-11-10T00:00:00.000Z",
   };
   const producer = input.producer === "web" ? web : native;
-  const output = await producer.createEncryptedMailVault(expectedVault, input.passphrase, input.kdfParams);
+  const output = await producer.createEncryptedMailVault(
+    expectedVault,
+    input.passphrase,
+    input.kdfParams,
+  );
   const consumer = input.producer === "web" ? native : web;
-  const opened = await consumer.unlockEncryptedMailVault(output.encryptedVaultB64, input.passphrase, input.kdfParams);
-  if (JSON.stringify(opened) !== JSON.stringify(expectedVault)) {
+  const opened = await consumer.unlockEncryptedMailVault(
+    output.encryptedVaultB64,
+    input.passphrase,
+    input.kdfParams,
+  );
+  if (JSON.stringify(opened) !== JSON.stringify(expectedVault))
     throw new Error("Foreign vault reader disagrees");
-  }
   const plaintext = `Synthetic fixture ${input.id}: private mail stays on-device.`;
   const armoredMessage = await openpgp.encrypt({
     message: await openpgp.createMessage({ text: plaintext }),
@@ -108,7 +138,11 @@ for (const [index, input] of inputs.entries()) {
     format: "armored",
   });
   const wrappedSecret = JSON.stringify(
-    await e2ee.encryptJsonPayload(accountKey, { secret: input.passphrase }, "mail-vault-secret"),
+    await e2ee.encryptJsonPayload(
+      accountKey,
+      { secret: input.passphrase },
+      "mail-vault-secret",
+    ),
   );
   fixtures.push({
     ...input,
@@ -123,9 +157,10 @@ for (const [index, input] of inputs.entries()) {
 
 await writeFile(
   new URL("./mail-vault-v1.json", import.meta.url),
-  `${JSON.stringify(
+  JSON.stringify(
     {
-      notice: "SYNTHETIC TEST MATERIAL ONLY. Never use these keys, passwords or accounts outside tests.",
+      notice:
+        "SYNTHETIC TEST MATERIAL ONLY. Never use these keys, passwords or accounts outside tests.",
       formatVersion: 1,
       baseline: "475ff6dbd80710f8b4f419c49bc0d4582fe02f73",
       producerRuntime: `Bun ${Bun.version}`,
@@ -139,5 +174,5 @@ await writeFile(
     },
     null,
     2,
-  )}\n`,
+  ) + "\n",
 );

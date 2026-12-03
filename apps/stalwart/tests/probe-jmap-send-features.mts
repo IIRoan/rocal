@@ -1,17 +1,14 @@
-/** Probe JMAP vacation responder and send-hold features on fresh, outbound-isolated containers. */
-import { resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+/** Probe the JMAP vacation responder and send holds on fresh, outbound-isolated Stalwart containers. */
 import { parseArgs } from "node:util";
 
-import { Probe, asArray, asRecord, asString, waitUntil, withTarget, type JsonRecord } from "./probe-subject-search.mts";
+import { CORE, getSession, jmapClient, MAIL, type Session, waitUntil, withTarget } from "./probe-subject-search.mts";
 
 const VACATION = "urn:ietf:params:jmap:vacationresponse";
 const SUBMISSION = "urn:ietf:params:jmap:submission";
-const SEND_USING = ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail", SUBMISSION];
 const SENDER = "noreply@solace.test";
 const EXTERNAL = "probe@example.com";
-const SUBJECT = "solace send hold probe ";
-const UPDATE: JsonRecord = {
+const SUBJECT = "solace send hold probe";
+const UPDATE = {
   isEnabled: true,
   fromDate: "2026-12-23T23:00:00Z",
   toDate: "2027-01-04T23:00:00Z",
@@ -20,225 +17,121 @@ const UPDATE: JsonRecord = {
   htmlBody: null,
 };
 
-type SendContext = { account: string; drafts: string; identity: string };
+/** RFC 4865 hold times carry no fraction of a second. */
+const daysFromNow = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString().replace(/\.\d+Z$/, "Z");
 
-class SendFeaturesProbe extends Probe {
-  async vacation(method: string, args: JsonRecord, session: JsonRecord): Promise<JsonRecord> {
-    const primary = asRecord(session.primaryAccounts, "primaryAccounts");
-    const account = asString(primary[VACATION] ?? primary["urn:ietf:params:jmap:mail"], "account");
-    return this.callUsing(["urn:ietf:params:jmap:core", VACATION], method, { accountId: account, ...args });
-  }
+async function probeVacation(base: string, session: Session): Promise<boolean> {
+  const jmap = jmapClient(base, [CORE, VACATION]);
+  const accountId = session.primaryAccounts[VACATION] ?? session.primaryAccounts[MAIL];
+  const [{ updated }] = await jmap(["VacationResponse/set", { accountId, update: { singleton: UPDATE } }]);
+  const [{ list }] = await jmap(["VacationResponse/get", { accountId, ids: ["singleton"] }]);
+  await jmap(["VacationResponse/set", { accountId, update: { singleton: { isEnabled: false } } }]);
+  return updated?.singleton !== undefined && Object.entries(UPDATE).every(([key, value]) => list[0]?.[key] === value);
+}
 
-  async callUsing(using: readonly string[], method: string, args: JsonRecord): Promise<JsonRecord> {
-    const body = JSON.stringify({ using, methodCalls: [[method, args, "probe"]] });
-    const res = await this.request("/jmap/", body);
-    const first = asArray(asArray(res.methodResponses, "methodResponses")[0], "methodResponses[0]");
-    if (first[0] !== method) {
-      throw new Error("Synthetic JMAP method refused");
-    }
-    return asRecord(first[1], "methodResponse");
-  }
+async function probeHolds(base: string, session: Session) {
+  const jmap = jmapClient(base, [CORE, MAIL, SUBMISSION]);
+  const accountId = session.primaryAccounts[MAIL];
+  const capability = session.accounts[accountId].accountCapabilities[SUBMISSION] ?? {};
+  const [{ list: mailboxes }, { list: identities }] = await jmap(["Mailbox/get", { accountId }], ["Identity/get", { accountId }]);
+  const mailbox = (role: string) => mailboxes.find((box) => box.role === role)?.id ?? "";
 
-  async sendCalls(calls: unknown[]): Promise<JsonRecord[]> {
-    const body = JSON.stringify({ using: SEND_USING, methodCalls: calls });
-    const res = await this.request("/jmap/", body);
-    return asArray(res.methodResponses, "methodResponses").map((entry) =>
-      asRecord(asArray(entry, "methodResponse")[1], "methodResponse[1]"),
-    );
-  }
-
-  async submit(
-    context: SendContext,
-    recipient: string,
-    parameters: Record<string, string>,
-    label: string,
-    destroy = false,
-  ): Promise<[string, JsonRecord]> {
-    const email: JsonRecord = {
-      mailboxIds: { [context.drafts]: true },
+  const submit = async (label: string, parameters: object, recipient = SENDER, onSuccessDestroyEmail?: string[]) => {
+    const email = {
+      mailboxIds: { [mailbox("drafts")]: true },
       keywords: { $draft: true },
       from: [{ email: SENDER }],
       to: [{ email: recipient }],
-      subject: SUBJECT + label,
+      subject: `${SUBJECT} ${label}`,
       textBody: [{ partId: "t", type: "text/plain" }],
       bodyValues: { t: { value: "Probe." } },
     };
-    const submission: JsonRecord = {
-      accountId: context.account,
-      create: {
-        s: {
-          identityId: context.identity,
-          emailId: "#d",
-          envelope: {
-            mailFrom: { email: SENDER, parameters },
-            rcptTo: [{ email: recipient }],
-          },
-        },
-      },
+    const envelope = { mailFrom: { email: SENDER, parameters }, rcptTo: [{ email: recipient }] };
+    const submission = { identityId: identities[0].id, emailId: "#email", envelope };
+    const [saved, submitted, implicit] = await jmap(
+      ["Email/set", { accountId, create: { email } }],
+      ["EmailSubmission/set", { accountId, create: { submission }, onSuccessDestroyEmail }],
+    );
+    return {
+      id: "",
+      ...submitted.created?.submission,
+      refused: submitted.notCreated?.submission !== undefined,
+      emailDestroyed: implicit?.destroyed?.includes(saved.created?.email?.id ?? "") ?? false,
     };
-    if (destroy) submission.onSuccessDestroyEmail = ["#s"];
-    const [created, submitted, ...implicit] = await this.sendCalls([
-      ["Email/set", { accountId: context.account, create: { d: email } }, "0"],
-      ["EmailSubmission/set", submission, "1"],
-    ]);
-    const emailId = asString(asRecord(asRecord(created.created, "created").d, "created.d").id, "created.d.id");
-    const destroyed = implicit[0] && Array.isArray(implicit[0].destroyed) ? implicit[0].destroyed : [];
-    return [emailId, { ...submitted, destroyed }];
+  };
+
+  const cancel = async (id: string) => {
+    const [result] = await jmap(["EmailSubmission/set", { accountId, update: { [id]: { undoStatus: "canceled" } } }]);
+    return { updated: result.updated !== undefined && id in result.updated, error: result.notUpdated?.[id]?.type };
+  };
+
+  const pendingIds = async () => {
+    const [{ ids }] = await jmap(["EmailSubmission/query", { accountId, filter: { undoStatus: "pending" } }]);
+    return ids;
+  };
+
+  const inboxSubjects = async () => {
+    const [, { list }] = await jmap(
+      ["Email/query", { accountId, filter: { inMailbox: mailbox("inbox"), subject: SUBJECT } }],
+      ["Email/get", { accountId, "#ids": { resultOf: "0", name: "Email/query", path: "/ids" }, properties: ["subject"] }],
+    );
+    return list.map(({ subject }) => subject);
+  };
+
+  const maxDelayedSend = capability.maxDelayedSend ?? 0;
+  const checks: Record<string, boolean> = { futureRelease: "FUTURERELEASE" in (capability.submissionExtensions ?? {}) };
+  try {
+    const started = Date.now();
+    const held = await submit("held", { HOLDFOR: "600" });
+    const delay = Date.parse(held.sendAt ?? "") - started;
+    checks.holdForPending = held.undoStatus === "pending" && Math.abs(delay - 600_000) < 30_000;
+    checks.pendingQueried = (await pendingIds()).includes(held.id);
+    checks.cancelUpdated = (await cancel(held.id)).updated;
+
+    const short = await submit("canceled", { HOLDFOR: "5" });
+    const shortCanceled = (await cancel(short.id)).updated;
+    await submit("control", { HOLDFOR: "8" });
+    const delivered = await waitUntil(async () => {
+      const subjects = await inboxSubjects();
+      if (!subjects.includes(`${SUBJECT} control`)) throw new Error("Control message not delivered yet");
+      return subjects;
+    });
+    checks.canceledNeverDelivered = shortCanceled && !delivered.includes(`${SUBJECT} canceled`);
+    checks.cannotUnsendAfterSend = (await cancel(short.id)).error === "cannotUnsend";
+
+    checks.holdUntilBeyondLimitRefused = (await submit("beyond", { HOLDUNTIL: daysFromNow(8) })).refused;
+    const scheduled = await submit("scheduled", { HOLDUNTIL: daysFromNow(6) });
+    checks.holdUntilWithinLimitPending = scheduled.undoStatus === "pending";
+    await cancel(scheduled.id);
+
+    const external = await submit("external", { HOLDFOR: "600" }, EXTERNAL, ["#submission"]);
+    checks.externalDestroyedWhilePending = external.emailDestroyed && (await pendingIds()).includes(external.id);
+    checks.externalCancelUpdated = (await cancel(external.id)).updated;
+  } finally {
+    for (const id of await pendingIds()) await cancel(id);
+    const [{ ids }] = await jmap(["Email/query", { accountId, filter: { subject: SUBJECT } }]);
+    if (ids.length > 0) await jmap(["Email/set", { accountId, destroy: ids }]);
   }
-
-  async cancel(account: string, submissionId: string): Promise<JsonRecord> {
-    const [res] = await this.sendCalls([
-      ["EmailSubmission/set", { accountId: account, update: { [submissionId]: { undoStatus: "canceled" } } }, "0"],
-    ]);
-    return res;
-  }
-
-  async pendingIds(account: string): Promise<string[]> {
-    const [res] = await this.sendCalls([
-      ["EmailSubmission/query", { accountId: account, filter: { undoStatus: "pending" } }, "0"],
-    ]);
-    return asArray(res.ids, "ids").map((id) => asString(id, "id"));
-  }
-
-  async inboxSubjects(account: string, inbox: string): Promise<Set<string>> {
-    const [, listed] = await this.sendCalls([
-      ["Email/query", { accountId: account, filter: { inMailbox: inbox, subject: SUBJECT.trim() } }, "q"],
-      [
-        "Email/get",
-        {
-          accountId: account,
-          "#ids": { resultOf: "q", name: "Email/query", path: "/ids" },
-          properties: ["subject"],
-        },
-        "g",
-      ],
-    ]);
-    return new Set(asArray(listed.list, "list").map((item) => asString(asRecord(item, "email").subject, "subject")));
-  }
-
-  async holds(session: JsonRecord): Promise<JsonRecord> {
-    const account = asString(asRecord(session.primaryAccounts, "primaryAccounts")["urn:ietf:params:jmap:mail"], "account");
-    const accountInfo = asRecord(asRecord(session.accounts, "accounts")[account], "accountInfo");
-    const capabilities = asRecord(accountInfo.accountCapabilities, "accountCapabilities");
-    const capability = capabilities[SUBMISSION] ? asRecord(capabilities[SUBMISSION], "submissionCap") : {};
-    const maxDelayedSend = typeof capability.maxDelayedSend === "number" ? capability.maxDelayedSend : 0;
-    const extensions = capability.submissionExtensions ? asRecord(capability.submissionExtensions, "submissionExtensions") : {};
-    const report: JsonRecord = {
-      maxDelayedSend,
-      futureRelease: "FUTURERELEASE" in extensions,
-    };
-    const mailboxes = asArray((await this.call("Mailbox/get", { accountId: account })).list, "mailboxes");
-    const roles: Record<string, string> = {};
-    for (const rawBox of mailboxes) {
-      const box = asRecord(rawBox, "mailbox");
-      if (typeof box.role === "string") roles[box.role] = asString(box.id, "box.id");
-    }
-    const [identities] = await this.sendCalls([["Identity/get", { accountId: account }, "0"]]);
-    const identity = asString(asRecord(asArray(identities.list, "identities")[0], "identity").id, "identity.id");
-    const context: SendContext = { account, drafts: roles.drafts, identity };
-    try {
-      const started = Date.now() / 1000;
-      const [, held] = await this.submit(context, SENDER, { HOLDFOR: "600" }, "held");
-      const heldCreated = held.created ? asRecord(held.created, "held.created") : {};
-      const created = heldCreated.s ? asRecord(heldCreated.s, "held.created.s") : {};
-      const createdId = typeof created.id === "string" ? created.id : "";
-      const sendAt = Date.parse(typeof created.sendAt === "string" ? created.sendAt : "1970-01-01T00:00:00Z") / 1000;
-      report.holdForPending = created.undoStatus === "pending" && Math.abs(sendAt - started - 600) < 30;
-      report.pendingQueried = (await this.pendingIds(account)).includes(createdId);
-      const cancelHeld = await this.cancel(account, createdId);
-      report.cancelUpdated = Boolean(cancelHeld.updated && createdId in asRecord(cancelHeld.updated, "updated"));
-
-      const [, short] = await this.submit(context, SENDER, { HOLDFOR: "5" }, "canceled");
-      const shortCreated = short.created ? asRecord(short.created, "short.created") : {};
-      const canceledId = shortCreated.s ? asString(asRecord(shortCreated.s, "short.created.s").id, "short.id") : "";
-      const shortCancelRes = await this.cancel(account, canceledId);
-      const shortCanceled = Boolean(shortCancelRes.updated && canceledId in asRecord(shortCancelRes.updated, "updated"));
-      await this.submit(context, SENDER, { HOLDFOR: "8" }, "control");
-
-      const deliveredSubjects = await waitUntil(async () => {
-        const subjects = await this.inboxSubjects(account, roles.inbox);
-        if (!subjects.has(`${SUBJECT}control`)) {
-          throw new Error("Control message not delivered yet");
-        }
-        return subjects;
-      });
-      report.canceledNeverDelivered = shortCanceled && !deliveredSubjects.has(`${SUBJECT}canceled`);
-      const lateCancel = await this.cancel(account, canceledId);
-      const notUpdated = lateCancel.notUpdated ? asRecord(lateCancel.notUpdated, "notUpdated") : {};
-      const notUpdatedEntry = notUpdated[canceledId] ? asRecord(notUpdated[canceledId], "notUpdated[id]") : {};
-      report.cannotUnsendAfterSend = notUpdatedEntry.type === "cannotUnsend";
-
-      const beyond = new Date(Date.now() + 8 * 86_400_000).toISOString().replace(/\.\d{3}Z$/, "Z");
-      const [, late] = await this.submit(context, SENDER, { HOLDUNTIL: beyond }, "beyond");
-      report.holdUntilBeyondLimitRefused = Boolean(late.notCreated && "s" in asRecord(late.notCreated, "notCreated"));
-
-      const within = new Date(Date.now() + 6 * 86_400_000).toISOString().replace(/\.\d{3}Z$/, "Z");
-      const [, scheduled] = await this.submit(context, SENDER, { HOLDUNTIL: within }, "scheduled");
-      const schedCreated = scheduled.created ? asRecord(scheduled.created, "scheduled.created") : {};
-      const schedEntry = schedCreated.s ? asRecord(schedCreated.s, "scheduled.created.s") : {};
-      const scheduledId = typeof schedEntry.id === "string" ? schedEntry.id : "";
-      report.holdUntilWithinLimitPending = schedEntry.undoStatus === "pending";
-      await this.cancel(account, scheduledId);
-
-      const [emailId, external] = await this.submit(context, EXTERNAL, { HOLDFOR: "600" }, "external", true);
-      const extCreated = external.created ? asRecord(external.created, "external.created") : {};
-      const externalId = extCreated.s ? asString(asRecord(extCreated.s, "external.created.s").id, "external.id") : "";
-      const extDestroyed = Array.isArray(external.destroyed) ? external.destroyed : [];
-      report.externalDestroyedWhilePending = extDestroyed.includes(emailId) && (await this.pendingIds(account)).includes(externalId);
-      const extCancel = await this.cancel(account, externalId);
-      report.externalCancelUpdated = Boolean(extCancel.updated && externalId in asRecord(extCancel.updated, "updated"));
-    } finally {
-      for (const submissionId of await this.pendingIds(account)) {
-        await this.cancel(account, submissionId);
-      }
-      const found = asArray((await this.call("Email/query", { accountId: account, filter: { subject: SUBJECT.trim() } })).ids, "ids");
-      if (found.length > 0) {
-        await this.call("Email/set", { accountId: account, destroy: found });
-      }
-    }
-    const checkValues = Object.entries(report)
-      .filter(([key]) => key !== "maxDelayedSend")
-      .map(([, value]) => value);
-    report.passed = maxDelayedSend > 0 && checkValues.every((value) => value === true);
-    return report;
-  }
-
-  async runFeatures(): Promise<JsonRecord> {
-    const session = await waitUntil(() => this.request("/jmap/session"));
-    const capabilities = session.capabilities ? asRecord(session.capabilities, "capabilities") : {};
-    const advertised = VACATION in capabilities;
-    const report: JsonRecord = { vacationAdvertised: advertised, vacationRoundTrip: false };
-    if (advertised) {
-      const updated = await this.vacation("VacationResponse/set", { update: { singleton: UPDATE } }, session);
-      const listed = asArray((await this.vacation("VacationResponse/get", { ids: ["singleton"] }, session)).list, "list");
-      const stored = listed[0] ? asRecord(listed[0], "stored") : {};
-      const updatedMap = updated.updated ? asRecord(updated.updated, "updated") : {};
-      report.vacationRoundTrip =
-        "singleton" in updatedMap && Object.entries(UPDATE).every(([key, value]) => stored[key] === value);
-      await this.vacation("VacationResponse/set", { update: { singleton: { isEnabled: false } } }, session);
-    }
-    const holds = await this.holds(session);
-    report.holds = holds;
-    report.passed = report.vacationAdvertised === true && report.vacationRoundTrip === true && holds.passed === true;
-    return report;
-  }
+  return { maxDelayedSend, ...checks, passed: maxDelayedSend > 0 && Object.values(checks).every(Boolean) };
 }
 
-async function main(): Promise<number> {
-  const { values } = parseArgs({
-    options: {
-      assert: { type: "boolean", default: false },
-      image: { type: "string", default: "localhost/solace-test-stalwart" },
-    },
-  });
-  const report = await withTarget(values.image, async ({ base }) => {
-    const outcome = await new SendFeaturesProbe(base).runFeatures();
-    console.log(JSON.stringify(outcome, null, 2));
-    return outcome;
-  });
-  return values.assert && report.passed !== true ? 1 : 0;
+async function probeSendFeatures(base: string) {
+  const session = await getSession(base);
+  const vacationAdvertised = VACATION in session.capabilities;
+  const vacationRoundTrip = vacationAdvertised && (await probeVacation(base, session));
+  const holds = await probeHolds(base, session);
+  return { vacationAdvertised, vacationRoundTrip, holds, passed: vacationRoundTrip && holds.passed };
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  process.exitCode = await main();
-}
+const { values } = parseArgs({
+  options: {
+    assert: { type: "boolean" },
+    image: { type: "string", default: "localhost/solace-test-stalwart" },
+  },
+});
+const report = await withTarget(values.image, async ({ base }) => {
+  const outcome = await probeSendFeatures(base);
+  console.log(JSON.stringify(outcome, null, 2));
+  return outcome;
+});
+if (values.assert && !report.passed) process.exitCode = 1;

@@ -1,198 +1,58 @@
-/** Choose smoke or full native E2E coverage from the event, requested profile, and git diff. */
+/** Choose smoke or full native E2E coverage from the event, the requested profile and the git diff. */
 import { spawnSync } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
 
-import { REPO, isMainModule } from "./common.ts";
+import { host, REPO } from "./common.ts";
 
-export const FULL_PATHS = [
-  "apps/backend/*",
-  "apps/stalwart/*",
-  "crates/*",
-  "xtask/*",
-  "packages/e2ee/*",
-  "packages/api-contracts/*",
-  "packages/calendar-client/*",
-  "packages/runtime/*",
-  "packages/native-core/src/lib/*",
-  "packages/native-core/*.ts",
-  "packages/native-core/*.cts",
-  "packages/native-core/*.cjs",
-  "packages/native-core/src/providers/*",
-  "packages/native-core/src/components/navigationguard.tsx",
+const FULL_PATHS = [
+  "{.cargo,apps/backend,apps/stalwart,crates,e2e,patches,scripts/e2e,xtask}/**",
+  "packages/{api-contracts,calendar-client,e2ee,runtime}/**",
   "packages/calendar-core/src/user-settings-preferences*",
-  "packages/native-core/plugins/*",
-  "apps/native-*/src/lib/*",
+  "packages/native-core/{plugins,src/lib,src/providers}/**",
+  "packages/native-core/{expo-config.ts,metro-config.mts,src/components/navigationguard.tsx}",
+  "apps/native-*/src/lib/**",
   "apps/native-*/app/_layout.tsx",
-  "apps/native-*/*.json",
-  "apps/native-*/app.config.*",
-  "apps/native-*/babel.config.*",
-  "apps/native-*/metro.config.*",
-  "scripts/e2e/*",
-  "e2e/*",
+  "apps/native-*/{app,babel,fingerprint,metro}.config.*",
   ".github/workflows/native-e2e*",
-  "patches/*",
-  ".cargo/*",
-  "*.json",
-  "bun.lock",
-  "cargo.*",
-  "rust-toolchain.toml",
-  ".bun-version",
-  ".node-version",
-  "babel.config.cts",
-] as const;
+  "**/*.json",
+  "{.bun-version,.node-version,babel.config.cts,bun.lock,cargo.*,rust-toolchain.toml}",
+].map((pattern) => new Bun.Glob(pattern));
+const SENSITIVE_NAMES =
+  /auth|e2ee|encrypt|crypto|password|passkey|session|recovery|mail-key|mail-pgp|mail-trust|mail-vault|account-key|sealed|sign-in|sign-out/;
 
-export const SENSITIVE_NAMES = [
-  "auth",
-  "e2ee",
-  "encrypt",
-  "crypto",
-  "password",
-  "passkey",
-  "session",
-  "recovery",
-  "mail-key",
-  "mail-pgp",
-  "mail-trust",
-  "mail-vault",
-  "account-key",
-  "sealed",
-  "sign-in",
-  "sign-out",
-] as const;
+type Profile = "smoke" | "full";
 
-export function fnmatchCase(value: string, pattern: string): boolean {
-  let regex = "^";
-  for (let i = 0; i < pattern.length; i++) {
-    const ch = pattern[i];
-    if (ch === "*") {
-      regex += ".*";
-    } else if (ch === "?") {
-      regex += ".";
-    } else if (ch === "[") {
-      let j = i + 1;
-      if (j < pattern.length && pattern[j] === "!") j++;
-      if (j < pattern.length && pattern[j] === "]") j++;
-      while (j < pattern.length && pattern[j] !== "]") j++;
-      if (j >= pattern.length) {
-        regex += "\\[";
-      } else {
-        let stuff = pattern.slice(i + 1, j).replace(/\\/g, "\\\\");
-        if (stuff.startsWith("!")) stuff = `^${stuff.slice(1)}`;
-        else if (stuff.startsWith("^")) stuff = `\\${stuff}`;
-        regex += `[${stuff}]`;
-        i = j;
-      }
-    } else {
-      regex += ch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    }
-  }
-  regex += "$";
-  return new RegExp(regex, "s").test(value);
-}
-
-export type CoverageProfile = "smoke" | "full";
-
-export function chooseProfile(
-  event: string,
-  requested: string,
-  paths: readonly string[] | null | undefined,
-): CoverageProfile {
-  if (requested !== "auto" && requested !== "smoke" && requested !== "full") {
-    throw new Error("Unknown native E2E profile");
-  }
-  if (event === "schedule") {
-    return "full";
-  }
-  if (event === "workflow_dispatch" && requested !== "auto") {
-    return requested;
-  }
-  if (event !== "workflow_dispatch" && requested !== "auto") {
+export function chooseProfile(event: string, requested: string, paths: string[] | null): Profile {
+  if (requested !== "auto" && requested !== "smoke" && requested !== "full") throw new Error("Unknown native E2E profile");
+  if (event === "schedule") return "full";
+  if (requested !== "auto") {
+    if (event === "workflow_dispatch") return requested;
     throw new Error("Only a manual dispatch can override native E2E coverage");
   }
-  if ((event !== "pull_request" && event !== "push") || !paths || paths.length === 0) {
-    return "full";
-  }
-  for (const path of paths) {
-    const name = path.toLowerCase();
-    if (
-      FULL_PATHS.some((pattern) => fnmatchCase(name, pattern)) ||
-      SENSITIVE_NAMES.some((part) => name.includes(part))
-    ) {
-      return "full";
-    }
-  }
-  return "smoke";
+  if ((event !== "pull_request" && event !== "push") || !paths?.length) return "full";
+  const names = paths.map((path) => path.toLowerCase());
+  return names.some((name) => SENSITIVE_NAMES.test(name) || FULL_PATHS.some((glob) => glob.match(name))) ? "full" : "smoke";
 }
 
-export function changedPaths(
-  event: string,
-  payload: Record<string, unknown>,
-  repo: string = REPO,
-): string[] | null {
-  let base: string;
-  if (event === "pull_request") {
-    base = "HEAD^1";
-  } else if (event === "push") {
-    const rawBefore = payload.before;
-    if (typeof rawBefore !== "string" || !/^[0-9a-f]{40}$/.test(rawBefore) || rawBefore === "0".repeat(40)) {
-      return null;
-    }
-    base = rawBefore;
-  } else {
-    return null;
-  }
-  const exists = spawnSync("git", ["cat-file", "-e", `${base}^{commit}`], {
-    cwd: repo,
-    stdio: "pipe",
-  });
-  if (exists.status !== 0) {
-    return null;
-  }
+/** Null when the event or an unavailable base commit leaves no diff to inspect. */
+export function changedPaths(event: string, payload: { before?: unknown }, repo = REPO): string[] | null {
+  const pushed = event === "push" && /^[0-9a-f]{40}$/.exec(String(payload.before))?.[0];
+  const base = event === "pull_request" ? "HEAD^1" : pushed;
+  if (!base || spawnSync("git", ["cat-file", "-e", `${base}^{commit}`], { cwd: repo }).status !== 0) return null;
   // Include the deleted path when sensitive code is renamed into an ordinary directory.
-  const diff = spawnSync("git", ["diff", "--name-only", "--no-renames", "-z", base, "HEAD", "--"], {
-    cwd: repo,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  if (diff.error) throw diff.error;
-  if (diff.status !== 0) {
-    throw new Error(`git diff exited with status ${diff.status}`);
-  }
-  const buffer = Buffer.isBuffer(diff.stdout) ? diff.stdout : Buffer.from(diff.stdout ?? "");
-  return buffer
-    .toString("utf8")
-    .split("\0")
-    .filter((entry) => entry.length > 0);
+  const diff = host.output(["git", "diff", "--name-only", "--no-renames", "-z", base, "HEAD", "--"], { cwd: repo });
+  return diff.split("\0").filter(Boolean);
 }
 
-export function main(): void {
-  const event = process.env.GITHUB_EVENT_NAME;
-  if (!event) throw new Error("GITHUB_EVENT_NAME is required");
-  let requested = process.env.REQUESTED_PROFILE ?? "auto";
-  if (process.env.FORCE_FULL === "true") {
-    requested = "full";
-  }
-  const eventPath = process.env.GITHUB_EVENT_PATH;
-  if (!eventPath) throw new Error("GITHUB_EVENT_PATH is required");
-  const rawPayload: unknown = JSON.parse(readFileSync(eventPath, "utf8"));
-  const payload =
-    rawPayload && typeof rawPayload === "object" && !Array.isArray(rawPayload)
-      ? (rawPayload as Record<string, unknown>)
-      : {};
-  const profile = chooseProfile(event, requested, changedPaths(event, payload));
+if (import.meta.main) {
+  const { GITHUB_EVENT_NAME = "", GITHUB_EVENT_PATH = "", GITHUB_OUTPUT = "", GITHUB_STEP_SUMMARY = "" } = process.env;
+  const requested = process.env.FORCE_FULL === "true" ? "full" : (process.env.REQUESTED_PROFILE ?? "auto");
+  const payload = JSON.parse(readFileSync(GITHUB_EVENT_PATH, "utf8"));
+  const profile = chooseProfile(GITHUB_EVENT_NAME, requested, changedPaths(GITHUB_EVENT_NAME, payload));
   console.log(`Native E2E coverage: ${profile}`);
-  const outputPath = process.env.GITHUB_OUTPUT;
-  if (outputPath) {
-    appendFileSync(outputPath, `profile=${profile}\n`);
-  }
-  const summaryPath = process.env.GITHUB_STEP_SUMMARY;
-  if (summaryPath) {
-    appendFileSync(
-      summaryPath,
-      `Native E2E profile: **${profile}**. Nightly runs, sensitive changes and unavailable diffs use full coverage.\n`,
-    );
-  }
-}
-
-if (isMainModule(import.meta.url)) {
-  main();
+  appendFileSync(GITHUB_OUTPUT, `profile=${profile}\n`);
+  appendFileSync(
+    GITHUB_STEP_SUMMARY,
+    `Native E2E profile: **${profile}**. Nightly runs, sensitive changes and unavailable diffs use full coverage.\n`,
+  );
 }

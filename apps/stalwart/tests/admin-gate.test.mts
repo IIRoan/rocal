@@ -2,279 +2,153 @@
 import assert from "node:assert/strict";
 import { type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import * as dgram from "node:dgram";
+import { createSocket } from "node:dgram";
+import { EventEmitter, once } from "node:events";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import * as http from "node:http";
+import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, before, describe, it } from "node:test";
+import { after, before, describe, it, type TestContext } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 
-import {
-  KEY,
-  ProxyV2Upstream,
-  ROOT,
-  freePort,
-  httpRequestRaw,
-  sleep,
-  startGate,
-  stopGate,
-} from "./gate-helpers.mts";
+import { freePort, HAPROXY, httpRequest, KEY, listen, ProxyV2Upstream, ROOT, startGate, stopGate } from "./gate-helpers.mts";
 
-const HAPROXY_BINARY = process.env.HAPROXY_TEST_BINARY;
+const CONFIG = join(ROOT, "backend-gate.cfg");
+const OWNER = "__Secure-better-auth.session_token=owner";
+const SLOW_OWNER = "__Secure-better-auth.session_token=slow-owner";
 
-type AuthorizerRequest = {
-  path: string;
-  cookie: string;
-  authorization: string | undefined;
-  gate: string | undefined;
-  clientIp: string | undefined;
-};
+const useDns = (port: number) => (config: string) => config.replace("parse-resolv-conf", `nameserver test_dns 127.0.0.1:${port}`);
 
-class LoopbackDns {
-  readonly families: readonly number[];
-  readonly queries: number[] = [];
-  readonly socket: dgram.Socket;
-  port = 0;
-
-  constructor(families: readonly number[] = [1, 28]) {
-    this.families = families;
-    this.socket = dgram.createSocket("udp4");
-    this.socket.on("message", (packet, rinfo) => {
-      let end = 12;
-      while (end < packet.length && packet[end] !== 0) {
-        end += packet[end] + 1;
-      }
-      end += 1;
-      const question = packet.subarray(12, end + 4);
-      const kind = packet.readUInt16BE(end);
-      this.queries.push(kind);
-      let answer = Buffer.alloc(0);
-      if (this.families.includes(kind)) {
-        const addrBytes =
-          kind === 1
-            ? Buffer.from([127, 0, 0, 1])
-            : Buffer.from([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
-        const rrHeader = Buffer.alloc(12);
-        rrHeader[0] = 0xc0;
-        rrHeader[1] = 0x0c;
-        rrHeader.writeUInt16BE(kind, 2);
-        rrHeader.writeUInt16BE(1, 4);
-        rrHeader.writeUInt32BE(10, 6);
-        rrHeader.writeUInt16BE(addrBytes.length, 10);
-        answer = Buffer.concat([rrHeader, addrBytes]);
-      }
-      const header = Buffer.alloc(12);
-      packet.copy(header, 0, 0, 2);
-      header.writeUInt16BE(0x8180, 2);
-      header.writeUInt16BE(1, 4);
-      header.writeUInt16BE(answer.length > 0 ? 1 : 0, 6);
-      header.writeUInt16BE(0, 8);
-      header.writeUInt16BE(0, 10);
-      const response = Buffer.concat([header, question, answer]);
-      this.socket.send(response, rinfo.port, rinfo.address);
-    });
-  }
-
-  async start(): Promise<void> {
-    await new Promise<void>((resolvePromise, reject) => {
-      this.socket.once("error", reject);
-      this.socket.bind(0, "127.0.0.1", () => {
-        this.port = this.socket.address().port;
-        resolvePromise();
-      });
-    });
-  }
-
-  close(): void {
-    this.socket.close();
-  }
-}
-
-function createAuthorizerServer(requests: AuthorizerRequest[], onSlowStarted: () => void): http.Server {
-  return http.createServer((req, res) => {
-    const cookie = typeof req.headers.cookie === "string" ? req.headers.cookie : "";
-    const authHeader = typeof req.headers.authorization === "string" ? req.headers.authorization : undefined;
-    const gateHeader = typeof req.headers["x-solace-admin-gate"] === "string" ? req.headers["x-solace-admin-gate"] : undefined;
-    const clientIp = typeof req.headers["x-real-ip"] === "string" ? req.headers["x-real-ip"] : undefined;
-    requests.push({ path: req.url ?? "", cookie, authorization: authHeader, gate: gateHeader, clientIp });
-
-    const respond = () => {
-      let code = cookie.includes("session_token=owner") || cookie.includes("session_token=slow-owner") ? 204 : 404;
-      for (const [value, status] of [
-        ["expired", 401],
-        ["stepup", 403],
-        ["unavailable", 503],
-        ["redirect", 302],
-        ["ok200", 200],
-      ] as const) {
-        if (cookie.includes(`session_token=${value}`)) code = status;
-      }
-      if (gateHeader !== KEY) code = 404;
-      const headers: http.OutgoingHttpHeaders = { "Content-Length": "0" };
-      if (code === 204) {
-        headers["Set-Cookie"] = [
-          "__Secure-better-auth.session_token=renewed; HttpOnly; Secure",
-          "__Secure-better-auth.session_data=renewed-data; HttpOnly; Secure",
-        ];
-      }
-      if (!res.writableEnded && !res.destroyed) {
-        res.writeHead(code, headers);
-        res.end();
-      }
-    };
-
-    if (cookie.includes("session_token=timeout") || cookie.includes("session_token=slow-owner")) {
-      onSlowStarted();
-      const timer = setTimeout(respond, 3000);
-      timer.unref();
-    } else {
-      respond();
-    }
+/** Answers every name with the loopback address of the families it serves. */
+async function loopbackDns(t: TestContext, families: number[]) {
+  const queries: number[] = [];
+  const socket = createSocket("udp4", (packet, peer) => {
+    const typeOffset = packet.indexOf(0, 12) + 1;
+    const type = packet.readUInt16BE(typeOffset);
+    queries.push(type);
+    const address = type === 1 ? [127, 0, 0, 1] : [...Array(15).fill(0), 1];
+    const answer = families.includes(type) ? [0xc0, 12, 0, type, 0, 1, 0, 0, 0, 10, 0, address.length, ...address] : [];
+    const flagsAndCounts = [0x81, 0x80, 0, 1, 0, answer.length ? 1 : 0, 0, 0, 0, 0];
+    const question = packet.subarray(12, typeOffset + 4);
+    socket.send(Buffer.from([...packet.subarray(0, 2), ...flagsAndCounts, ...question, ...answer]), peer.port, peer.address);
   });
+  t.after(() => socket.close());
+  socket.bind(0, "127.0.0.1");
+  await once(socket, "listening");
+  return { port: socket.address().port, queries };
 }
 
-describe("SolaceAdminGateTests", { skip: HAPROXY_BINARY ? false : "set HAPROXY_TEST_BINARY" }, () => {
-  let upstream: ProxyV2Upstream;
-  let authorizer: http.Server;
-  let authorizerPort = 0;
-  let tempDir = "";
-  let baseEnv: NodeJS.ProcessEnv = {};
-  let publicPort = 0;
+describe("SolaceAdminGateTests", { skip: HAPROXY ? false : "set HAPROXY_TEST_BINARY" }, () => {
+  const upstream = new ProxyV2Upstream();
+  const authorizerRequests: { path?: string; headers: http.IncomingHttpHeaders }[] = [];
+  const slowRequests = new EventEmitter();
+  const authorize: http.RequestListener = async (request, response) => {
+    const { cookie = "", "x-solace-admin-gate": gateKey } = request.headers;
+    authorizerRequests.push({ path: request.url, headers: request.headers });
+    if (/session_token=(timeout|slow-owner)/.test(cookie)) {
+      slowRequests.emit("started");
+      await sleep(3000);
+    }
+    let code = /session_token=(slow-)?owner/.test(cookie) ? 204 : 404;
+    const refusals = { expired: 401, stepup: 403, unavailable: 503, redirect: 302, ok200: 200 };
+    for (const [value, status] of Object.entries(refusals)) {
+      if (cookie.includes(`session_token=${value}`)) code = status;
+    }
+    if (gateKey !== KEY) code = 404;
+    if (code === 204) {
+      response.setHeader("Set-Cookie", [
+        "__Secure-better-auth.session_token=renewed; HttpOnly; Secure",
+        "__Secure-better-auth.session_data=renewed-data; HttpOnly; Secure",
+      ]);
+    }
+    response.writeHead(code).end();
+  };
+  const authorizer = http.createServer(authorize);
+  const directory = mkdtempSync(join(tmpdir(), "solace-admin-session-"));
+  let authorizerPort: number;
+  let publicPort: number;
+  let env: NodeJS.ProcessEnv;
   let gate: ChildProcess;
-  const authorizerRequests: AuthorizerRequest[] = [];
-  let slowWaiters: Array<() => void> = [];
-  let slowFlag = false;
-
-  const markSlowStarted = () => {
-    slowFlag = true;
-    for (const resolve of slowWaiters.splice(0)) resolve();
-  };
-
-  const waitSlowStarted = async (timeoutMs: number): Promise<boolean> => {
-    if (slowFlag) return true;
-    return await new Promise<boolean>((resolvePromise) => {
-      const timer = setTimeout(() => resolvePromise(false), timeoutMs);
-      slowWaiters.push(() => {
-        clearTimeout(timer);
-        resolvePromise(true);
-      });
-    });
-  };
 
   before(async () => {
-    upstream = new ProxyV2Upstream();
-    await upstream.start();
-    authorizer = createAuthorizerServer(authorizerRequests, markSlowStarted);
-    await new Promise<void>((resolvePromise, reject) => {
-      authorizer.once("error", reject);
-      authorizer.listen(0, "127.0.0.1", () => {
-        const addr = authorizer.address();
-        if (!addr || typeof addr === "string") {
-          reject(new Error("Could not bind authorizer"));
-          return;
-        }
-        authorizerPort = addr.port;
-        resolvePromise();
-      });
-    });
-    tempDir = mkdtempSync(join(tmpdir(), "solace-admin-session-"));
-    const gatePort = await freePort();
+    authorizerPort = await listen(authorizer);
     publicPort = await freePort();
-    baseEnv = {
-      ...process.env,
-      STALWART_GATE_PORT: String(gatePort),
+    env = {
+      STALWART_GATE_PORT: String(await freePort()),
       STALWART_PUBLIC_PORT: String(publicPort),
       STALWART_GATE_LUA_PATH: join(ROOT, "admin-gate.lua"),
-      STALWART_HTTP_PORT: String(upstream.port),
+      STALWART_HTTP_PORT: String(await listen(upstream.server)),
       STALWART_GATE_KEY_SHA256: createHash("sha256").update(KEY).digest("hex"),
       STALWART_ADMIN_GATE_KEY: KEY,
       SOLACE_ADMIN_LOGIN_URL: "https://app.solace.test/login",
       SOLACE_ADMIN_AUTH_URL: `http://127.0.0.1:${authorizerPort}/api/internal/stalwart/admin-access`,
     };
-    gate = await startGate(HAPROXY_BINARY ?? "", join(ROOT, "backend-gate.cfg"), baseEnv, publicPort);
+    gate = await startGate(CONFIG, env, publicPort);
   });
 
   after(async () => {
-    if (gate) await stopGate(gate);
-    if (authorizer) {
-      await new Promise<void>((resolvePromise) => authorizer.close(() => resolvePromise()));
-    }
-    if (upstream) await upstream.close();
-    if (tempDir) rmSync(tempDir, { recursive: true, force: true });
+    await stopGate(gate);
+    authorizer.close();
+    upstream.server.close();
+    rmSync(directory, { recursive: true });
   });
 
-  async function request(
-    path: string,
-    cookie?: string,
-    extraHeaders?: Record<string, string | null>,
-    port = publicPort,
-  ): Promise<{ status: number; headers: http.IncomingHttpHeaders }> {
-    const merged: Record<string, string | null> = { "X-Real-IP": "203.0.113.11", ...(extraHeaders ?? {}) };
-    const headers: Record<string, string> = {};
-    for (const [k, v] of Object.entries(merged)) {
-      if (v !== null) headers[k] = v;
-    }
-    if (cookie) headers.Cookie = cookie;
-    return httpRequestRaw({ port, path, headers, timeoutMs: 7000 });
+  /** Starts a second gate with changed settings on its own ports, for one test. */
+  async function customGate(t: TestContext, overrides: NodeJS.ProcessEnv, editConfig = (config: string) => config) {
+    const port = await freePort();
+    const config = join(directory, `gate-${port}.cfg`);
+    writeFileSync(config, editConfig(readFileSync(CONFIG, "utf8")));
+    const ports = { STALWART_GATE_PORT: String(await freePort()), STALWART_PUBLIC_PORT: String(port) };
+    const custom = await startGate(config, { ...env, ...overrides, ...ports }, port);
+    t.after(() => stopGate(custom));
+    return port;
+  }
+
+  function request(path: string, cookie = "", extraHeaders: http.OutgoingHttpHeaders = {}, port = publicPort) {
+    const headers = { "X-Real-IP": "203.0.113.11", ...(cookie && { Cookie: cookie }), ...extraHeaders };
+    const present = Object.entries(headers).filter(([, value]) => value !== undefined);
+    return httpRequest({ port, path, headers: Object.fromEntries(present) });
   }
 
   it("signed-out entry redirects to Solace without contacting Stalwart", async () => {
-    const beforeCount = upstream.requests.length;
+    const seen = upstream.requests.length;
     const { status, headers } = await request("/admin/");
     assert.equal(status, 302);
     assert.equal(headers.location, "https://app.solace.test/login?next=%2Fadmin");
     assert.equal(headers["cache-control"], "no-store");
-    assert.equal(upstream.requests.length, beforeCount);
+    assert.equal(upstream.requests.length, seen);
   });
 
   it("only exact authorization success grants UI access", async () => {
     for (const value of ["other", "expired", "unavailable", "redirect", "ok200", "timeout"]) {
-      const { status } = await request("/login", `__Secure-better-auth.session_token=${value}`);
-      assert.equal(status, 404, value);
+      assert.equal((await request("/login", `__Secure-better-auth.session_token=${value}`)).status, 404, value);
     }
-    const { status } = await request("/login", "__Secure-better-auth.session_token=owner");
-    assert.equal(status, 200);
+    assert.equal((await request("/login", OWNER)).status, 200);
   });
 
   it("authorization deadline refuses a late success", async () => {
-    const beforeCount = upstream.requests.length;
+    const seen = upstream.requests.length;
     const start = performance.now();
-    const { status } = await request("/login", "__Secure-better-auth.session_token=slow-owner");
-    assert.equal(status, 404);
+    assert.equal((await request("/login", SLOW_OWNER)).status, 404);
     assert.ok(performance.now() - start < 1800);
-    assert.equal(upstream.requests.length, beforeCount);
+    assert.equal(upstream.requests.length, seen);
   });
 
   it("public JMAP is responsive during slow admin authorization", async () => {
-    slowFlag = false;
-    const slowRequest = request("/login", "__Secure-better-auth.session_token=slow-owner");
-    assert.equal(await waitSlowStarted(2000), true);
+    const started = once(slowRequests, "started", { signal: AbortSignal.timeout(2000) });
+    const slowRequest = request("/login", SLOW_OWNER);
+    await started;
     const start = performance.now();
-    const { status } = await request("/jmap/session");
-    assert.equal(status, 200);
+    assert.equal((await request("/jmap/session")).status, 200);
     assert.ok(performance.now() - start < 800);
     await slowRequest;
   });
 
-  it("HTTP timeout does not depend on the Lua execution budget", async () => {
-    const config = join(tempDir, "timeout-gate.cfg");
-    const contents = readFileSync(join(ROOT, "backend-gate.cfg"), "utf8");
-    writeFileSync(config, contents.replace("tune.lua.session-timeout 1s", "tune.lua.session-timeout 10s"));
-    const customPublic = await freePort();
-    const env: NodeJS.ProcessEnv = {
-      ...baseEnv,
-      STALWART_GATE_PORT: String(await freePort()),
-      STALWART_PUBLIC_PORT: String(customPublic),
-    };
-    const proc = await startGate(HAPROXY_BINARY ?? "", config, env, customPublic);
-    try {
-      const start = performance.now();
-      const { status } = await request("/login", "__Secure-better-auth.session_token=slow-owner", undefined, customPublic);
-      assert.equal(status, 404);
-      assert.ok(performance.now() - start < 1800);
-    } finally {
-      await stopGate(proc);
-    }
+  it("HTTP timeout does not depend on the Lua execution budget", async (t) => {
+    const port = await customGate(t, {}, (config) => config.replace("tune.lua.session-timeout 1s", "tune.lua.session-timeout 10s"));
+    const start = performance.now();
+    assert.equal((await request("/login", SLOW_OWNER, {}, port)).status, 404);
+    assert.ok(performance.now() - start < 1800);
   });
 
   it("operator IP and client headers do not bypass Solace auth", async () => {
@@ -283,76 +157,43 @@ describe("SolaceAdminGateTests", { skip: HAPROXY_BINARY ? false : "set HAPROXY_T
       { "X-Forwarded-For": "203.0.113.11" },
       { "X-Solace-Admin": "allowed", "X-Solace-Gate": KEY },
     ]) {
-      const { status } = await request("/login", undefined, headers);
-      assert.equal(status, 404);
+      assert.equal((await request("/login", "", headers)).status, 404);
     }
   });
 
   it("duplicate session cookie is refused", async () => {
-    const cookie = "__Secure-better-auth.session_token=owner; __Secure-better-auth.session_token=other";
-    assert.equal((await request("/login", cookie)).status, 404);
+    assert.equal((await request("/login", `${OWNER}; __Secure-better-auth.session_token=other`)).status, 404);
   });
 
   it("admin UI requires a valid client address but no operator network", async () => {
-    const beforeCount = authorizerRequests.length;
-    for (const value of [null, "", "invalid"] as const) {
-      const { status } = await request("/login", "__Secure-better-auth.session_token=owner", { "X-Real-IP": value });
-      assert.equal(status, 404, String(value));
+    const seen = authorizerRequests.length;
+    for (const value of [undefined, "", "invalid"]) {
+      assert.equal((await request("/login", OWNER, { "X-Real-IP": value })).status, 404, String(value));
     }
-    assert.equal(authorizerRequests.length, beforeCount);
+    assert.equal(authorizerRequests.length, seen);
     for (const value of ["198.51.100.1", "203.0.113.11", "2001:db8:1::7"]) {
-      const { status } = await request("/login", "__Secure-better-auth.session_token=owner", { "X-Real-IP": value });
-      assert.equal(status, 200, value);
-      assert.equal(upstream.requests[upstream.requests.length - 1].source, value);
-      assert.equal(authorizerRequests[authorizerRequests.length - 1].clientIp, value);
+      assert.equal((await request("/login", OWNER, { "X-Real-IP": value })).status, 200, value);
+      assert.equal(upstream.requests.at(-1)?.source, value);
+      assert.equal(authorizerRequests.at(-1)?.headers["x-real-ip"], value);
     }
   });
 
-  it("private authorizer hostname uses the configured DNS resolver", async () => {
-    const ipv6Authorizer = createAuthorizerServer(authorizerRequests, markSlowStarted);
-    let ipv6Port = 0;
-    await new Promise<void>((resolvePromise, reject) => {
-      ipv6Authorizer.once("error", reject);
-      ipv6Authorizer.listen(0, "::1", () => {
-        const addr = ipv6Authorizer.address();
-        if (!addr || typeof addr === "string") {
-          reject(new Error("Could not bind IPv6 authorizer"));
-          return;
-        }
-        ipv6Port = addr.port;
-        resolvePromise();
-      });
-    });
-    try {
-      // Some private networks resolve their names to IPv6 only.
-      for (const [families, port, query] of [
-        [[1, 28], authorizerPort, 1],
-        [[28], ipv6Port, 28],
-      ] as const) {
-        const dns = new LoopbackDns(families);
-        await dns.start();
-        const config = join(tempDir, `dns-gate-${query}.cfg`);
-        const contents = readFileSync(join(ROOT, "backend-gate.cfg"), "utf8");
-        writeFileSync(config, contents.replace("parse-resolv-conf", `nameserver test_dns 127.0.0.1:${dns.port}`));
-        const customPublic = await freePort();
-        const env: NodeJS.ProcessEnv = {
-          ...baseEnv,
-          SOLACE_ADMIN_AUTH_URL: `http://solace-api.solace.internal:${port}/api/internal/stalwart/admin-access`,
-          STALWART_GATE_PORT: String(await freePort()),
-          STALWART_PUBLIC_PORT: String(customPublic),
-        };
-        const proc = await startGate(HAPROXY_BINARY ?? "", config, env, customPublic);
-        try {
-          const { status } = await request("/admin/", "__Secure-better-auth.session_token=owner", undefined, customPublic);
-          assert.equal(status, 200);
-          assert.ok(dns.queries.includes(query));
-        } finally {
-          await stopGate(proc);
-          dns.close();
-        }
-      }
-    } finally {
-      await new Promise<void>((resolvePromise) => ipv6Authorizer.close(() => resolvePromise()));
+  it("private authorizer hostname uses the configured DNS resolver", async (t) => {
+    const ipv6Authorizer = http.createServer(authorize);
+    t.after(() => ipv6Authorizer.close());
+    // Some private networks resolve their names to IPv6 only.
+    for (const { families, port, query } of [
+      { families: [1, 28], port: authorizerPort, query: 1 },
+      { families: [28], port: await listen(ipv6Authorizer, 0, "::1"), query: 28 },
+    ]) {
+      const dns = await loopbackDns(t, families);
+      const gatePort = await customGate(
+        t,
+        { SOLACE_ADMIN_AUTH_URL: `http://solace-api.solace.internal:${port}/api/internal/stalwart/admin-access` },
+        useDns(dns.port),
+      );
+      assert.equal((await request("/admin/", OWNER, {}, gatePort)).status, 200);
+      assert.ok(dns.queries.includes(query));
     }
   });
 
@@ -363,35 +204,33 @@ describe("SolaceAdminGateTests", { skip: HAPROXY_BINARY ? false : "set HAPROXY_T
   });
 
   it("application cookies and Stalwart credentials stay separate", async () => {
-    const beforeCount = upstream.requests.length;
     const cookie =
-      "__Secure-better-auth.session_token=owner; solace-passkey-step-up=verified; " +
+      `${OWNER}; solace-passkey-step-up=verified; ` +
       "__Secure-better-auth.session_data=private; solace_enc_pw=encrypted; stalwart-login=preserved";
     const { status, headers } = await request("/login", cookie, { Authorization: "Bearer stalwart-token" });
     assert.equal(status, 200);
-    const authorized = authorizerRequests[authorizerRequests.length - 1];
-    assert.equal(authorized.path, "/api/internal/stalwart/admin-access");
-    assert.equal(authorized.cookie, "__Secure-better-auth.session_token=owner; solace-passkey-step-up=verified");
-    assert.equal(authorized.authorization, undefined);
-    assert.equal(authorized.gate, KEY);
-    const forwarded = upstream.requests[beforeCount].headers;
-    assert.equal(forwarded.cookie, "stalwart-login=preserved");
-    assert.equal(forwarded.authorization, "Bearer stalwart-token");
-    assert.equal((headers["set-cookie"] ?? []).length, 2);
+    const authorized = authorizerRequests.at(-1);
+    assert.equal(authorized?.path, "/api/internal/stalwart/admin-access");
+    assert.equal(authorized?.headers.cookie, `${OWNER}; solace-passkey-step-up=verified`);
+    assert.equal(authorized?.headers.authorization, undefined);
+    assert.equal(authorized?.headers["x-solace-admin-gate"], KEY);
+    const forwarded = upstream.requests.at(-1)?.headers;
+    assert.equal(forwarded?.cookie, "stalwart-login=preserved");
+    assert.equal(forwarded?.authorization, "Bearer stalwart-token");
+    assert.equal(headers["set-cookie"]?.length, 2);
   });
 
   it("no-remember preference reaches the authorizer", async () => {
-    const cookie = "__Secure-better-auth.session_token=owner; __Secure-better-auth.dont_remember=signed-preference";
-    const { status } = await request("/admin/", cookie);
-    assert.equal(status, 200);
-    assert.equal(authorizerRequests[authorizerRequests.length - 1].cookie, cookie);
+    const cookie = `${OWNER}; __Secure-better-auth.dont_remember=signed-preference`;
+    assert.equal((await request("/admin/", cookie)).status, 200);
+    assert.equal(authorizerRequests.at(-1)?.headers.cookie, cookie);
   });
 
   it("public JMAP survives admin auth failure and strips app cookies", async () => {
-    const beforeCount = authorizerRequests.length;
+    const seen = authorizerRequests.length;
     assert.equal((await request("/jmap/session", "__Secure-better-auth.session_token=unavailable")).status, 200);
-    assert.equal(authorizerRequests.length, beforeCount);
-    assert.ok(!("cookie" in upstream.requests[upstream.requests.length - 1].headers));
+    assert.equal(authorizerRequests.length, seen);
+    assert.equal(upstream.requests.at(-1)?.headers.cookie, undefined);
   });
 
   it("Stalwart cannot replace application cookies", async () => {
@@ -410,51 +249,28 @@ describe("SolaceAdminGateTests", { skip: HAPROXY_BINARY ? false : "set HAPROXY_T
     }
   });
 
-  it("invalid auth origin fails closed", async () => {
-    const customPublic = await freePort();
-    const env: NodeJS.ProcessEnv = {
-      ...baseEnv,
-      SOLACE_ADMIN_AUTH_URL: "http://attacker.invalid/admin-access",
-      STALWART_GATE_PORT: String(await freePort()),
-      STALWART_PUBLIC_PORT: String(customPublic),
-    };
-    const proc = await startGate(HAPROXY_BINARY ?? "", join(ROOT, "backend-gate.cfg"), env, customPublic);
-    try {
-      const { status } = await request(
-        "/login",
-        "__Secure-better-auth.session_token=owner",
-        { "X-Real-IP": "203.0.113.11" },
-        customPublic,
-      );
-      assert.equal(status, 404);
-    } finally {
-      await stopGate(proc);
-    }
+  it("invalid auth origin fails closed", async (t) => {
+    const seen = authorizerRequests.length;
+    const dns = await loopbackDns(t, [1]);
+    const port = await customGate(
+      t,
+      { SOLACE_ADMIN_AUTH_URL: `http://attacker.invalid:${authorizerPort}/api/internal/stalwart/admin-access` },
+      useDns(dns.port),
+    );
+    assert.equal((await request("/login", OWNER, {}, port)).status, 404);
+    assert.equal(authorizerRequests.length, seen);
   });
 
-  it("missing gateway key or unsafe login target never calls the API", async () => {
+  it("missing gateway key or unsafe login target never calls the API", async (t) => {
+    const seen = authorizerRequests.length;
     for (const overrides of [
       { STALWART_ADMIN_GATE_KEY: "" },
       { SOLACE_ADMIN_LOGIN_URL: "javascript:alert(1)" },
       { SOLACE_ADMIN_LOGIN_URL: "https://user:secret@app.solace.test/login" },
     ]) {
-      const customPublic = await freePort();
-      const env: NodeJS.ProcessEnv = {
-        ...baseEnv,
-        ...overrides,
-        STALWART_GATE_PORT: String(await freePort()),
-        STALWART_PUBLIC_PORT: String(customPublic),
-      };
-      const proc = await startGate(HAPROXY_BINARY ?? "", join(ROOT, "backend-gate.cfg"), env, customPublic);
-      const beforeCount = authorizerRequests.length;
-      try {
-        const { status } = await request("/admin/", "__Secure-better-auth.session_token=owner", undefined, customPublic);
-        assert.equal(status, 404);
-        assert.equal(authorizerRequests.length, beforeCount);
-      } finally {
-        await stopGate(proc);
-      }
+      const port = await customGate(t, overrides);
+      assert.equal((await request("/admin/", OWNER, {}, port)).status, 404);
+      assert.equal(authorizerRequests.length, seen);
     }
-    await sleep(10);
   });
 });

@@ -1,2 +1,2 @@
-// @expo/fingerprint discovers only fingerprint.config.{js,cjs}; delegate to the TypeScript source.
-module.exports = require("../../packages/native-core/fingerprint.config.cts");
+// @expo/fingerprint only reads .js/.cjs; strict makes an appVersion runtime change and native patches build a new binary.
+module.exports = { preset: "strict" };

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -8,7 +8,11 @@ import { changedPaths, chooseProfile } from "./coverage-profile.ts";
 
 describe("Native E2E coverage profile", () => {
   it("routine changes use smoke on pull requests and pushes", () => {
-    const paths = ["apps/native-calendar/src/components/calendar/EventRow.tsx", "packages/ui/src/button.tsx"];
+    const paths = [
+      "apps/native-calendar/src/components/calendar/EventRow.tsx",
+      "packages/native-core/src/components/sheet/sheet-children.ts",
+      "packages/ui/src/button.tsx",
+    ];
     for (const event of ["pull_request", "push"]) {
       expect(chooseProfile(event, "auto", paths)).toBe("smoke");
     }
@@ -33,9 +37,10 @@ describe("Native E2E coverage profile", () => {
       "apps/native-mail/app.config.ts",
       "bun.lock",
       "Cargo.toml",
-      "apps/native-calendar/metro.config.cts",
+      "apps/native-calendar/fingerprint.config.js",
+      "apps/native-calendar/metro.config.mts",
       "packages/native-core/expo-config.ts",
-      "packages/native-core/fingerprint.config.cts",
+      "packages/native-core/metro-config.mts",
       "packages/runtime/src/index.ts",
       "patches/react-native.patch",
       "e2e/native/common/type.yaml",
@@ -84,12 +89,8 @@ describe("Native E2E coverage profile", () => {
         GIT_COMMITTER_NAME: "Fixture",
         GIT_COMMITTER_EMAIL: "fixture@example.test",
       };
-      const git = (...args: string[]): string => {
-        const result = spawnSync("git", args, { cwd: repo, env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-        if (result.error) throw result.error;
-        if (result.status !== 0) throw new Error(`git ${args.join(" ")} failed with ${result.status}`);
-        return (result.stdout ?? "").trim();
-      };
+      const git = (...args: string[]): string =>
+        execFileSync("git", args, { cwd: repo, env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
 
       git("init", "-q");
       const sensitive = join(repo, "packages/e2ee/key.ts");

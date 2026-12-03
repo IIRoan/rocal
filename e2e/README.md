@@ -75,7 +75,7 @@ Use the repository's pinned Bun, Node and Rust. Linux needs Podman, Android SDK 
 
 ```sh
 export SOLACE_E2E=1 APP_VARIANT=preview EXPO_NO_DOTENV=1
-export EXPO_PUBLIC_API_URL=http://127.0.0.1:4001
+export EXPO_PUBLIC_API_URL=http://localhost:4001
 export EXPO_PUBLIC_APP_URL=http://localhost:4100
 export SOLACE_E2E_DIR="$(mktemp -d)/solace-e2e"
 cargo build -p xtask

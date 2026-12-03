@@ -1,14 +1,19 @@
-/** Shared Expo configuration builder for Solace Calendar and Solace Mail. */
+import type { ExpoConfig } from "expo/config";
 import settings from "./expo-apps.json" with { type: "json" };
 
-export type NativeAppId = keyof typeof settings.apps;
-type EnvironmentMap = Record<string, string | undefined>;
+type NativeAppId = keyof typeof settings.apps;
+type AppIdentity = (typeof settings.apps)[NativeAppId] & {
+  legacyDevelopmentScheme?: string;
+  reactCompiler?: boolean;
+};
+type Environment = Readonly<Record<string, string | undefined>>;
 
-function getPasskeyAssociatedDomain(origin: string | null | undefined): string | null {
+function getPasskeyAssociatedDomain(origin: string | null | undefined) {
   if (!origin) return null;
   try {
     const hostname = new URL(origin).hostname.trim().toLowerCase();
-    if (!hostname || hostname === "localhost" || hostname.includes(":")) return null;
+    if (!hostname || hostname === "localhost" || hostname.includes(":"))
+      return null;
     if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(hostname)) return null;
     return hostname;
   } catch {
@@ -16,8 +21,11 @@ function getPasskeyAssociatedDomain(origin: string | null | undefined): string |
   }
 }
 
-export function createNativeExpoConfig(app: NativeAppId, environment: EnvironmentMap = process.env) {
-  const identity = settings.apps[app];
+export function createNativeExpoConfig(
+  app: NativeAppId,
+  environment: Environment = process.env,
+): ExpoConfig {
+  const identity: AppIdentity = settings.apps[app];
   if (!identity) throw new Error("Unknown native app configuration");
   const runtimeOverride = environment.EAS_UPDATE_RUNTIME_VERSION?.trim();
   if (runtimeOverride && runtimeOverride !== settings.version) {
@@ -40,25 +48,36 @@ export function createNativeExpoConfig(app: NativeAppId, environment: Environmen
       !["localhost", "127.0.0.1"].includes(testApi.hostname) ||
       testApi.username ||
       testApi.password
-    ) {
-      throw new Error("E2E builds require preview, a loopback API and local build configuration");
-    }
+    )
+      throw new Error(
+        "E2E builds require preview, a loopback API and local build configuration",
+      );
   }
   const bundleIdentifier = `${identity.bundleIdentifier}${isE2e ? ".e2e" : isDev ? ".dev" : ""}`;
   const projectId = environment.EXPO_PROJECT_ID?.trim() || identity.projectId;
   const owner = environment.EXPO_OWNER?.trim() || settings.owner;
   const slug = environment.EXPO_PROJECT_SLUG?.trim() || identity.slug;
   const fromEas = environment.SOLACE_ENV_SOURCE === "eas";
-  const apiUrl = fromEas ? environment.SOLACE_API_URL : environment.EXPO_PUBLIC_API_URL || environment.SOLACE_API_URL;
+  const apiUrl = fromEas
+    ? environment.SOLACE_API_URL
+    : environment.EXPO_PUBLIC_API_URL || environment.SOLACE_API_URL;
   const appUrl = fromEas
     ? environment.SOLACE_APP_URL || null
-    : environment.EXPO_PUBLIC_APP_URL || environment.NEXT_PUBLIC_APP_URL || environment.SOLACE_APP_URL || null;
-  const passkeyOrigin = fromEas ? appUrl : environment.PASSKEY_ORIGIN || environment.NEXT_PUBLIC_APP_URL || appUrl;
+    : environment.EXPO_PUBLIC_APP_URL ||
+      environment.NEXT_PUBLIC_APP_URL ||
+      environment.SOLACE_APP_URL ||
+      null;
+  const passkeyOrigin = fromEas
+    ? appUrl
+    : environment.PASSKEY_ORIGIN || environment.NEXT_PUBLIC_APP_URL || appUrl;
   const associatedDomainsEnabled =
     (fromEas
       ? environment.SOLACE_ENABLE_IOS_ASSOCIATED_DOMAINS
-      : environment.EXPO_ENABLE_IOS_ASSOCIATED_DOMAINS || environment.SOLACE_ENABLE_IOS_ASSOCIATED_DOMAINS) === "true";
-  const associatedDomain = associatedDomainsEnabled ? getPasskeyAssociatedDomain(passkeyOrigin) : null;
+      : environment.EXPO_ENABLE_IOS_ASSOCIATED_DOMAINS ||
+        environment.SOLACE_ENABLE_IOS_ASSOCIATED_DOMAINS) === "true";
+  const associatedDomain = associatedDomainsEnabled
+    ? getPasskeyAssociatedDomain(passkeyOrigin)
+    : null;
   const notificationExtension = {
     targetName: settings.notificationExtensionTargetName,
     bundleIdentifier: `${bundleIdentifier}.${settings.notificationExtensionBundleSuffix}`,
@@ -66,30 +85,37 @@ export function createNativeExpoConfig(app: NativeAppId, environment: Environmen
     keychainService: settings.notificationKeychainService,
   };
   const developmentScheme = `${identity.scheme}-dev`;
-  const legacyDevelopmentScheme = "legacyDevelopmentScheme" in identity ? identity.legacyDevelopmentScheme : undefined;
   const scheme = isDev
-    ? legacyDevelopmentScheme
-      ? [developmentScheme, legacyDevelopmentScheme]
+    ? identity.legacyDevelopmentScheme
+      ? [developmentScheme, identity.legacyDevelopmentScheme]
       : developmentScheme
     : identity.scheme;
-  const complianceCode = environment.SOLACE_IOS_ENCRYPTION_COMPLIANCE_CODE?.trim();
+  const complianceCode =
+    environment.SOLACE_IOS_ENCRYPTION_COMPLIANCE_CODE?.trim();
   if (complianceCode && !settings.iosUsesNonExemptEncryption) {
-    throw new Error("SOLACE_IOS_ENCRYPTION_COMPLIANCE_CODE requires iosUsesNonExemptEncryption: true");
+    throw new Error(
+      "SOLACE_IOS_ENCRYPTION_COMPLIANCE_CODE requires iosUsesNonExemptEncryption: true",
+    );
   }
-  const reactCompiler = "reactCompiler" in identity && Boolean(identity.reactCompiler);
+  const devClient: [string, object] = [
+    "expo-dev-client",
+    { addGeneratedScheme: true },
+  ];
 
   return {
     name: isDev ? identity.developmentName : identity.name,
     slug,
     version: settings.version,
-    orientation: "portrait" as const,
+    orientation: "portrait",
     icon: isDev ? "./assets/icon-dev.png" : "./assets/icon.png",
     scheme,
-    userInterfaceStyle: "automatic" as const,
-    runtimeVersion: runtimeOverride || { policy: "appVersion" as const },
+    userInterfaceStyle: "automatic",
+    runtimeVersion: runtimeOverride || {
+      policy: "appVersion",
+    },
     updates: {
       enabled: !isE2e,
-      checkAutomatically: "NEVER" as const,
+      checkAutomatically: "NEVER",
       fallbackToCacheTimeout: 0,
       url: `https://u.expo.dev/${projectId}`,
     },
@@ -99,33 +125,43 @@ export function createNativeExpoConfig(app: NativeAppId, environment: Environmen
       buildNumber: String(settings.initialBuildNumber),
       infoPlist: {
         ITSAppUsesNonExemptEncryption: settings.iosUsesNonExemptEncryption,
-        ...(isE2e ? { NSAppTransportSecurity: { NSAllowsArbitraryLoads: true } } : {}),
-        ...(complianceCode ? { ITSEncryptionExportComplianceCode: complianceCode } : {}),
+        ...(isE2e
+          ? { NSAppTransportSecurity: { NSAllowsArbitraryLoads: true } }
+          : {}),
+        ...(complianceCode
+          ? { ITSEncryptionExportComplianceCode: complianceCode }
+          : {}),
       },
       privacyManifests: {
         NSPrivacyTracking: false,
-        NSPrivacyTrackingDomains: [] as string[],
+        NSPrivacyTrackingDomains: [],
       },
-      ...(associatedDomain ? { associatedDomains: [`webcredentials:${associatedDomain}`] } : {}),
+      ...(associatedDomain
+        ? { associatedDomains: [`webcredentials:${associatedDomain}`] }
+        : {}),
     },
     android: {
       package: bundleIdentifier,
       versionCode: settings.initialBuildNumber,
       adaptiveIcon: {
-        foregroundImage: isDev ? "./assets/adaptive-icon-dev.png" : "./assets/adaptive-icon.png",
+        foregroundImage: isDev
+          ? "./assets/adaptive-icon-dev.png"
+          : "./assets/adaptive-icon.png",
         backgroundColor: "#2d2d2d",
       },
     },
     plugins: [
       "expo-router",
-      ...(isDev ? [["expo-dev-client", { addGeneratedScheme: true }]] : []),
+      ...(isDev ? [devClient] : []),
       // No Face ID use (passkeys use the system prompt); drops Expo's generic purpose string, which App Review rejects.
       ["expo-secure-store", { faceIDPermission: false }],
       "expo-notifications",
       [
         "expo-splash-screen",
         {
-          image: isDev ? "./assets/splash-icon-dev.png" : "./assets/splash-icon.png",
+          image: isDev
+            ? "./assets/splash-icon-dev.png"
+            : "./assets/splash-icon.png",
           imageWidth: 200,
           resizeMode: "contain",
           backgroundColor: "#fafafa",
@@ -137,7 +173,8 @@ export function createNativeExpoConfig(app: NativeAppId, environment: Environmen
       [
         "expo-image-picker",
         {
-          photosPermission: "Solace uses your photo library only when you choose a profile picture.",
+          photosPermission:
+            "Solace uses your photo library only when you choose a profile picture.",
           cameraPermission: false,
           microphonePermission: false,
         },
@@ -163,7 +200,7 @@ export function createNativeExpoConfig(app: NativeAppId, environment: Environmen
     ],
     experiments: {
       typedRoutes: true,
-      ...(reactCompiler ? { reactCompiler: true } : {}),
+      ...(identity.reactCompiler ? { reactCompiler: true } : {}),
       autolinkingModuleResolution: true,
     },
     owner,
@@ -178,7 +215,9 @@ export function createNativeExpoConfig(app: NativeAppId, environment: Environmen
                   targetName: notificationExtension.targetName,
                   bundleIdentifier: notificationExtension.bundleIdentifier,
                   entitlements: {
-                    "com.apple.security.application-groups": [notificationExtension.appGroup],
+                    "com.apple.security.application-groups": [
+                      notificationExtension.appGroup,
+                    ],
                   },
                 },
               ],
@@ -199,20 +238,20 @@ export function createNativeExpoConfig(app: NativeAppId, environment: Environmen
   };
 }
 
-export function validateNativeBuildEnvironment(environment: EnvironmentMap = process.env): void {
+export function validateNativeBuildEnvironment(
+  environment: Environment = process.env,
+) {
   if (!environment.SOLACE_API_URL?.trim()) {
     throw new Error("SOLACE_API_URL is required for EAS builds and updates");
   }
-  if (environment.APP_VARIANT !== "development" && !environment.SOLACE_APP_URL?.trim()) {
+  if (
+    environment.APP_VARIANT !== "development" &&
+    !environment.SOLACE_APP_URL?.trim()
+  ) {
     throw new Error("SOLACE_APP_URL is required for preview and production");
   }
 }
 
-if (
-  typeof process !== "undefined" &&
-  Array.isArray(process.argv) &&
-  process.argv[1]?.endsWith("expo-config.ts") &&
-  process.argv.includes("--check-environment")
-) {
+if (process.argv.includes("--check-environment")) {
   validateNativeBuildEnvironment();
 }

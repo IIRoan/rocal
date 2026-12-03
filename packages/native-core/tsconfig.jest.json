@@ -3,6 +3,6 @@
   "compilerOptions": {
     "types": ["jest", "node", "@types/react"]
   },
-  "include": ["src/**/*.test.ts", "src/**/*.test.tsx", "jest.setup.ts"],
+  "include": ["src/**/*.test.ts", "src/**/*.test.tsx", "jest.setup.ts", "plugins/**/*.cts"],
   "exclude": ["node_modules", "coverage"]
 }

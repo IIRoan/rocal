@@ -225,6 +225,7 @@ jobs:
           podman run --rm --network none
           -e HAPROXY_TEST_BINARY=/usr/sbin/haproxy
           -v "${GITHUB_WORKSPACE}/apps/stalwart:/work:ro"
+          -v "$(command -v node):/usr/local/bin/node:ro"
           --workdir /work --entrypoint node
           localhost/solace-test-stalwart
           --test tests/admin-gate.test.mts tests/backend-gate.test.mts

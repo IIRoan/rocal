@@ -62,7 +62,7 @@ Choose a new output directory each time. A metadata-upload warning is separate f
 
 ## Shared Expo configuration
 
-Native identities and stable defaults are defined once in [`packages/native-core/expo-apps.json`](../../packages/native-core/expo-apps.json). Both `app.config.ts` files delegate to the shared builder in `packages/native-core/expo-config.ts`; update URLs, development IDs, App Groups and extension IDs are derived from that configuration. `fingerprint.config.js` stays a one-line `.js` delegator to `packages/native-core/fingerprint.config.cts` because upstream `@expo/fingerprint` only searches `.js`/`.cjs` config files.
+Native identities and stable defaults are defined once in [`packages/native-core/expo-apps.json`](../../packages/native-core/expo-apps.json). Both `app.config.ts` files delegate to the shared builder in `packages/native-core/expo-config.ts`; update URLs, development IDs, App Groups and extension IDs are derived from that configuration. Both `metro.config.mts` files delegate to `packages/native-core/metro-config.mts`. `fingerprint.config.js` stays JavaScript because `@expo/fingerprint` reads only `.js`/`.cjs` config files.
 
 Deployment values live in the `astralgrove` account's shared EAS environments:
 

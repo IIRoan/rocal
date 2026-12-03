@@ -82,46 +82,19 @@ case "$cmd" in
 	drift)
 		live="$(mktemp)"
 		want="$(mktemp)"
+		trap 'rm -f "$live" "$want"' EXIT
 		snapshot_types --output "$live"
 		concat_plan >"$want"
-		node - "$live" "$want" <<'NODE'
-const fs = require("node:fs");
-const load = (p) => fs.readFileSync(p, "utf8").split(/\r?\n/).filter((l) => l.trim()).map((l) => JSON.parse(l));
-const index = (ops) => {
-  const out = new Map();
-  for (const op of ops) {
-    const obj = op.object;
-    const val = op.value;
-    if (op["@type"] === "update") {
-      out.set(`${obj}\0_singleton`, val);
-    } else if (val && typeof val === "object" && !Array.isArray(val)) {
-      for (const [cid, body] of Object.entries(val)) {
-        const key = body && typeof body === "object" ? (body.name || body.url || body.description || cid) : null;
-        out.set(`${obj}\0${key}`, body);
-      }
-    }
-  }
-  return out;
-};
-const live = index(load(process.argv[2]));
-const want = index(load(process.argv[3]));
-const missing = [...want.keys()].filter((k) => !live.has(k)).sort();
-const extra = [...live.keys()].filter((k) => !want.has(k)).sort();
-console.log(`plan objects: ${want.size}  live snapshot objects: ${live.size}`);
-if (missing.length) {
-  console.log("in plan, not in snapshot:");
-  for (const item of missing) console.log(`  ${item.replace("\0", " ")}`);
-}
-if (extra.length) {
-  console.log("in snapshot, not in plan (ok for unmanaged types):");
-  for (const item of extra) console.log(`  ${item.replace("\0", " ")}`);
-}
-if (missing.length) process.exit(1);
-console.log("no missing plan objects in live snapshot");
-NODE
-		status=$?
-		rm -f "$live" "$want"
-		exit "$status"
+		jq -nr --slurpfile live "$live" --slurpfile want "$want" '
+			def names: map(.object as $object
+				| if ."@type" == "update" then "_singleton"
+				  else .value | objects | to_entries[] | (.value | objects | .name // .url // .description) // .key end
+				| "  \($object) \(.)") | unique;
+			($live | names) as $live | ($want | names) as $want | ($want - $live) as $missing | ($live - $want) as $extra
+			| "plan objects: \($want | length)  live snapshot objects: \($live | length)",
+			  (select($missing[0]) | "in plan, not in snapshot:", $missing[]),
+			  (select($extra[0]) | "in snapshot, not in plan (ok for unmanaged types):", $extra[]),
+			  if $missing[0] then "" | halt_error(1) else "no missing plan objects in live snapshot" end'
 		;;
 	dns-publish)
 		due="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"

@@ -35,13 +35,13 @@ async function ensureProcessStaysUp(
   proc: ManagedProcess,
   name: string,
 ): Promise<void> {
-  const result = await Promise.race([
-    proc.exited.then((code) => ({ type: "exited", code })),
-    sleep(STARTUP_GRACE_PERIOD_MS).then(() => ({ type: "running" })),
+  const code = await Promise.race([
+    proc.exited,
+    sleep(STARTUP_GRACE_PERIOD_MS),
   ]);
 
-  if (result.type === "exited") {
-    fail(`${name} exited too early with code ${result.code}.`);
+  if (code !== undefined) {
+    fail(`${name} exited too early with code ${code}.`);
   }
 }
 

@@ -184,7 +184,7 @@ describe("shared native Expo configuration", () => {
       );
       expect(config.updates?.enabled).toBe(false);
       expect(
-        config.ios?.infoPlist?.NSAppTransportSecurity?.NSAllowsArbitraryLoads,
+        config.ios?.infoPlist?.NSAppTransportSecurity.NSAllowsArbitraryLoads,
       ).toBe(true);
       expect(config.plugins).toContainEqual([
         "expo-build-properties",

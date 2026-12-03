@@ -1,40 +1,54 @@
-import { describe, expect, it } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
-import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { createFingerprintAsync } from "expo/fingerprint";
+import { test } from "bun:test";
+import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { createFingerprintAsync, type Options } from "expo/fingerprint";
 
-const require = createRequire(import.meta.url);
-const root = join(import.meta.dir, "../..");
+const root = path.join(import.meta.dir, "../..");
 
-async function checkApp(app: "calendar" | "mail"): Promise<void> {
-  const directory = await mkdtemp(join(tmpdir(), "solace-fingerprint-"));
+async function checkApp(app: string) {
+  const directory = await fs.mkdtemp(
+    path.join(os.tmpdir(), "solace-fingerprint-"),
+  );
   try {
-    const nativeModule = join(directory, "node_modules/solace-fingerprint-native");
-    await mkdir(join(nativeModule, "ios"), { recursive: true });
-    const expoPkgPath = require.resolve("expo/package.json");
-    const expoPkg = JSON.parse(readFileSync(expoPkgPath, "utf8")) as { version: string };
-    await symlink(dirname(expoPkgPath), join(directory, "node_modules/expo"));
-    await writeFile(
-      join(directory, "package.json"),
+    const nativeModule = path.join(
+      directory,
+      "node_modules/solace-fingerprint-native",
+    );
+    await fs.mkdir(path.join(nativeModule, "ios"), { recursive: true });
+    await fs.symlink(
+      path.dirname(require.resolve("expo/package.json")),
+      path.join(directory, "node_modules/expo"),
+    );
+    await fs.writeFile(
+      path.join(directory, "package.json"),
       JSON.stringify({
         name: "solace-fingerprint-fixture",
         dependencies: {
-          expo: expoPkg.version,
+          expo: require("expo/package.json").version,
           "solace-fingerprint-native": "1.0.0",
         },
       }),
     );
-    await writeFile(join(nativeModule, "package.json"), JSON.stringify({ name: "solace-fingerprint-native", version: "1.0.0" }));
-    await writeFile(
-      join(nativeModule, "expo-module.config.json"),
-      JSON.stringify({ platforms: ["apple"], apple: { modules: ["FixtureModule"] } }),
+    await fs.writeFile(
+      path.join(nativeModule, "package.json"),
+      JSON.stringify({ name: "solace-fingerprint-native", version: "1.0.0" }),
     );
-    await writeFile(join(nativeModule, "ios/Fixture.podspec"), 'Pod::Spec.new do |s|\n s.name = "Fixture"\nend\n');
-    const nativeSource = join(nativeModule, "ios/Fixture.swift");
-    await writeFile(nativeSource, "let value = 1\n");
+    await fs.writeFile(
+      path.join(nativeModule, "expo-module.config.json"),
+      JSON.stringify({
+        platforms: ["apple"],
+        apple: { modules: ["FixtureModule"] },
+      }),
+    );
+    await fs.writeFile(
+      path.join(nativeModule, "ios/Fixture.podspec"),
+      'Pod::Spec.new do |s|\n s.name = "Fixture"\nend\n',
+    );
+    const nativeSource = path.join(nativeModule, "ios/Fixture.swift");
+    await fs.writeFile(nativeSource, "let value = 1\n");
     const appConfig = {
       expo: {
         name: "Fixture",
@@ -43,36 +57,53 @@ async function checkApp(app: "calendar" | "mail"): Promise<void> {
         runtimeVersion: { policy: "appVersion" },
       },
     };
-    const configPath = join(directory, "app.json");
-    await writeFile(configPath, JSON.stringify(appConfig));
-    const fingerprintConfig = join(root, `apps/native-${app}/fingerprint.config.js`);
+    const configPath = path.join(directory, "app.json");
+    await fs.writeFile(configPath, JSON.stringify(appConfig));
+    const fingerprintConfig = path.join(
+      root,
+      `apps/native-${app}/fingerprint.config.js`,
+    );
     if (existsSync(fingerprintConfig)) {
-      await writeFile(join(directory, "fingerprint.config.js"), `module.exports = require(${JSON.stringify(fingerprintConfig)});\n`);
+      await fs.writeFile(
+        path.join(directory, "fingerprint.config.js"),
+        `module.exports = require(${JSON.stringify(fingerprintConfig)});\n`,
+      );
     }
-    const options = { platforms: ["ios" as const], silent: true };
+    const options: Options = { platforms: ["ios"], silent: true };
     const initial = await createFingerprintAsync(directory, options);
     appConfig.expo.version = "1.0.7";
-    await writeFile(configPath, JSON.stringify(appConfig));
+    await fs.writeFile(configPath, JSON.stringify(appConfig));
     const versionChanged = await createFingerprintAsync(directory, options);
-    expect(versionChanged.hash, `${app}: an appVersion runtime change must build a new binary`).not.toBe(initial.hash);
-
-    await writeFile(nativeSource, "let value = 2\n");
+    assert.notEqual(
+      versionChanged.hash,
+      initial.hash,
+      `${app}: an appVersion runtime change must build a new binary`,
+    );
+    await fs.writeFile(nativeSource, "let value = 2\n");
     const nativePatched = await createFingerprintAsync(directory, options);
-    expect(nativePatched.hash, `${app}: a native patch must build a new binary`).not.toBe(versionChanged.hash);
-
-    await writeFile(join(directory, "index.ts"), "export const value = 1;\n");
+    assert.notEqual(
+      nativePatched.hash,
+      versionChanged.hash,
+      `${app}: a native patch must build a new binary`,
+    );
+    await fs.writeFile(
+      path.join(directory, "index.ts"),
+      "export const value = 1;\n",
+    );
     const jsOnly = await createFingerprintAsync(directory, options);
-    expect(jsOnly.hash, `${app}: JavaScript-only changes stay eligible for OTA`).toBe(nativePatched.hash);
+    assert.equal(
+      jsOnly.hash,
+      nativePatched.hash,
+      `${app}: JavaScript-only changes stay eligible for OTA`,
+    );
   } finally {
-    await rm(directory, { recursive: true, force: true });
+    await fs.rm(directory, { recursive: true, force: true });
   }
 }
 
-describe("native Expo fingerprint", () => {
-  it.each(["calendar", "mail"] as const)(
-    "%s rebuilds on version changes and native patches but not JS-only edits",
-    async (app) => {
-      await checkApp(app);
-    },
-  );
-});
+// Each fingerprint hashes the native sources four times, which outlasts the default 5 s limit.
+test.each(["calendar", "mail"])(
+  "%s rebuilds on version changes and native patches but not JS-only edits",
+  checkApp,
+  60_000,
+);
