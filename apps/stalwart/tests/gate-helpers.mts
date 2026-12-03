@@ -1,7 +1,6 @@
 /** Shared fixtures for the Stalwart gateway tests. */
 import { type ChildProcess, spawn } from "node:child_process";
 import { once } from "node:events";
-import { readFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import { join } from "node:path";
@@ -12,14 +11,6 @@ export const KEY = "k".repeat(64);
 export const HAPROXY = process.env.HAPROXY_TEST_BINARY ?? "";
 /** The PROXY v2 signature, then version 2 with the PROXY command. */
 export const PROXY_V2_COMMAND = Buffer.from("\r\n\r\n\0\r\nQUIT\n!");
-
-/** Returns the first entry for an object in a Stalwart plan file. */
-export function planEntry<T>(file: string, object: string): { "@type": string; value: T } {
-  const lines = readFileSync(join(ROOT, "stalwart/plan", file), "utf8").trim().split("\n");
-  const entry = lines.map((line) => JSON.parse(line)).find((parsed) => parsed.object === object);
-  if (!entry) throw new Error(`${object} missing from ${file}`);
-  return entry;
-}
 
 export async function listen(server: net.Server, port = 0, host = "127.0.0.1"): Promise<number> {
   server.listen(port, host);

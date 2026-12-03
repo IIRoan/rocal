@@ -10,3 +10,4 @@ resources:
   - solace-mail/app-postgres.yaml
   - solace-mail/app-database.yaml
   - solace-mail/releases
+  - solace-mail/stalwart-config

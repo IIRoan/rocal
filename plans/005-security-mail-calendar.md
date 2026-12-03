@@ -230,7 +230,7 @@ Run all of the following and record their real output in the PR:
 2. Schedule store builds of both apps early enough for the S3/S7 gate rules.
 3. Fetch `/.well-known/security.txt` from `solace.onl`, `api.solace.onl` and `mail.solace.onl`.
 4. Confirm that Flux rolled the new gateway ConfigMap (`.zeabur/solace-mail/gateway/base/haproxy.cfg`) to both Stalwart replicas.
-5. Apply M7's two Stalwart objects, `MtaExtensions` (`30-mta.ndjson`) and `DataRetention` (`00-stores.ndjson`), with `apps/stalwart/scripts/stalwart-plan.sh` and `STALWART_PLAN_DIR` set to a directory holding only those two lines, so nothing else in the live configuration changes. Until then, a send scheduled more than 3 days out can no longer be canceled.
+5. Apply M7's two Stalwart objects, `MtaExtensions` and `DataRetention`: run `stalwart-cli apply` on a file holding only those two lines of `.zeabur/solace-mail/stalwart-config/plan.ndjson`, so nothing else in the live configuration changes. Until then, a send scheduled more than 3 days out can no longer be canceled.
 6. Check DKIM on a vacation auto-reply (M6).
 
 **Before each gate date:** confirm its preconditions, or move the constant later.

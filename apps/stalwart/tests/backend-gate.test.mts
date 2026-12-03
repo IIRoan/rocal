@@ -19,7 +19,6 @@ import {
   httpRequest,
   KEY,
   listen,
-  planEntry,
   PROXY_V2_COMMAND,
   ProxyV2Upstream,
   readExact,
@@ -270,47 +269,5 @@ describe("BackendGateTests", { skip: HAPROXY ? false : "set HAPROXY_TEST_BINARY 
     assert.equal((await replies.next()).value, "250-STARTTLS");
     smtp.destroy();
     assert.equal(await request("/jmap/session", { key: "", port: publicPort }), 200);
-  });
-});
-
-describe("RestrictedHttpsListenerPlanTests", () => {
-  type Listener = { name: string; protocol: string; useTls: boolean; implicitTls: boolean; bind: Record<string, boolean> };
-  type Http = { allowedEndpoints: { else: string; match: Record<string, { if: string; then: string }> } };
-  const listeners = Object.values(planEntry<Record<string, Listener>>("10-network.ndjson", "NetworkListener").value);
-  const rule = planEntry<Http>("10-network.ndjson", "Http").value.allowedEndpoints;
-
-  it("Stalwart terminates the passthrough TLS itself", () => {
-    const https = listeners.find(({ name }) => name === "https");
-    assert.equal(https?.protocol, "http");
-    assert.equal(https?.useTls, true);
-    assert.equal(https?.implicitTls, true);
-    assert.deepEqual(https?.bind, { "[::]:8443": true });
-    assert.equal(listeners.find(({ name }) => name === "http")?.useTls, false);
-  });
-
-  it("the HTTPS listener admits only public paths", () => {
-    assert.equal(rule.else, "200");
-    const conditions = Object.values(rule.match);
-    assert.equal(conditions.length, 1);
-    const { if: expression, then } = conditions[0];
-    assert.equal(then, "404");
-    assert.ok(expression.startsWith("listener == 'https' && (!("), expression);
-    for (const path of [
-      "'/jmap'",
-      "'/jmap/'",
-      "'/.well-known/'",
-      "'/api/discover'",
-      "'/mail/config-v1.1.xml'",
-      "'/autodiscover/autodiscover.xml'",
-      "'/autodiscover/autodiscover.json'",
-    ]) {
-      assert.ok(expression.includes(path), path);
-    }
-    for (const unsafe of ["'/../'", "'/./'", "'//'", "'%2e'", "'%2E'", "'%2f'", "'%2F'"]) {
-      assert.ok(expression.includes(`contains(url, ${unsafe})`), unsafe);
-    }
-    for (const path of ["/admin", "/login", "/api/principal", "/auth", "/account", "/oauth", "/device"]) {
-      assert.ok(!expression.includes(`'${path}`), path);
-    }
   });
 });

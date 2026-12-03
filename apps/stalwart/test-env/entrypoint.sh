@@ -64,7 +64,7 @@ PLAN="$(mktemp)"
 GATE_PLAN=""
 # The gate reaches Stalwart over loopback with PROXY v2, as in production; without a gate loopback stays plain HTTP.
 [ -z "${STALWART_GATE_KEY:-}" ] || GATE_PLAN='{"@type":"update","object":"SystemSettings","value":{"proxyTrustedNetworks":{"127.0.0.0/8":true}}}'
-{ cat /usr/local/share/stalwart/16-provisioner-role.ndjson /usr/local/share/stalwart/test-plan.ndjson; [ -z "$GATE_PLAN" ] || echo "$GATE_PLAN"; } \
+{ cat /usr/local/share/stalwart/provisioner-role.ndjson /usr/local/share/stalwart/test-plan.ndjson; [ -z "$GATE_PLAN" ] || echo "$GATE_PLAN"; } \
 	| jq -Rr 'gsub("\\$\\{(?<name>\\w+)\\}"; env[.name] // "${\(.name)}")' > "$PLAN"
 stalwart-cli --url "$ADMIN_URL" --user admin --password "$SOLACE_TEST_ADMIN_PASSWORD" apply --file "$PLAN" --quiet \
 	|| die "Test plan apply failed."
