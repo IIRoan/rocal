@@ -75,8 +75,8 @@ Live EAS inspection on 2026-10-28 found stored credentials for the current main-
 
 ## 4. Production release controls
 
-- [x] Gate production OTA publishing behind successful native checks and an explicit default-branch release dispatch; default-branch pushes now publish only preview updates.
-- [x] Share build/update routing: trusted PRs use development, testing-branch pushes use testing, and default-branch pushes use preview. Profile channels and environments come from `eas.json`.
+- [x] Gate production OTA publishing behind successful native lint, typechecks and unit tests on every default-branch push; explicit default-branch dispatches remain available.
+- [x] Share build/update routing: trusted PRs use development, testing-branch pushes use testing, and default-branch pushes publish production OTAs while internal builds use preview. Profile channels and environments come from `eas.json`.
 - [x] Add matching testing internal artifacts and a separate store-distribution TestFlight profile on the testing channel; keep production's existing master channel for binary compatibility.
 - [x] Document native-dependency/plugin changes requiring an app-version bump and new binary under the existing `appVersion` policy (below and both native READMEs).
 - [x] Let EAS manage signing/build/upload; check the completed build’s project, identifier, profile, channel, version and source commit before submitting that exact build ID. Retain a sanitized reference and listing draft.

@@ -22,7 +22,7 @@ on:
       - ".node-version"
       - ".github/workflows/web-e2e.yml"
   push:
-    branches: [master, testing]
+    branches: [testing]
     paths: *paths
   workflow_dispatch:
 
@@ -35,6 +35,7 @@ concurrency:
 
 jobs:
   journeys:
+    if: github.event_name == 'pull_request' || (github.ref_name != github.event.repository.default_branch && github.ref_name != 'master' && github.ref_name != 'main')
     name: Web E2E (chromium)
     runs-on: ubuntu-24.04
     timeout-minutes: 60

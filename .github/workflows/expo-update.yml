@@ -3,16 +3,6 @@ name: Expo Update
 on:
   push:
     branches: [master, main, testing]
-    paths:
-      - "apps/native-*/**"
-      - "packages/**"
-      - "package.json"
-      - "bun.lock"
-      - "babel.config.cts"
-      - "scripts/native-*.ts"
-      - "scripts/eas-build-profile.ts"
-      - ".github/workflows/expo-update.yml"
-      - ".github/workflows/native-checks.yml"
   pull_request:
     types: [opened, synchronize, reopened]
     paths:
@@ -42,7 +32,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: expo-update-${{ github.event_name }}-${{ github.ref }}
+  group: expo-update-${{ github.ref }}-${{ github.event_name == 'push' && github.ref_name == github.event.repository.default_branch && 'production' || inputs.profile || github.event_name }}
   cancel-in-progress: true
 
 jobs:

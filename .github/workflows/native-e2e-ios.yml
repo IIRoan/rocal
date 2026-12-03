@@ -24,7 +24,7 @@ on:
       - "babel.config.cts"
       - ".github/workflows/native-e2e*.yml"
   push:
-    branches: [master, testing]
+    branches: [testing]
     paths: *paths
   workflow_dispatch:
     inputs:
@@ -41,8 +41,6 @@ on:
         description: Legacy option to force full iOS coverage
         type: boolean
         default: false
-  schedule:
-    - cron: "17 4 * * *"
 
 permissions:
   contents: read

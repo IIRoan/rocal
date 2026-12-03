@@ -23,7 +23,7 @@ on:
       - "babel.config.cts"
       - ".github/workflows/native-e2e*.yml"
   push:
-    branches: [master, testing]
+    branches: [testing]
     paths: *paths
   workflow_dispatch:
     inputs:
@@ -32,8 +32,6 @@ on:
         type: choice
         options: [full, smoke, auto]
         default: full
-  schedule:
-    - cron: "17 3 * * *"
 
 permissions:
   contents: read
