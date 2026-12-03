@@ -1,3 +1,3 @@
-import { createNativeExpoConfig } from "../../packages/native-core/expo-config.cjs";
+import { createNativeExpoConfig } from "../../packages/native-core/expo-config.ts";
 
 export default createNativeExpoConfig("mail");

@@ -3,6 +3,6 @@
   "compilerOptions": {
     "types": ["jest", "node", "@types/react"]
   },
-  "include": ["**/*.test.ts", "**/*.test.tsx"],
+  "include": ["**/*.test.ts", "**/*.test.tsx", "metro.config.mts"],
   "exclude": ["node_modules", "dist", ".expo", "scripts"]
 }

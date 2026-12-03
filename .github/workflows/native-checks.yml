@@ -28,10 +28,10 @@ jobs:
           cd apps/native-calendar && bunx expo install --check
           cd ../native-mail && bunx expo install --check
       - run: bun run check:rules
-      - run: node scripts/tests/notification-extension.cjs
-      - run: node scripts/tests/ios-no-camera.cjs
-      - run: node scripts/tests/native-fingerprint.cjs
-      - run: node scripts/tests/easignore.cjs
+      - run: bun test scripts/tests/notification-extension.test.ts
+      - run: bun test scripts/tests/ios-no-camera.test.ts
+      - run: bun test scripts/tests/native-fingerprint.test.ts
+      - run: bun test scripts/tests/easignore.test.ts
       - run: bun run --cwd packages/native-core lint && bun run --cwd apps/native-calendar lint && bun run --cwd apps/native-mail lint
       - run: bun run typecheck:native
       - run: bun run test:native

@@ -1,4 +1,4 @@
-import { createNativeExpoConfig } from "../../../../packages/native-core/expo-config.cjs";
+import { createNativeExpoConfig } from "../../../../packages/native-core/expo-config";
 import { prepareStoreRelease } from "../../../../scripts/native-store-release";
 import eas from "../../eas.json";
 

@@ -84,7 +84,7 @@ test("only changes in production build inputs request images", () => {
     [["Cargo.lock"], ["api", "notifications"]],
     [["apps/stalwart/stalwart/plan/00-stores.ndjson"], ["stalwart"]],
     [["apps/stalwart/scripts/healthcheck.sh"], ["stalwart"]],
-    [["apps/stalwart/test-env/Dockerfile.gateway", "apps/stalwart/tests/test_healthcheck.py", "apps/stalwart/backend-gate.cfg", "apps/stalwart/admin-gate.lua"], []],
+    [["apps/stalwart/test-env/Dockerfile.gateway", "apps/stalwart/tests/healthcheck.test.mts", "apps/stalwart/backend-gate.cfg", "apps/stalwart/admin-gate.lua"], []],
     [[".zeabur/solace-mail/data.yaml", "apps/stalwart/README.md", "apps/web/app/page.tsx"], []],
     [["apps/backend/Dockerfile", "apps/stalwart/scripts/healthcheck.sh"], ["api", "stalwart"]],
   ]) {

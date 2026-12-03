@@ -40,7 +40,7 @@ jobs:
             clippy.toml .clippy.toml apps/backend apps/notifications apps/stalwart crates xtask \
             packages/api-contracts package.json bun.lock .bun-version .node-version)
           mail_gateway=$(changed apps/stalwart .zeabur/solace-mail/gateway \
-            .zeabur/solace-mail/stalwart-a .zeabur/solace-mail/stalwart-b scripts/check-zeabur.py)
+            .zeabur/solace-mail/stalwart-a .zeabur/solace-mail/stalwart-b scripts/check-zeabur.ts)
           printf 'rust=%s\nmail_gateway=%s\n' "$rust" "$mail_gateway" >> "$GITHUB_OUTPUT"
 
   test:
@@ -78,10 +78,10 @@ jobs:
         env:
           SOLACE_E2E: "1"
           SOLACE_E2E_DIR: ${{ runner.temp }}/solace-e2e
-        run: python3 -B scripts/e2e/check_workflow.py
+        run: bun run scripts/e2e/check-workflow.ts
 
       - name: Test native E2E coverage selection and harness
-        run: python3 -B -m unittest discover -s scripts/e2e -p 'test_*.py'
+        run: bun test scripts/e2e/
 
       - name: Run lint checks
         run: bun run lint
@@ -100,14 +100,11 @@ jobs:
 
       - name: Validate Solace GitOps manifests
         run: |
-          python3 -m venv "$RUNNER_TEMP/solace-python"
-          "$RUNNER_TEMP/solace-python/bin/pip" install PyYAML==6.0.3
-          echo "$RUNNER_TEMP/solace-python/bin" >> "$GITHUB_PATH"
           archive=flux_2.10.0_linux_amd64.tar.gz
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/$archive" "https://github.com/fluxcd/flux2/releases/download/v2.10.0/$archive"
           echo "208dd7012c04fedeed5b2d0b6e63df3b15b1c34a381527811685c098bc9f8659  $RUNNER_TEMP/$archive" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" flux
-          "$RUNNER_TEMP/solace-python/bin/python" -B scripts/check-zeabur.py \
+          bun run scripts/check-zeabur.ts \
             --flux "$RUNNER_TEMP/flux" --gateway-dir "$RUNNER_TEMP/solace-gateway"
 
       - name: Verify the deployed Zeabur mail gateway
@@ -138,22 +135,20 @@ jobs:
               -e HAPROXY_TEST_BINARY=haproxy -e SOLACE_GATE_CONFIG_DIR=/gateway \
               -v "$GITHUB_WORKSPACE/apps/stalwart:/work:ro" \
               -v "$gateway:/gateway:ro" -v "$relay:/etc/relay-secondary:ro" -v "$relay/resolv.conf:/etc/resolv.conf:ro" \
-              --workdir /work --entrypoint python3 solace-gateway-check \
-              -B -m unittest discover -s tests -p test_backend_gate.py -v
+              --workdir /work --entrypoint node solace-gateway-check \
+              --test tests/backend-gate.test.mts
           done < "$gateway/images"
 
       - name: Check mail service helpers
-        run: |
-          python3 -B -m unittest discover -s apps/stalwart/tests -v
-          python3 -B -m unittest discover -s scripts/e2e -p 'test_*.py' -v
+        run: node --test apps/stalwart/tests/*.test.mts
       - name: Check iOS notification extension configuration
-        run: node scripts/tests/notification-extension.cjs
+        run: bun test scripts/tests/notification-extension.test.ts
       - name: Check iOS native code has no camera or microphone access
-        run: node scripts/tests/ios-no-camera.cjs
+        run: bun test scripts/tests/ios-no-camera.test.ts
       - name: Check native version and patch changes trigger new builds
-        run: node scripts/tests/native-fingerprint.cjs
+        run: bun test scripts/tests/native-fingerprint.test.ts
       - name: Check EAS uploads skip everything git ignores
-        run: node scripts/tests/easignore.cjs
+        run: bun test scripts/tests/easignore.test.ts
       - name: Check App Store release automation
         run: bun test scripts/tests/app-store-release.test.ts
       - name: Check security.txt copies match and are not about to expire
@@ -215,24 +210,25 @@ jobs:
         run: cargo xtask test-env up && cargo xtask test-env template
 
       - name: Verify PostgreSQL subject search on encrypted drafts
-        run: python3 -B apps/stalwart/tests/probe_subject_search.py --assert-fixed
+        run: node apps/stalwart/tests/probe-subject-search.mts --assert-fixed
 
       - name: Verify the JMAP vacation responder and send holds
-        run: python3 -B apps/stalwart/tests/probe_jmap_send_features.py --assert
+        run: node apps/stalwart/tests/probe-jmap-send-features.mts --assert
 
       - name: Verify disposable probe cleanup
         env:
           STALWART_SUBJECT_TEST_IMAGE: localhost/solace-test-stalwart
-        run: python3 -B -m unittest discover -s apps/stalwart/tests -p test_subject_search.py -k SubjectProbeCleanupIntegrationTests -v
+        run: node --test --test-name-pattern=SubjectProbeCleanupIntegrationTests apps/stalwart/tests/subject-search.test.mts
 
       - name: Verify JMAP gateway access controls
         run: >-
           podman run --rm --network none
           -e HAPROXY_TEST_BINARY=/usr/sbin/haproxy
           -v "${GITHUB_WORKSPACE}/apps/stalwart:/work:ro"
-          --workdir /work --entrypoint python3
+          -v "$(command -v node):/usr/local/bin/node:ro"
+          --workdir /work --entrypoint node
           localhost/solace-test-stalwart
-          -B -m unittest discover -s tests -p 'test_*gate.py' -v
+          --test tests/admin-gate.test.mts tests/backend-gate.test.mts
 
       # Memory budgets stay local: shared runners' RSS is too noisy for fixed MiB limits.
       - name: Run cargo xtask check

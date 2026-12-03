@@ -1,0 +1,268 @@
+/** Validate the rendered Solace resources and export the deployed gateway test fixture. */
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { parseArgs } from "node:util";
+
+const ROOT = ".zeabur";
+const NAMESPACE = "solace-mail";
+const PINNED_IMAGE = /^[^@\s]+@sha256:[0-9a-f]{64}$/;
+const CLUSTER_KINDS = [
+  "Node",
+  "ClusterRole",
+  "ClusterRoleBinding",
+  "StorageClass",
+  "HelmChart",
+  "HelmChartConfig",
+  "IngressClass",
+  "ClusterIssuer",
+  "ValidatingAdmissionPolicy",
+  "ValidatingAdmissionPolicyBinding",
+];
+const STAGES = { solace: ".", "solace-stalwart-a": "solace-mail/stalwart-a", "solace-stalwart-b": "solace-mail/stalwart-b" };
+const RELEASE_CONTAINERS = { "stalwart-a": "stalwart", "stalwart-b": "stalwart", "solace-api": "api", notifications: "worker" };
+
+// One type serves every kind of manifest; a field a manifest lacks fails the check that reads it.
+type Manifest = any;
+
+function parse(text: string): Manifest[] {
+  return [Bun.YAML.parse(text)].flat().filter(Boolean);
+}
+
+function read(path: string): Manifest[] {
+  return parse(readFileSync(join(ROOT, path), "utf8"));
+}
+
+function render(flux: string, name: string, path: string): Manifest[] {
+  const kustomization = {
+    apiVersion: "kustomize.toolkit.fluxcd.io/v1",
+    kind: "Kustomization",
+    metadata: { name, namespace: "solace-gitops" },
+    spec: { path, postBuild: { substituteStrategy: "Always" }, sourceRef: { kind: "GitRepository", name: "solace" } },
+  };
+  const directory = mkdtempSync(join(tmpdir(), "solace-zeabur-"));
+  try {
+    const file = join(directory, "kustomization.json");
+    writeFileSync(file, JSON.stringify(kustomization));
+    const args = ["build", "kustomization", name, "--namespace", "solace-gitops", "--dry-run", "--strict-substitute"];
+    return parse(
+      execFileSync(flux, [...args, "--path", path, "--kustomization-file", file], { encoding: "utf8", maxBuffer: 2 ** 26 }),
+    );
+  } finally {
+    rmSync(directory, { recursive: true });
+  }
+}
+
+function identity({ kind, metadata }: Manifest): string {
+  return [kind, metadata.namespace, metadata.name].join("/");
+}
+
+function findResource(docs: Manifest[], kind: string, name: string): Manifest {
+  const id = `${kind}/${NAMESPACE}/${name}`;
+  const found = docs.find((doc) => identity(doc) === id);
+  assert.ok(found, `${id} missing`);
+  return found;
+}
+
+function findContainer(workload: Manifest, name: string): Manifest {
+  const found = workload.spec.template.spec.containers.find((container: Manifest) => container.name === name);
+  assert.ok(found, `${workload.metadata.name}/${name} missing`);
+  return found;
+}
+
+function checkApplicationScope(): void {
+  for (const path of new Bun.Glob("**/*.yaml").scanSync({ cwd: ROOT, dot: true })) {
+    for (const { kind, metadata = {}, spec } of read(path)) {
+      const { name, namespace } = metadata;
+      assert.ok(!CLUSTER_KINDS.includes(kind), path);
+      const reporterUsesBuilderSecret =
+        path === "prerequisites/production-status/reporter.yaml" &&
+        namespace === "builder-system" &&
+        name === "solace-production-status" &&
+        ["ServiceAccount", "Deployment", "NetworkPolicy"].includes(kind);
+      assert.ok([undefined, NAMESPACE, "solace-gitops"].includes(namespace) || reporterUsesBuilderSecret, path);
+      if (kind === "Namespace") assert.equal(name, NAMESPACE, path);
+      if (kind === "NetworkPolicy") {
+        const { matchLabels = {}, matchExpressions = [] } = spec.podSelector;
+        const operators = matchExpressions.map((rule: Manifest) => rule.operator);
+        assert.ok(Object.keys(matchLabels).length > 0 || operators.includes("In") || operators.includes("Exists"), path);
+      }
+      const { containers = [], initContainers = [] } = spec?.template?.spec ?? {};
+      for (const { image = "" } of [...containers, ...initContainers]) {
+        const repository = image.split("@")[0].split("/").at(-1).split(":")[0];
+        assert.ok(!["traefik", "cloudflared", "zeabur-builder"].includes(repository), path);
+      }
+    }
+  }
+}
+
+function check(flux: string, gatewayDir?: string): void {
+  checkApplicationScope();
+  const network = render(flux, "solace", join(ROOT, "prerequisites/networking"));
+  const prerequisites = read("prerequisites/project.yaml");
+  assert.deepEqual(new Set(prerequisites.map((doc) => doc.kind)), new Set(["Namespace"]));
+  const seen = new Set([...network, ...prerequisites].map(identity));
+  const replicas: { fixture: Record<string, string>; image: string; drainCommand: string[] }[] = [];
+  for (const [stage, path] of Object.entries(STAGES)) {
+    const docs = render(flux, stage, join(ROOT, path));
+    for (const doc of docs) {
+      assert.ok(!seen.has(identity(doc)), identity(doc));
+      assert.equal(doc.metadata.namespace, NAMESPACE, identity(doc));
+      seen.add(identity(doc));
+    }
+    const deployments = docs.filter((doc) => doc.kind === "Deployment");
+    for (const [name, container] of Object.entries(RELEASE_CONTAINERS)) {
+      const deployment = deployments.find((doc) => doc.metadata.name === name);
+      if (deployment) assert.match(findContainer(deployment, container).image, PINNED_IMAGE, name);
+    }
+    if (stage === "solace") {
+      assert.ok(!deployments.some((doc) => ["stalwart-a", "stalwart-b"].includes(doc.metadata.name)));
+      const api = findResource(docs, "Deployment", "solace-api");
+      checkGateway(api, docs, "edge");
+      checkServiceTargets(network, api, "solace-api", "solace-api-direct");
+      checkFrontend(network, docs);
+      checkGateway(findResource(docs, "Deployment", "notifications"), docs, "mail-gate");
+      checkRedis(docs, network);
+      checkIngressRoutes(network, docs);
+    } else {
+      const replica = stage.replace("solace-", "");
+      assert.deepEqual(deployments.map((doc) => doc.metadata.name), [replica]);
+      const [deployment] = deployments;
+      assert.ok(deployment.spec.minReadySeconds >= 60, replica);
+      assert.deepEqual(deployment.spec.strategy, { type: "Recreate" }, replica);
+      checkStalwartSecurity(deployment);
+      checkServiceTargets(network, deployment, "mail-live", "mail-inbound", "mail-public-direct");
+      const gateway = findContainer(deployment, "gateway");
+      const stalwart = findContainer(deployment, "stalwart");
+      const probe = gateway.readinessProbe;
+      assert.deepEqual(probe.httpGet, { path: "/readyz", port: 8084, scheme: "HTTP" });
+      assert.equal(probe.failureThreshold, 1);
+      assert.equal(probe.initialDelaySeconds, 8);
+      assert.equal(stalwart.readinessProbe.initialDelaySeconds, 8);
+      assert.deepEqual(gateway.lifecycle.preStop, { sleep: { seconds: 20 } });
+      const drainCommand = stalwart.lifecycle.preStop.exec.command;
+      assert.ok(drainCommand, replica);
+      const mounts = stalwart.volumeMounts.map((mount: Manifest) => `${mount.name}:${mount.mountPath}`);
+      assert.ok(mounts.includes("gateway-tmp:/run/solace-gateway"), replica);
+      assert.match(gateway.image, PINNED_IMAGE, replica);
+      replicas.push({ fixture: checkGateway(deployment, docs, "config"), image: gateway.image, drainCommand });
+    }
+    console.log(`${stage}: rendered ${docs.length} resources`);
+  }
+  const [{ fixture, drainCommand }, second] = replicas;
+  assert.deepEqual(fixture, second.fixture);
+  assert.deepEqual(drainCommand, second.drainCommand);
+  const alias = findResource(network, "Service", "mail-pg");
+  assert.deepEqual(alias.spec.selector, { "cnpg.io/cluster": "mail-database", "cnpg.io/instanceRole": "primary" });
+  console.log(`Networking: rendered ${network.length} resources, including the mail database alias`);
+  if (!gatewayDir) return;
+  mkdirSync(gatewayDir, { recursive: true });
+  for (const key of ["haproxy.cfg", "admin-gate.lua"]) writeFileSync(join(gatewayDir, key), fixture[key]);
+  const images = new Set(replicas.map(({ image }) => image));
+  writeFileSync(join(gatewayDir, "images"), `${[...images].join("\n")}\n`);
+  writeFileSync(join(gatewayDir, "drain-command.json"), `${JSON.stringify(drainCommand)}\n`);
+}
+
+function checkFrontend(network: Manifest[], workloads: Manifest[]): void {
+  const web = findResource(workloads, "StatefulSet", "solace-web");
+  checkServiceTargets(network, web, "solace-web");
+  const service = findResource(network, "Service", web.spec.serviceName);
+  assert.equal(service.spec.clusterIP, "None");
+  assert.equal(service.spec.publishNotReadyAddresses, true);
+  const pod = web.spec.template.spec;
+  assert.equal(pod.automountServiceAccountToken, false);
+  assert.ok(!("initContainers" in pod));
+  assert.deepEqual(pod.containers.map((container: Manifest) => container.name), ["frontend"]);
+  assert.match(pod.containers[0].image, PINNED_IMAGE);
+}
+
+function checkServiceTargets(network: Manifest[], workload: Manifest, ...services: string[]): void {
+  const { metadata, spec } = workload.spec.template;
+  const sidecars = (spec.initContainers ?? []).filter((container: Manifest) => container.restartPolicy === "Always");
+  const declared = new Set();
+  for (const { ports = [] } of [...spec.containers, ...sidecars]) {
+    for (const port of ports) declared.add(port.containerPort).add(port.name);
+  }
+  for (const name of services) {
+    const service = findResource(network, "Service", name);
+    for (const [key, value] of Object.entries(service.spec.selector)) assert.equal(metadata.labels[key], value, name);
+    for (const { targetPort } of service.spec.ports) {
+      assert.ok(targetPort && declared.has(targetPort), `${name} targets the undeclared port ${targetPort}`);
+    }
+  }
+}
+
+function checkIngressRoutes(network: Manifest[], workloads: Manifest[]): void {
+  const { rules, tls } = findResource(network, "Ingress", "solace-public").spec;
+  const expectedPaths = {
+    "api.solace.onl": [["/", "Prefix"]],
+    "autodiscover.solace.onl": [
+      ["/autodiscover/autodiscover.xml", "Exact"],
+      ["/autodiscover/autodiscover.json", "Prefix"],
+    ],
+    "autoconfig.solace.onl": [
+      ["/mail/config-v1.1.xml", "Exact"],
+      ["/.well-known/autoconfig/mail/config-v1.1.xml", "Exact"],
+      ["/.well-known/mail-v1.xml", "Exact"],
+    ],
+    "ua-auto-config.solace.onl": [
+      ["/.well-known/user-agent-configuration.json", "Exact"],
+      ["/.well-known/mail-v1.xml", "Exact"],
+    ],
+    "mta-sts.solace.onl": [["/.well-known/mta-sts.txt", "Exact"]],
+    "mail.solace.onl": [["/", "Prefix"]],
+  };
+  const paths = rules.map(({ host, http }: Manifest) => [host, http.paths.map((path: Manifest) => [path.path, path.pathType])]);
+  assert.equal(paths.length, Object.keys(expectedPaths).length);
+  assert.deepEqual(Object.fromEntries(paths), expectedPaths);
+  for (const { host, http } of rules) {
+    const name = host === "api.solace.onl" ? "solace-api-direct" : "mail-public-direct";
+    for (const { backend } of http.paths) assert.deepEqual(backend, { service: { name, port: { number: 8085 } } });
+  }
+  const { dnsNames, secretName } = findResource(workloads, "Certificate", "solace-public").spec;
+  assert.deepEqual(tls, [{ hosts: dnsNames, secretName }]);
+  assert.deepEqual(dnsNames, rules.map((rule: Manifest) => rule.host));
+}
+
+function checkGateway(deployment: Manifest, docs: Manifest[], volume: string): Record<string, string> {
+  const { volumes } = deployment.spec.template.spec;
+  const { name } = volumes.find((entry: Manifest) => entry.name === volume).configMap;
+  const config = findResource(docs, "ConfigMap", name);
+  assert.equal(config.immutable, true, name);
+  assert.ok("haproxy.cfg" in config.data, name);
+  return config.data;
+}
+
+function checkStalwartSecurity(deployment: Manifest): void {
+  const pod = deployment.spec.template.spec;
+  for (const { name, resources, securityContext } of pod.containers) {
+    const label = `${deployment.metadata.name}/${name}`;
+    const effective = { ...pod.securityContext, ...securityContext };
+    assert.equal(effective.runAsNonRoot, true, label);
+    assert.ok(effective.runAsUser > 10000 && effective.runAsGroup > 10000, label);
+    assert.equal(effective.seccompProfile.type, "RuntimeDefault", label);
+    assert.equal(securityContext.allowPrivilegeEscalation, false, label);
+    assert.equal(securityContext.readOnlyRootFilesystem, true, label);
+    assert.ok(securityContext.capabilities.drop.includes("ALL"), label);
+    for (const budget of [resources.requests, resources.limits]) assert.ok("cpu" in budget && "memory" in budget, label);
+  }
+}
+
+function checkRedis(docs: Manifest[], network: Manifest[]): void {
+  const sentinels = ["mail-redis-sentinel-a", "mail-redis-sentinel-b", "mail-redis-sentinel-witness"];
+  const names = ["mail-redis", "mail-redis-replica", ...sentinels];
+  const ips = Object.fromEntries(names.map((name) => [name, findResource(network, "Service", name).spec.clusterIP]));
+  assert.equal(new Set(Object.values(ips)).size, names.length);
+  for (const name of names) {
+    const workload = findResource(docs, "StatefulSet", name);
+    const command: string = workload.spec.template.spec.containers[0].command.at(-1);
+    assert.ok(command.includes(ips[name]), name);
+    if (sentinels.includes(name)) assert.ok(command.includes(`sentinel monitor solace ${ips["mail-redis"]} 6379`), name);
+    else assert.ok(sentinels.every((sentinel) => command.includes(ips[sentinel])), name);
+  }
+}
+
+const { values } = parseArgs({ options: { flux: { type: "string", default: "flux" }, "gateway-dir": { type: "string" } } });
+check(values.flux, values["gateway-dir"]);

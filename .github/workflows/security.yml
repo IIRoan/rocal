@@ -108,18 +108,12 @@ jobs:
       - name: Reject credentials in deployment configuration
         run: |
           trivy fs --scanners secret --format json --output "$RUNNER_TEMP/deployment-secrets.json" .zeabur
-          python3 - <<'PY'
-          import json, os
-          from pathlib import Path
-          report = json.loads((Path(os.environ["RUNNER_TEMP"]) / "deployment-secrets.json").read_text())
-          findings = [(item["Target"], secret["StartLine"], secret["RuleID"])
-                      for item in report.get("Results", []) for secret in item.get("Secrets", [])]
-          for path, line, rule in findings:
-              print(f"{path}:{line}: possible credential ({rule})")
-          if not findings:
-              print("Deployment credential scan passed")
-          raise SystemExit(bool(findings))
-          PY
+          findings=$(jq -r '.Results[]? as $r | $r.Secrets[]? | "\($r.Target):\(.StartLine): possible credential (\(.RuleID))"' "$RUNNER_TEMP/deployment-secrets.json")
+          if [ -n "$findings" ]; then
+            printf '%s\n' "$findings"
+            exit 1
+          fi
+          printf 'Deployment credential scan passed\n'
 
       - name: Create code scanning report
         run: trivy convert --format sarif --output "$RUNNER_TEMP/repository.sarif" "$RUNNER_TEMP/repository.json"

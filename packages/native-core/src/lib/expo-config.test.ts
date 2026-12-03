@@ -1,7 +1,7 @@
 import {
   createNativeExpoConfig,
   validateNativeBuildEnvironment,
-} from "../../expo-config.cjs";
+} from "../../expo-config";
 
 describe("shared native Expo configuration", () => {
   it.each(["calendar", "mail"] as const)(
@@ -28,7 +28,7 @@ describe("shared native Expo configuration", () => {
       }));
       const { createNativeExpoConfig: create } = jest.requireActual<{
         createNativeExpoConfig: typeof createNativeExpoConfig;
-      }>("../../expo-config.cjs");
+      }>("../../expo-config");
       const infoPlist = create("mail", {
         SOLACE_IOS_ENCRYPTION_COMPLIANCE_CODE: " issued-code ",
       }).ios?.infoPlist;

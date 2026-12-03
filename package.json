@@ -27,7 +27,7 @@
     "check:rules": "bun run scripts/check-repo-rules.ts",
     "notices": "bun run scripts/third-party-notices.ts",
     "lint:react-doctor": "bun run --cwd apps/web lint:react-doctor && bun run --cwd packages/ui lint:react-doctor",
-    "typecheck": "tsc -p e2e/web && cd apps/web && bun run typecheck",
+    "typecheck": "tsc -p scripts && tsc -p e2e/web && cd apps/web && bun run typecheck",
     "typecheck:native": "cd packages/native-core && bun run typecheck && cd ../../apps/native-calendar && bun run typecheck && cd ../native-mail && bun run typecheck",
     "test": "bun run scripts/run-tests.ts",
     "test:coverage": "bun run scripts/run-tests.ts --coverage",

@@ -16,7 +16,7 @@ const NATIVE_BUNDLED_SOURCE = [
   "packages/runtime/src/",
 ];
 
-const HERMES_MISSING_STATICS = new Set(HERMES_MISSING_BUILTINS.filter((path) => !path.includes(".prototype.")));
+const HERMES_MISSING_STATICS = new Set<string>(HERMES_MISSING_BUILTINS.filter((path) => !path.includes(".prototype.")));
 
 const HERMES_MISSING_METHODS = new Set(HERMES_MISSING_BUILTINS.flatMap((path) => path.split(".prototype.").slice(1)));
 

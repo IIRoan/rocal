@@ -1,0 +1,14 @@
+{
+  "extends": "../packages/typescript-config/base.json",
+  "compilerOptions": {
+    "declaration": false,
+    "declarationMap": false,
+    "allowImportingTsExtensions": true,
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "noEmit": true,
+    "noUncheckedIndexedAccess": false,
+    "types": ["node", "bun-types"]
+  },
+  "include": ["**/*.ts", "**/*.mts", "../apps/stalwart/**/*.mts", "../.zeabur/**/*.mts"]
+}
