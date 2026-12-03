@@ -7,7 +7,6 @@ const rustShared = new Set([
 ]);
 export const stalwartFiles = new Set([
   ".dockerignore", "Dockerfile", "scripts/install-stalwart.sh", "scripts/healthcheck.sh",
-  "stalwart/cli-schema.json", "stalwart/cli-schema.latest",
 ]);
 
 export function affected(paths: Iterable<string>) {
@@ -23,8 +22,7 @@ export function affected(paths: Iterable<string>) {
       const relative = path.slice("apps/notifications/".length);
       if (["Dockerfile", "Cargo.toml", "build.rs"].includes(relative) || relative.startsWith("src/")) result.add("notifications");
     } else if (path.startsWith("apps/stalwart/")) {
-      const relative = path.slice("apps/stalwart/".length);
-      if (stalwartFiles.has(relative) || relative.startsWith("stalwart/plan/")) result.add("stalwart");
+      if (stalwartFiles.has(path.slice("apps/stalwart/".length))) result.add("stalwart");
     }
   }
   return result;

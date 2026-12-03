@@ -59,6 +59,8 @@ All checks used disposable fixtures and the bounded local runner. The browser re
 
 The complete aggregate `cargo xtask check` exited successfully. Its command used the installed OpenSSL 3 library on the library path for the cached SeaORM CLI. No application code or global library configuration was changed for that tool.
 
+The full app/Rust/browser suites above ran on `33aff969`. After integrating `master` at `b3c77135`, the tested application, Rust, contract and cryptography sources and Stalwart test-plan/role contents were byte-identical; the role file only moved. Rechecked all 39 repository rules, 53 E2E harness checks, 19 Stalwart-plan/release checks and script typechecking. The merged CI workflow parsed and correctly selected crypto-policy, Stalwart-config, gateway and unrelated-file changes.
+
 ## Historical content and retirement
 
 `GET /api/e2ee/upgrades` now lists bounded, owner-scoped `eventsWithRetiredAccountKey` only for migrated accounts. It inspects public ciphertext-version metadata, never plaintext. The shared background sweep deduplicates those IDs with unbound/readable-attribute work and reuses the event seal endpoint's compare-and-replace. A successful pass preserves event identity/times, binds the content to that ID and writes payload generation 2. A malformed/unopenable blob remains untouched, and a conflict waits for a later pass. Account activation and historical completion remain different states.

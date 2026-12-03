@@ -82,10 +82,10 @@ test("only changes in production build inputs request images", () => {
     [["apps/notifications/src/event_reminder.html"], ["notifications"]],
     [["apps/backend/src/integrations/stalwart/mailer.rs"], ["api", "notifications"]],
     [["Cargo.lock"], ["api", "notifications"]],
-    [["apps/stalwart/stalwart/plan/00-stores.ndjson"], ["stalwart"]],
     [["apps/stalwart/scripts/healthcheck.sh"], ["stalwart"]],
     [["apps/stalwart/test-env/Dockerfile.gateway", "apps/stalwart/tests/healthcheck.test.mts", "apps/stalwart/backend-gate.cfg", "apps/stalwart/admin-gate.lua"], []],
     [[".zeabur/solace-mail/data.yaml", "apps/stalwart/README.md", "apps/web/app/page.tsx"], []],
+    [[".zeabur/solace-mail/stalwart-config/plan.ndjson", "apps/stalwart/stalwart/provisioner-role.ndjson"], []],
     [["apps/backend/Dockerfile", "apps/stalwart/scripts/healthcheck.sh"], ["api", "stalwart"]],
   ]) {
     assert.deepEqual(affected(paths), new Set(expected), paths.join(", "));

@@ -80,7 +80,7 @@ async function startStalwart(privateDir: string, binary: string, cli: string): P
     SOLACE_TEST_PROVISIONER_PASSWORD: "solace-test-provisioner-local",
     SOLACE_TEST_NOREPLY_PASSWORD: "solace-test-noreply-local",
   };
-  const plans = ["stalwart/plan/16-provisioner-role.ndjson", "test-env/plan.ndjson"];
+  const plans = ["stalwart/provisioner-role.ndjson", "test-env/plan.ndjson"];
   let plan = plans.map((path) => readFileSync(join(REPO, "apps/stalwart", path), "utf8")).join("\n");
   for (const [key, text] of Object.entries(substitutions)) plan = plan.replaceAll(`\${${key}}`, text);
   await apply(plan);

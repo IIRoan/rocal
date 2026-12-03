@@ -18,13 +18,10 @@ RUN apt-get -o Acquire::Retries=0 update \
     && rm -rf /tmp/stalwart-cli-x86_64-unknown-linux-gnu \
     && chmod 755 /usr/local/bin/stalwart-cli \
     && rm -rf /var/lib/apt/lists/* \
-    && mkdir -p /var/log/stalwart /etc/stalwart /usr/local/share/stalwart
+    && mkdir -p /var/log/stalwart /etc/stalwart
 
-COPY stalwart/plan /usr/local/share/stalwart/plan
-COPY stalwart/cli-schema.json /usr/local/share/stalwart/cli-schema.json
-COPY stalwart/cli-schema.latest /usr/local/share/stalwart/cli-schema.latest
 COPY --chmod=755 scripts/healthcheck.sh /usr/local/bin/stalwart-healthcheck
-RUN chown -R stalwart:stalwart /var/log/stalwart /etc/stalwart /usr/local/share/stalwart
+RUN chown -R stalwart:stalwart /var/log/stalwart /etc/stalwart
 
 # Eight jemalloc arenas match the CPU quota, not the 48 host CPUs.
 RUN ln -sfn 'background_thread:true,narenas:8' /etc/malloc.conf

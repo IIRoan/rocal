@@ -126,6 +126,7 @@ function check(flux: string, gatewayDir?: string): void {
       checkGateway(findResource(docs, "Deployment", "notifications"), docs, "mail-gate");
       checkRedis(docs, network);
       checkIngressRoutes(network, docs);
+      checkStalwartConfig(network, docs);
     } else {
       const replica = stage.replace("solace-", "");
       assert.deepEqual(deployments.map((doc) => doc.metadata.name), [replica]);
@@ -235,10 +236,26 @@ function checkGateway(deployment: Manifest, docs: Manifest[], volume: string): R
   return config.data;
 }
 
-function checkStalwartSecurity(deployment: Manifest): void {
-  const pod = deployment.spec.template.spec;
-  for (const { name, resources, securityContext } of pod.containers) {
-    const label = `${deployment.metadata.name}/${name}`;
+function checkStalwartConfig(network: Manifest[], docs: Manifest[]): void {
+  const deployment = findResource(docs, "Deployment", "stalwart-config");
+  checkStalwartSecurity(deployment);
+  // Two plans must never be applied at the same time.
+  assert.deepEqual(deployment.spec.strategy, { type: "Recreate" });
+  const { containers, initContainers, volumes } = deployment.spec.template.spec;
+  for (const { image, name } of [...initContainers, ...containers]) assert.match(image, PINNED_IMAGE, name);
+  const { name } = volumes.find((entry: Manifest) => entry.name === "plan").configMap;
+  const config = findResource(docs, "ConfigMap", name);
+  assert.equal(config.immutable, true, name);
+  // Flux must not expand the variables of the Sieve script in the plan.
+  assert.equal(config.data["plan.ndjson"], readFileSync(join(ROOT, "solace-mail/stalwart-config/plan.ndjson"), "utf8"));
+  const { selector } = findResource(network, "Service", "stalwart-management").spec;
+  assert.deepEqual(selector, findResource(network, "Service", "mail-live").spec.selector);
+}
+
+function checkStalwartSecurity(workload: Manifest): void {
+  const pod = workload.spec.template.spec;
+  for (const { name, resources, securityContext } of [...(pod.initContainers ?? []), ...pod.containers]) {
+    const label = `${workload.metadata.name}/${name}`;
     const effective = { ...pod.securityContext, ...securityContext };
     assert.equal(effective.runAsNonRoot, true, label);
     assert.ok(effective.runAsUser > 10000 && effective.runAsGroup > 10000, label);

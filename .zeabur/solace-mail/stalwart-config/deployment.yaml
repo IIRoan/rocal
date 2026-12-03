@@ -1,0 +1,108 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: stalwart-config
+  namespace: solace-mail
+spec:
+  # A plan that keeps failing is reported as a failed deployment after three minutes.
+  progressDeadlineSeconds: 180
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: stalwart-config
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: stalwart-config
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      # A changed plan replaces the pod, and a plan that fails is never followed by a reload.
+      initContainers:
+        - name: apply
+          image: ghcr.io/stalwartlabs/cli:2.0.1@sha256:4380a49b2bcd46094b8e2aa022d9ed94dc36b9dee004d74e9fb94d0668d7360b
+          args: [apply, --file, /plan/plan.ndjson]
+          env:
+            - name: HOME
+              value: /tmp
+            - name: STALWART_URL
+              value: http://stalwart-management:8080
+            - name: STALWART_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: stalwart-config
+                  key: STALWART_TOKEN
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - name: plan
+              mountPath: /plan
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+        - name: reload
+          image: ghcr.io/stalwartlabs/cli:2.0.1@sha256:4380a49b2bcd46094b8e2aa022d9ed94dc36b9dee004d74e9fb94d0668d7360b
+          args: [create, Action/ReloadSettings, --json, "{}"]
+          env:
+            - name: HOME
+              value: /tmp
+            - name: STALWART_URL
+              value: http://stalwart-management:8080
+            - name: STALWART_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: stalwart-config
+                  key: STALWART_TOKEN
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      # A Deployment needs a container that keeps running; K3s has this image on every node.
+      containers:
+        - name: idle
+          image: docker.io/rancher/mirrored-pause:3.10.2@sha256:f548e0e8e3dc1896ca956272154dde3314e8cc4fde0a57577ee9fa1c63f5baf4
+          resources:
+            requests:
+              cpu: 1m
+              memory: 4Mi
+            limits:
+              cpu: 10m
+              memory: 16Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+            readOnlyRootFilesystem: true
+      volumes:
+        - name: plan
+          configMap:
+            name: stalwart-config
+        - name: tmp
+          emptyDir: {}
