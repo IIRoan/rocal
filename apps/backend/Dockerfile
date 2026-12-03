@@ -6,7 +6,6 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
-COPY vendor vendor
 COPY apps/backend apps/backend
 # Every workspace member must be present for cargo to load the workspace.
 COPY apps/notifications apps/notifications
