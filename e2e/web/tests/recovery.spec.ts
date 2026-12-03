@@ -78,13 +78,20 @@ test("a 256-bit recovery kit unlocks the existing account on a fresh browser", a
     await dialog
       .getByLabel("Confirm new password", { exact: true })
       .fill(newPassword);
+    const reset = recovering.waitForResponse(
+      (response) =>
+        response.url() === `${API_URL}/api/auth/recovery/complete` &&
+        response.request().method() === "POST",
+      { timeout: 60_000 },
+    );
     await dialog
       .getByRole("button", { name: "Reset password", exact: true })
       .click();
-    await expect(dialog).toBeHidden();
+    expect((await reset).ok()).toBe(true);
     await recovering.waitForURL((url) => url.pathname === "/calendar", {
       timeout: 60_000,
     });
+    await expect(dialog).toBeHidden();
     await waitForWorkspace(recovering);
     await expect(
       recovering.getByRole("main").getByRole("button", { name: eventName }),

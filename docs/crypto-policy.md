@@ -29,7 +29,9 @@ The OpenPGP profiles follow [RFC 9980](https://www.rfc-editor.org/rfc/rfc9980.ht
 
 Solace is pre-release and has no real users. The repository's pre-release policy supersedes shipped-client compatibility requirements. There is one current writer profile and no activation flag: new recovery kits always use 256-bit `SR2`; new mail certificates and rotations always use vault v3 with hybrid signing and encryption. Mailbox creation/rotation and vault writes reject older versions. A missing crypto capability fails rather than falling back to classical keys.
 
-The API stores recovery verifiers with an `rk2:` version marker. Older unversioned verifiers report `requiresRenewal` and cannot authenticate recovery. The parser no longer accepts unprefixed 128-bit kits. An unlocked development device must explicitly create and save a new kit; the cutover never invents or silently replaces a saved key.
+The API stores recovery proofs as salted `rk2:scrypt:` verifiers through the same bounded hasher as sign-in credentials. Missing kits still perform scrypt; cancelling an HTTP request keeps its hashing slot occupied until the work finishes. Older unversioned and `rk2:` SHA-256 verifiers report `requiresRenewal` and cannot authenticate recovery. This includes earlier pre-release SR2 kits. An unlocked development device must explicitly create and save a new kit; the cutover never invents or silently replaces a saved key.
+
+Backend OpenPGP certificate verification uses RustCrypto `ml-dsa 0.1.2`. The current rPGP release still pins vulnerable `ml-dsa 0.0.4`, so a [documented source patch](../vendor/rpgp/SOLACE-PATCH.md) adapts rPGP 0.21.1 to the fixed API without changing its wire formats or cryptographic implementation. Remove that patch when upstream releases the fixed dependency. Both composite signing adapters have tamper and repeated-hint regression coverage; existing OpenPGP.js certificates and mail rotation remain interoperability checks.
 
 Existing development accounts upgrade their account root at password sign-in and their mail key in the background on web and both native apps, directly to v3. Retired keys remain only where needed to open existing development data or verify interoperable mail. An older vault cannot send or sign new app mail. Migration preserves mailbox identity, certifies continuity, uses compare-and-replace and resumes interrupted activation. Current-generation completion requires mail v3.
 
@@ -60,6 +62,16 @@ All checks used disposable fixtures and the bounded local runner. The browser re
 The complete aggregate `cargo xtask check` exited successfully. Its command used the installed OpenSSL 3 library on the library path for the cached SeaORM CLI. No application code or global library configuration was changed for that tool.
 
 The full app/Rust/browser suites above ran on `33aff969`. After integrating `master` at `b3c77135`, the tested application, Rust, contract and cryptography sources and Stalwart test-plan/role contents were byte-identical; the role file only moved. Rechecked all 39 repository rules, 53 E2E harness checks, 19 Stalwart-plan/release checks and script typechecking. The merged CI workflow parsed and correctly selected crypto-policy, Stalwart-config, gateway and unrelated-file changes.
+
+### Security follow-up validation
+
+The security follow-up replaces the vulnerable ML-DSA dependency, shares salted scrypt verification between recovery and sign-in, and updates `cookie` to 0.18.3. No scanner advisories are suppressed.
+
+- Full `cargo xtask check` passed with the repository's **Rust 1.98.1**, including 363 backend unit tests, both new composite-signature regression tests, all 529 API cases in each development/production mode, generated contracts/entities and the optimized API build. The malformed-hint tests fail against the original rPGP/ML-DSA dependency and pass with the patch.
+- Release memory budgets passed: idle RSS 27.2 MiB, steady peak 32.2 MiB, sign-in burst peak 97.3 MiB and after-burst RSS 33.2 MiB. Default 30-second steady window; no long soak.
+- All nine browser journeys passed against the corrected API and fresh disposable services, reusing the unchanged production web build. Recovery waits for a successful reset response and navigation, then checks the existing event before and after reload. Storage checks confirmed two generation-2 accounts, an active mail-v3 vault, a consumed recovery kit and no readable journey content.
+- All 53 E2E harness checks, script/E2E typechecks and workflow parsing passed. Vendored-source changes trigger full coverage and invalidate the native API cache. The documented patch reproduces the source archive exactly; its checksum matches the crates.io index and its licenses are unchanged.
+- A fresh Trivy Cargo scan reported **zero vulnerabilities**, including development dependencies. Hosted scans must confirm the new PR head separately.
 
 ## Historical content and retirement
 

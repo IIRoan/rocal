@@ -1,0 +1,98 @@
+--- a/src/crypto/ml_dsa65_ed25519.rs
++++ b/src/crypto/ml_dsa65_ed25519.rs
+@@ -1 +1 @@
+-use ml_dsa::{KeyGen, MlDsa65};
++use ml_dsa::{Keypair as _, MlDsa65, Signer as _, Verifier as _};
+@@ -51 +51 @@
+-        let ml_dsa = MlDsa65::key_gen_internal(&ml_dsa_seed.into());
++        let ml_dsa = ml_dsa::SigningKey::<MlDsa65>::from_seed(&ml_dsa_seed.into());
+@@ -55,2 +55,2 @@
+-            ml_dsa_sign: Box::new(ml_dsa.signing_key().clone()),
+-            ml_dsa_verify: Box::new(ml_dsa.verifying_key().clone()),
++            ml_dsa_verify: Box::new(ml_dsa.verifying_key()),
++            ml_dsa_sign: Box::new(ml_dsa),
+@@ -65 +65 @@
+-        let keypair = MlDsa65::key_gen_internal(&ml_dsa.into());
++        let keypair = ml_dsa::SigningKey::<MlDsa65>::from_seed(&ml_dsa.into());
+@@ -69,2 +69,2 @@
+-            ml_dsa_sign: Box::new(keypair.signing_key().clone()),
+-            ml_dsa_verify: Box::new(keypair.verifying_key().clone()),
++            ml_dsa_verify: Box::new(keypair.verifying_key()),
++            ml_dsa_sign: Box::new(keypair),
+@@ -142,2 +142,5 @@
+-    let ml_sig = ml_bytes.try_into()?;
+-    ml_dsa_key.verify(hashed, &ml_sig)?;
++    let ml_sig =
++        ml_dsa::Signature::try_from(ml_bytes).map_err(|_| ed25519_dalek::SignatureError::new())?;
++    ml_dsa_key
++        .verify(hashed, &ml_sig)
++        .map_err(|_| ed25519_dalek::SignatureError::new())?;
+--- a/src/crypto/ml_dsa87_ed448.rs
++++ b/src/crypto/ml_dsa87_ed448.rs
+@@ -1 +1 @@
+-use ml_dsa::{KeyGen, MlDsa87};
++use ml_dsa::{Keypair as _, MlDsa87, Signer as _, Verifier as _};
+@@ -52 +52 @@
+-        let ml_dsa = MlDsa87::key_gen_internal(&ml_dsa_seed.into());
++        let ml_dsa = ml_dsa::SigningKey::<MlDsa87>::from_seed(&ml_dsa_seed.into());
+@@ -56,2 +56,2 @@
+-            ml_dsa_sign: Box::new(ml_dsa.signing_key().clone()),
+-            ml_dsa_verify: Box::new(ml_dsa.verifying_key().clone()),
++            ml_dsa_verify: Box::new(ml_dsa.verifying_key()),
++            ml_dsa_sign: Box::new(ml_dsa),
+@@ -69 +69 @@
+-        let keypair = MlDsa87::key_gen_internal(&ml_dsa.into());
++        let keypair = ml_dsa::SigningKey::<MlDsa87>::from_seed(&ml_dsa.into());
+@@ -73,2 +73,2 @@
+-            ml_dsa_sign: Box::new(keypair.signing_key().clone()),
+-            ml_dsa_verify: Box::new(keypair.verifying_key().clone()),
++            ml_dsa_verify: Box::new(keypair.verifying_key()),
++            ml_dsa_sign: Box::new(keypair),
+@@ -146,2 +146,5 @@
+-    let ml_sig = ml_bytes.try_into()?;
+-    ml_dsa_key.verify(hashed, &ml_sig)?;
++    let ml_sig =
++        ml_dsa::Signature::try_from(ml_bytes).map_err(|_| ed25519_dalek::SignatureError::new())?;
++    ml_dsa_key
++        .verify(hashed, &ml_sig)
++        .map_err(|_| ed25519_dalek::SignatureError::new())?;
+--- a/src/types/params/public/ml_dsa65_ed25519.rs
++++ b/src/types/params/public/ml_dsa65_ed25519.rs
+@@ -51 +51 @@
+-    use ml_dsa::KeyGen;
++    use ml_dsa::Keypair as _;
+@@ -53 +53 @@
+-    use rand::SeedableRng;
++    use rand::{Rng as _, SeedableRng};
+@@ -66 +66 @@
+-                let ml = MlDsa65::key_gen(&mut rng);
++                let ml = ml_dsa::SigningKey::<MlDsa65>::from_seed(&rng.gen::<[u8; 32]>().into());
+--- a/src/types/params/public/ml_dsa87_ed448.rs
++++ b/src/types/params/public/ml_dsa87_ed448.rs
+@@ -48 +48 @@
+-    use ml_dsa::KeyGen;
++    use ml_dsa::Keypair as _;
+@@ -50 +50 @@
+-    use rand::SeedableRng;
++    use rand::{Rng as _, SeedableRng};
+@@ -63 +63 @@
+-                let ml = MlDsa87::key_gen(&mut rng);
++                let ml = ml_dsa::SigningKey::<MlDsa87>::from_seed(&rng.gen::<[u8; 32]>().into());
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -18,0 +19 @@
++publish = false
+@@ -21,0 +23,2 @@
++test = false
++doctest = false
+@@ -110 +113 @@
+-ml-dsa = { version = "0.0.4", features = ["zeroize"], optional = true }
++ml-dsa = { version = "0.1.2", default-features = false, features = ["alloc", "zeroize"], optional = true }
+@@ -149,7 +151,0 @@
+-
+-[profile.bench]
+-debug = 2
+-
+-[[bench]]
+-name = "benches_main"
+-harness = false

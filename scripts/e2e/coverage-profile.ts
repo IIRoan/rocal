@@ -5,7 +5,7 @@ import { appendFileSync, readFileSync } from "node:fs";
 import { host, REPO } from "./common.ts";
 
 const FULL_PATHS = [
-  "{.cargo,apps/backend,apps/stalwart,crates,e2e,patches,scripts/e2e,xtask}/**",
+  "{.cargo,apps/backend,apps/stalwart,crates,e2e,patches,scripts/e2e,vendor,xtask}/**",
   "packages/{api-contracts,calendar-client,e2ee,runtime}/**",
   "packages/calendar-core/src/user-settings-preferences*",
   "packages/native-core/{plugins,src/lib,src/providers}/**",

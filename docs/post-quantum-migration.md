@@ -7,7 +7,7 @@ Solace is pre-release and has no real users. The pre-release rule in `AGENTS.md`
 - Account content uses an independent generation-2 AES-256-GCM account root. Device copies use local AES-256-GCM wrapping; web stores a non-extractable IndexedDB key, native a SecureStore key. No wrapping secret reaches the API.
 - Password envelopes use bounded Argon2id with the shared policy defaults. Authentication derives a separate auth key; the password is never persisted.
 - Mail vault **3** uses a v6 ML-DSA-65+Ed25519 signing primary and its sole ML-KEM-768+X25519 encryption subkey, with AES-256 content encryption. Its fresh random vault secret is sealed only under account root 2. New mailbox setup, rotation and vault writes reject older profiles. Provider capability errors never select a classical key instead.
-- Recovery kits use **256 random bits**, the `SR2-` representation and separate v2 HKDF wrapping/proof/checksum domains. Proofs and stored verifiers have an `rk2:` marker. Unprefixed 128-bit keys and older verifiers are unsupported; old rows report that the kit needs renewal.
+- Recovery kits use **256 random bits**, the `SR2-` representation and separate v2 HKDF wrapping/proof/checksum domains. Proofs have an `rk2:` marker; the server stores only a salted `rk2:scrypt:` verifier, using the same bounded scrypt hasher as sign-in credentials. Unprefixed 128-bit keys and older SHA-256 verifiers (including earlier pre-release SR2 kits) require a new kit from an unlocked device.
 
 One shared policy does not mean one key: content, local device wrapping, search, reminders, recovery and mail retain separate keys and derivation contexts. Account-root generation 2, mail-vault generation 3 and event row-binding format 2 describe different things.
 

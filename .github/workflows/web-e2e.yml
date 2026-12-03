@@ -8,6 +8,7 @@ on:
       - "apps/backend/**"
       - "apps/stalwart/**"
       - "crates/**"
+      - "vendor/**"
       - "xtask/**"
       - "packages/**"
       - "scripts/e2e/**"

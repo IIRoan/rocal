@@ -233,10 +233,11 @@ async function runGatedMaestro(mode: "exit" | "sleep", timeoutSeconds: number, w
   return { outcome, acted: existsSync(join(work, "acted")) };
 }
 
-it("native API cache tracks shared timezone data", () => {
+it("native API cache tracks shared timezone data and the patched crypto dependency", () => {
   const workflow = readFileSync(join(REPO, ".github/workflows/native-e2e-harness.yml"), "utf8");
   const key = /key: native-e2e-xtask-[^\n]+hashFiles\(([^)]*)\)/.exec(workflow)?.[1] ?? "";
   const patterns = Array.from(key.matchAll(/'([^']+)'/g), ([, pattern]) => new Bun.Glob(pattern));
+  expect(patterns.some((pattern) => pattern.match("vendor/rpgp/src/crypto/ml_dsa65_ed25519.rs"))).toBe(true);
   const source = join(REPO, "apps/backend/src/integrations/ics/zones.rs");
   const includes = [...readFileSync(source, "utf8").matchAll(/include_str!\(\s*"([^"]+)"/g)];
   expect(includes.length).toBeGreaterThan(0);

@@ -24,6 +24,7 @@ describe("Native E2E coverage profile", () => {
       "apps/backend/src/auth/password.rs",
       "apps/stalwart/Dockerfile",
       "crates/solace-api-types/src/mail.rs",
+      "vendor/rpgp/src/crypto/ml_dsa65_ed25519.rs",
       "xtask/src/e2e.rs",
       "packages/e2ee/src/account-keyring.ts",
       "packages/calendar-client/src/calendar-api.ts",

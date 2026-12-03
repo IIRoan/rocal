@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["apps/backend", "apps/notifications", "crates/*", "xtask"]
+exclude = ["vendor/rpgp"]
 
 [workspace.package]
 edition = "2024"
@@ -66,7 +67,8 @@ p256 = { version = "0.14", features = ["ecdsa"] }
 rsa = "0.10.0-rc.19"
 percent-encoding = "2"
 # PQ certificate verification and continuity proofs require rPGP's standard ML-DSA/ML-KEM implementations.
-pgp = { version = "0.21", default-features = false, features = ["pqc"] }
+# Keep the exact version while the security patch below is needed, so updates cannot bypass it.
+pgp = { version = "=0.21.1", default-features = false, features = ["pqc"] }
 rand = "0.10"
 # The API suite signs rotation certifications with pgp, which takes rand 0.8's RNG traits; the version pgp already pulls in.
 rand08 = { package = "rand", version = "0.8" }
@@ -97,6 +99,10 @@ time = { version = "0.3", features = ["formatting", "parsing", "macros"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "process", "signal", "net"] }
 url = "2"
 utoipa = "6"
+
+# Upstream still pins vulnerable ml-dsa 0.0.4; this source snapshot only adapts it to the fixed API.
+[patch.crates-io]
+pgp = { path = "vendor/rpgp" }
 
 # Unoptimized scrypt takes seconds per hash, which dominated every suite run; only dependencies are optimized, so our crates still rebuild fast.
 [profile.dev.package."*"]

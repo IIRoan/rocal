@@ -1,15 +1,13 @@
-//! Recovery kits: the account keys wrapped under a key only the user holds, and a SHA-256 of the HKDF half that proves it.
+//! Recovery kits: account keys wrapped under a user-held key, with a salted scrypt verifier of the separate HKDF proof.
 
 use sea_orm::sea_query::OnConflict;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait,
     IntoActiveModel, QueryFilter, QuerySelect, Set, TransactionTrait,
 };
-use sha2::{Digest, Sha256};
 use solace_api_types::SuccessMessage;
 use solace_api_types::auth::RecoveryEnvelope;
 use solace_api_types::e2ee::{RecoveryKitRequest, RecoveryKitStatus};
-use subtle::ConstantTimeEq;
 
 use super::service::{self, PasswordKeys};
 use crate::auth::guard::RouteUser;
@@ -23,6 +21,7 @@ use crate::state::AppState;
 
 const AUTH_KEY_PREFIX: &str = crate::crypto_policy::RECOVERY_AUTH_KEY_PREFIX;
 const AUTH_KEY_CHARS: usize = 43;
+const VERIFIER_SUFFIX: &str = "scrypt:";
 
 /// `rk2:` and 32 base64url bytes, as `deriveRecoveryAuthKey` in `@workspace/e2ee` writes it.
 fn is_auth_key(value: &str) -> bool {
@@ -34,22 +33,20 @@ fn is_auth_key(value: &str) -> bool {
     })
 }
 
-fn auth_key_hash(value: &str) -> String {
-    format!(
-        "{AUTH_KEY_PREFIX}{}",
-        hex::encode(Sha256::digest(value.as_bytes()))
-    )
+fn stored_verifier(kit: &user_recovery_kit::Model) -> Option<&str> {
+    kit.auth_key_hash
+        .strip_prefix(AUTH_KEY_PREFIX)?
+        .strip_prefix(VERIFIER_SUFFIX)
 }
 
-/// Constant time, and an absent kit still costs a comparison, so the answer never says which part was wrong.
-fn kit_matches(kit: Option<&user_recovery_kit::Model>, presented: &str) -> bool {
-    let current = kit.filter(|kit| kit.auth_key_hash.starts_with(AUTH_KEY_PREFIX));
-    let expected = current.map_or_else(
-        || format!("{AUTH_KEY_PREFIX}{}", "0".repeat(64)),
-        |kit| kit.auth_key_hash.clone(),
-    );
-    let matches: bool = expected.as_bytes().ct_eq(presented.as_bytes()).into();
-    matches && current.is_some()
+/// Sign-ins and recovery share a bounded hasher; absent and retired kits still pay its full cost.
+async fn kit_matches(
+    kit: Option<&user_recovery_kit::Model>,
+    presented: &str,
+) -> Result<bool, AppError> {
+    password::verify_secret(kit.and_then(stored_verifier), presented)
+        .await
+        .map_err(AppError::internal)
 }
 
 async fn kit<C: ConnectionTrait>(
@@ -71,9 +68,8 @@ pub(super) async fn has_legacy_kit<C: ConnectionTrait>(
 }
 
 fn status_of(kit: Option<&user_recovery_kit::Model>, generation: i32) -> RecoveryKitStatus {
-    let requires_renewal = kit.is_some_and(|kit| {
-        kit.key_version != generation || !kit.auth_key_hash.starts_with(AUTH_KEY_PREFIX)
-    });
+    let requires_renewal =
+        kit.is_some_and(|kit| kit.key_version != generation || stored_verifier(kit).is_none());
     RecoveryKitStatus {
         exists: kit.is_some() && !requires_renewal,
         requires_renewal: requires_renewal.then_some(true),
@@ -156,6 +152,9 @@ pub async fn store(
             ));
         }
     }
+    let verifier = password::hash_secret(&request.recovery_auth_key)
+        .await
+        .map_err(AppError::internal)?;
     let transaction = state.db.begin().await?;
     super::migration::lock_account(&transaction, &user.id).await?;
     let current = store::credential_account(&transaction, &user.id)
@@ -170,7 +169,7 @@ pub async fn store(
             "Sign in again before creating a recovery kit.".into(),
         ));
     }
-    let kit = upsert(&transaction, &user.id, &request.recovery_auth_key, wrapped).await?;
+    let kit = upsert(&transaction, &user.id, verifier, wrapped).await?;
     transaction.commit().await?;
     tracing::info!("Recovery kit stored");
     notify(
@@ -189,13 +188,13 @@ pub async fn store(
 async fn upsert<C: ConnectionTrait>(
     db: &C,
     user_id: &str,
-    recovery_auth_key: &str,
+    verifier: String,
     (wrapped_account_key, wrapped_search_key, key_version): (String, String, i32),
 ) -> Result<user_recovery_kit::Model, sea_orm::DbErr> {
     use user_recovery_kit::Column;
     user_recovery_kit::Entity::insert(user_recovery_kit::ActiveModel {
         user_id: Set(user_id.to_owned()),
-        auth_key_hash: Set(auth_key_hash(recovery_auth_key)),
+        auth_key_hash: Set(format!("{AUTH_KEY_PREFIX}{VERIFIER_SUFFIX}{verifier}")),
         wrapped_account_key: Set(wrapped_account_key),
         wrapped_search_key: Set(wrapped_search_key),
         key_version: Set(key_version),
@@ -254,8 +253,7 @@ async fn verified<C: ConnectionTrait>(
     email: &str,
     recovery_auth_key: &str,
     lock: bool,
-) -> Result<Option<(user::Model, user_recovery_kit::Model)>, sea_orm::DbErr> {
-    let presented = auth_key_hash(recovery_auth_key);
+) -> Result<Option<(user::Model, user_recovery_kit::Model)>, AppError> {
     let lookup = user::Entity::find().filter(user::Column::Email.eq(email.trim().to_lowercase()));
     let user = if lock {
         lookup.lock_exclusive()
@@ -275,8 +273,9 @@ async fn verified<C: ConnectionTrait>(
     .await?;
     let generation =
         service::account_key_version(db, user.as_ref().map_or("", |user| &user.id)).await?;
+    let matches = kit_matches(kit.as_ref(), recovery_auth_key).await?;
     let valid = is_auth_key(recovery_auth_key)
-        && kit_matches(kit.as_ref(), &presented)
+        && matches
         && kit
             .as_ref()
             .is_some_and(|kit| kit.key_version == generation);
@@ -287,7 +286,7 @@ pub async fn start(
     db: &DatabaseConnection,
     email: &str,
     recovery_auth_key: &str,
-) -> Result<Option<RecoveryEnvelope>, sea_orm::DbErr> {
+) -> Result<Option<RecoveryEnvelope>, AppError> {
     Ok(verified(db, email, recovery_auth_key, false)
         .await?
         .map(|(_, kit)| RecoveryEnvelope {
@@ -303,7 +302,7 @@ pub async fn verified_user(
     email: &str,
     recovery_auth_key: &str,
     key_version: i32,
-) -> Result<Option<user::Model>, sea_orm::DbErr> {
+) -> Result<Option<user::Model>, AppError> {
     Ok(verified(db, email, recovery_auth_key, false)
         .await?
         .filter(|(_, kit)| kit.key_version == key_version)
@@ -329,7 +328,7 @@ pub async fn complete(
     email: &str,
     recovery_auth_key: &str,
     reset: Reset,
-) -> Result<Completed, sea_orm::DbErr> {
+) -> Result<Completed, AppError> {
     let transaction = db.begin().await?;
     let Some((user, kit)) = verified(&transaction, email, recovery_auth_key, true).await? else {
         return Ok(Completed::InvalidKit);
@@ -382,18 +381,28 @@ mod tests {
         assert!(!is_auth_key(&format!("rk2:{}+", "A".repeat(42))));
     }
 
-    #[test]
-    fn a_missing_kit_never_matches_even_the_placeholder_hash() {
-        assert!(!kit_matches(None, &"0".repeat(64)));
+    #[tokio::test]
+    async fn only_current_salted_verifiers_can_recover_an_account() {
+        let proof = format!("rk2:{}", "A".repeat(43));
+        assert!(!kit_matches(None, &proof).await.unwrap());
+        let verifier = password::hash_secret(&proof).await.unwrap();
         let kit = user_recovery_kit::Model {
             user_id: "u".into(),
-            auth_key_hash: auth_key_hash("rk2:x"),
+            auth_key_hash: format!("rk2:scrypt:{verifier}"),
             wrapped_account_key: String::new(),
             wrapped_search_key: String::new(),
             key_version: 1,
             created_at: instant::now(),
         };
-        assert!(kit_matches(Some(&kit), &auth_key_hash("rk2:x")));
-        assert!(!kit_matches(Some(&kit), &auth_key_hash("rk2:y")));
+        assert!(kit_matches(Some(&kit), &proof).await.unwrap());
+        assert!(!kit_matches(Some(&kit), "rk2:wrong").await.unwrap());
+        for old in ["0".repeat(64), format!("rk2:{}", "0".repeat(64))] {
+            let old = user_recovery_kit::Model {
+                auth_key_hash: old,
+                ..kit.clone()
+            };
+            assert!(!kit_matches(Some(&old), &proof).await.unwrap());
+            assert_eq!(status_of(Some(&old), 1).requires_renewal, Some(true));
+        }
     }
 }

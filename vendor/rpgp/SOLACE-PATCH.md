@@ -1,0 +1,11 @@
+# rPGP security compatibility patch
+
+This is the library source from the **pgp 0.21.1** crates.io archive, licensed under MIT OR Apache-2.0. Both upstream licenses and its README are retained. The source archive is https://crates.io/api/v1/crates/pgp/0.21.1/download, SHA-256 `c7275cbf21850789239e1be05d9a887e6bba6aa8085a81be09ca021c8379baef`.
+
+The upstream release still requires `ml-dsa 0.0.4`. That version has three published advisories: [CVE-2026-22705](https://rustsec.org/advisories/RUSTSEC-2025-0144.html), [CVE-2026-24850](https://github.com/advisories/GHSA-5x2r-hc65-25f9), and [GHSA-h37v-hp6w-2pp8](https://github.com/RustCrypto/signatures/security/advisories/GHSA-h37v-hp6w-2pp8). Upstream's full RustCrypto transition is tracked in [rpgp/rpgp#573](https://github.com/rpgp/rpgp/pull/573).
+
+Solace uses a Cargo patch to replace that dependency with maintained **ml-dsa 0.1.2**, whose release includes all three fixes. Cryptographic operations remain in the RustCrypto crate; this snapshot adapts the two composite signing modules to its seed-based key constructor, re-exported signature traits and error type. Public-parameter test generators are adapted to the same API. ML-KEM, classical algorithms, OpenPGP packets and wire formats are unchanged from 0.21.1. `SOLACE-PATCH.diff` contains every local source change.
+
+Only the library source is vendored (1.8 MiB). Upstream examples, benchmarks, integration fixtures and development tooling are omitted, and the manifest disables library tests and doctests that depend on those omitted fixtures. The package is excluded from workspace membership and cannot be published. Solace's workspace tests exercise both adapted composite algorithms, independently generated OpenPGP.js certificates, key rotation and actual Stalwart encryption/decryption. A regression test constructs repeated hint indices that 0.0.4 accepted and 0.1.2 rejects.
+
+The workspace pins the exact rPGP version so an ordinary lockfile update cannot select an unpatched registry release. Remove that pin, this directory and the Cargo patch once an upstream release depends on a fixed ML-DSA version; rerun the same interoperability and malformed-signature tests. Do not copy cryptographic implementation changes into this adapter or add advisory suppressions.

@@ -49,7 +49,8 @@ pub async fn start(State(state): State<AppState>, AuthBody(body): AuthBody) -> R
         let body: RecoveryStartRequest =
             validate(RecoveryStartRequest::schema(), body.as_ref(), "body")?;
         let envelope = recovery::start(&state.db, &body.email, &body.recovery_auth_key)
-            .await?
+            .await
+            .map_err(|_| ApiError::internal())?
             .ok_or_else(invalid_kit)?;
         Ok(json(&envelope))
     }
@@ -79,14 +80,15 @@ pub async fn complete(
         let envelope = service::password_keys(body.password_envelope).map_err(|_| {
             ApiError::message(StatusCode::BAD_REQUEST, "Invalid encryption envelope")
         })?;
-        // Checked before hashing, so a wrong key cannot spend one of the hashing slots sign-ins share.
+        // Check the kit before hashing a new password; both checks share the bounded credential hasher.
         let Some(found) = recovery::verified_user(
             &state.db,
             &body.email,
             &body.recovery_auth_key,
             envelope.key_version,
         )
-        .await?
+        .await
+        .map_err(|_| ApiError::internal())?
         else {
             return Err(invalid_kit());
         };
@@ -98,7 +100,10 @@ pub async fn complete(
             envelope,
             remove_passkeys: body.remove_passkeys == Some(true),
         };
-        match recovery::complete(&state.db, &body.email, &body.recovery_auth_key, reset).await? {
+        match recovery::complete(&state.db, &body.email, &body.recovery_auth_key, reset)
+            .await
+            .map_err(|_| ApiError::internal())?
+        {
             Completed::Done(user) => {
                 recovery::notify_recovered(&state, &user).await;
                 // Every session just ended, this browser's included.
