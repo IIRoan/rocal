@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 
-const redactor = resolve(__dirname, "../../../../scripts/eas-build-log.sed");
+const redactor = resolve(__dirname, "../../../../scripts/eas-build-log.ts");
 
 const fixtures = [
   {
@@ -22,6 +22,11 @@ const fixtures = [
     input:
       "[PREPARE_CREDENTIALS] common name = iPhone Distribution: Jane Example",
     expected: "[PREPARE_CREDENTIALS] common name = [redacted]",
+  },
+  {
+    name: "certificate holder after a carriage return",
+    input: "common name = iPhone Distribution:\rJane Example",
+    expected: "common name = [redacted]",
   },
   {
     name: "Apple team summary with an individual name",
@@ -79,7 +84,7 @@ const fixtures = [
 
 describe("public EAS build log redaction", () => {
   it.each(fixtures)("redacts $name", ({ input, expected }) => {
-    const output = execFileSync("sed", ["-E", "-f", redactor], {
+    const output = execFileSync("bun", [redactor], {
       input: input + "\n",
       encoding: "utf8",
     });

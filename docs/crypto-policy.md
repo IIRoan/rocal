@@ -73,6 +73,8 @@ The security follow-up replaces the vulnerable ML-DSA dependency, shares salted 
 - All 53 E2E harness checks, script/E2E typechecks and workflow parsing passed. Vendored-source changes trigger full coverage and invalidate the native API cache. The documented patch reproduces the source archive exactly; its checksum matches the crates.io index and its licenses are unchanged.
 - A fresh Trivy Cargo scan reported **zero vulnerabilities**, including development dependencies. Hosted scans must confirm the new PR head separately.
 
+After integrating `master` at `e9737f00`, the tested application/backend runtime, contract, cryptography and disposable Stalwart inputs were unchanged from the security patch. Rechecked all 39 repository rules, five Stalwart-plan tests, 14 EAS log-redaction cases, script types and the changed workflow syntax. The incoming changes update production mail routing and development/build tooling.
+
 ## Historical content and retirement
 
 `GET /api/e2ee/upgrades` now lists bounded, owner-scoped `eventsWithRetiredAccountKey` only for migrated accounts. It inspects public ciphertext-version metadata, never plaintext. The shared background sweep deduplicates those IDs with unbound/readable-attribute work and reuses the event seal endpoint's compare-and-replace. A successful pass preserves event identity/times, binds the content to that ID and writes payload generation 2. A malformed/unopenable blob remains untouched, and a conflict waits for a later pass. Account activation and historical completion remain different states.
