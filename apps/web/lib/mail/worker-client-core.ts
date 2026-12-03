@@ -163,8 +163,6 @@ export class MailCryptoWorkerClient {
     name: string;
     email: string;
     privateKeyPassphrase: string;
-    postQuantum?: boolean;
-    postQuantumSignatures?: boolean;
   }): Promise<GenerateKeyPairResult> {
     return this.call<GenerateKeyPairResult>("GENERATE_PGP_KEYPAIR", input);
   }
@@ -281,10 +279,6 @@ export class MailCryptoWorkerClient {
     return this.call<{ keyB64: string }>("DERIVE_VAULT_KEY", input);
   }
 
-  supportsPostQuantumMailKeys(): Promise<boolean> {
-    return this.call<boolean>("SUPPORTS_PQ_MAIL_KEYS");
-  }
-
   supportsPostQuantumMailSignatures(): Promise<boolean> {
     return this.call<boolean>("SUPPORTS_PQ_MAIL_SIGNATURES");
   }
@@ -293,7 +287,6 @@ export class MailCryptoWorkerClient {
     vault: RotatableMailVault;
     passphrase: string;
     newPassphrase: string;
-    postQuantumSignatures?: boolean;
     userIDs: { name: string; email: string }[];
   }): Promise<RekeyedMailKeys> {
     return this.call<RekeyedMailKeys>("REKEY_MAIL_VAULT", input);

@@ -96,7 +96,7 @@ import {
   subscribeMailKeyUpgrade,
   type OpenedWebMailVault,
 } from "@/lib/mail/mail-vault-session";
-import { MAIL_PQ_VAULT_VERSION } from "@workspace/calendar-core/mail-key-rotation";
+import { MAIL_PQ_SIGNED_VAULT_VERSION } from "@workspace/calendar-core/mail-key-rotation";
 import {
   getPrimaryMailAccountId,
   StalwartJmapClient,
@@ -3186,7 +3186,7 @@ export function useMailApp() {
     const calendarImport = result.calendarImport;
     if (
       (activeMailboxRef.current?.storedVault.vaultVersion ??
-        MAIL_PQ_VAULT_VERSION) < MAIL_PQ_VAULT_VERSION
+        MAIL_PQ_SIGNED_VAULT_VERSION) < MAIL_PQ_SIGNED_VAULT_VERSION
     )
       recheckMailKeyUpgrade().catch((error: unknown) => {
         log.warn("Mail key upgrade recheck failed", { error });

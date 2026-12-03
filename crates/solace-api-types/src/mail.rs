@@ -43,6 +43,7 @@ pub struct MailBootstrapRequest {
     pub fingerprint: String,
     pub algorithm: String,
     pub created_at: String,
+    #[schema(minimum = 3, maximum = 3)]
     pub vault_version: u32,
     pub encrypted_vault_b64: String,
     pub kdf: String,
@@ -74,6 +75,7 @@ pub struct MailSignup {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MailVaultBackupRequest {
+    #[schema(minimum = 3, maximum = 3)]
     pub vault_version: u32,
     pub encrypted_vault_b64: String,
     pub kdf: String,
@@ -102,6 +104,7 @@ pub struct MailKeyRotationRequest {
     pub public_key_armored: String,
     pub fingerprint: String,
     pub created_at: String,
+    #[schema(minimum = 3, maximum = 3)]
     pub vault_version: u32,
     pub encrypted_vault_b64: String,
     pub kdf: String,

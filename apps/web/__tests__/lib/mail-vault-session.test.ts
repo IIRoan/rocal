@@ -74,6 +74,7 @@ jest.mock("@/lib/mail/derived-vault-key-storage", () => ({
 jest.mock("@/lib/mail/worker-client", () => ({
   mailCryptoWorkerClient: {
     supportsPostQuantumMailKeys: async () => true,
+    supportsPostQuantumMailSignatures: async () => true,
     rekeyMailVault: async () => ({
       publicKeyArmored: "pq-public",
       privateKeyArmored: "pq-private",
@@ -121,14 +122,12 @@ const pending = {
   mailKeyVersion: 1,
   mailRequired: true,
   migrated: false,
-  postQuantumWritersEnabled: false,
 };
 const done = {
   accountKeyVersion: 2,
-  mailKeyVersion: 2,
+  mailKeyVersion: 3,
   mailRequired: true,
   migrated: true,
-  postQuantumWritersEnabled: false,
 };
 const backupV1 = {
   email: "owner@solace.test",
@@ -138,9 +137,9 @@ const backupV1 = {
   kdfParams,
   wrappedSecret: "wrapped:old-secret",
 };
-const backupV2 = {
+const backupV3 = {
   ...backupV1,
-  vaultVersion: 2,
+  vaultVersion: 3,
   encryptedVaultB64: "sealed-v2",
   wrappedSecret: "wrapped:new-secret",
   wrapAlgorithm: "e2ee-account-key-v2",
@@ -156,12 +155,12 @@ const vaultV1: UserKeyVault = {
   vaultVersion: 1,
   createdAt: "2026-11-30T12:00:00.000Z",
 };
-const vaultV2: UserKeyVault = {
+const vaultV3: UserKeyVault = {
   ...vaultV1,
   publicKeyArmored: "pq-public",
   publicKeyFingerprint: "PQ-FINGERPRINT",
   encryptedPrivateKeyArmored: "pq-private",
-  vaultVersion: 2,
+  vaultVersion: 3,
   previousKeys: [
     {
       publicKeyFingerprint: "OLD-FINGERPRINT",
@@ -202,7 +201,7 @@ beforeEach(() => {
   });
   vaultBackup.mockResolvedValue(backupV1);
   unlockVault.mockImplementation(async (encrypted) =>
-    encrypted === "sealed-v2" ? vaultV2 : vaultV1,
+    encrypted === "sealed-v2" ? vaultV3 : vaultV1,
   );
   rotate.mockResolvedValue({
     email: "owner@solace.test",
@@ -250,7 +249,7 @@ describe("ensureMailKeyUpgraded", () => {
     expect(migrationStatus).toHaveBeenCalledTimes(2);
     expect(rotate).toHaveBeenCalledTimes(1);
     expect(rotate.mock.calls[0]?.[0]).toMatchObject({
-      vaultVersion: 2,
+      vaultVersion: 3,
       fingerprint: "PQ-FINGERPRINT",
       wrapAlgorithm: "e2ee-account-key-v2",
       expectedEncryptedVaultB64: "sealed-v1",
@@ -258,7 +257,7 @@ describe("ensureMailKeyUpgraded", () => {
     expect(listener).toHaveBeenCalledTimes(1);
     expect(listener.mock.calls[0]?.[0]).toMatchObject({
       passphrase: "new-secret",
-      vault: { publicKeyFingerprint: "PQ-FINGERPRINT", vaultVersion: 2 },
+      vault: { publicKeyFingerprint: "PQ-FINGERPRINT", vaultVersion: 3 },
     });
     await expect(ensureMailKeyUpgraded()).resolves.toBeNull();
     expect(migrationStatus).toHaveBeenCalledTimes(3);
@@ -275,7 +274,7 @@ describe("ensureMailKeyUpgraded", () => {
       .mockResolvedValueOnce(backupV1)
       .mockImplementationOnce(async () => {
         mockSession = { ...(mockSession as FakeSession), userId: "user-2" };
-        return backupV2;
+        return backupV3;
       });
     await expect(ensureMailKeyUpgraded()).resolves.toBeNull();
     expect(unlockVault).toHaveBeenCalledTimes(1);
@@ -294,7 +293,7 @@ describe("ensureMailKeyUpgraded", () => {
     rotate.mockRejectedValueOnce(
       Object.assign(new Error("Mail server unavailable"), { statusCode: 503 }),
     );
-    vaultBackup.mockResolvedValueOnce(backupV1).mockResolvedValue(backupV2);
+    vaultBackup.mockResolvedValueOnce(backupV1).mockResolvedValue(backupV3);
     const listener = jest.fn();
     const unsubscribe = subscribeMailKeyUpgrade(listener);
 
@@ -430,11 +429,11 @@ describe("session reset", () => {
 describe("openNewerUpgradedVault", () => {
   it("opens the stored vault only when it moved past the one a mailbox holds", async () => {
     await startSession();
-    vaultBackup.mockResolvedValue(backupV2);
+    vaultBackup.mockResolvedValue(backupV3);
     await expect(
-      openNewerUpgradedVault(backupV2, "user-1"),
+      openNewerUpgradedVault(backupV3, "user-1"),
     ).resolves.toBeNull();
-    expect(vaultBackup).toHaveBeenCalledTimes(1);
+    expect(vaultBackup).not.toHaveBeenCalled();
     await expect(
       openNewerUpgradedVault(backupV1, "user-1"),
     ).resolves.toMatchObject({
@@ -449,14 +448,14 @@ describe("openNewerUpgradedVault", () => {
 
   it("never reloads another account's mailbox through the active session", async () => {
     await startSession();
-    vaultBackup.mockResolvedValue(backupV2);
+    vaultBackup.mockResolvedValue(backupV3);
     await expect(
       openNewerUpgradedVault(backupV1, "user-2"),
     ).resolves.toBeNull();
     expect(vaultBackup).not.toHaveBeenCalled();
     vaultBackup.mockImplementationOnce(async () => {
       mockSession = { ...(mockSession as FakeSession), userId: "user-2" };
-      return backupV2;
+      return backupV3;
     });
     await expect(
       openNewerUpgradedVault(backupV1, "user-1"),

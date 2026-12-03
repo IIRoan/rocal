@@ -71,9 +71,9 @@ Native and web E2E jobs skip `master`, `main` and the repository's default branc
 
 ## Local execution
 
-The disposable API enables the coordinated PQ writers so current web/native builds exercise mail-v3 signatures and `SR2` recovery. Production keeps its explicit disabled-by-default flag. The web recovery journey resets only the separate invite account and signs in from a fresh browser context; it never changes the shared journey account.
+Current web/native builds always use mail-v3 signatures and `SR2` recovery; the disposable API enforces the same profiles as production. The web recovery journey resets only the separate invite account and signs in from a fresh browser context; it never changes the shared journey account.
 
-The helpers require `SOLACE_E2E=1` and an absolute `SOLACE_E2E_DIR` whose final directory is `solace-e2e`. Use a new temporary directory. Do not share it with another run. Ports 4001, 55432, 58080 and 59000 must be free; macOS also uses SMTP port 2525 and Android uses the isolated emulator port 5580.
+The helpers require `SOLACE_E2E=1` and an absolute `SOLACE_E2E_DIR` whose final directory is `solace-e2e`. Use a new temporary directory. Do not share it with another run. Ports 4001, 55432, 58080 and 59000 must be free; macOS also uses SMTP port 2525 and Android uses the isolated emulator port 5580. If another worktree uses the API or web port, set `SOLACE_E2E_API_PORT` / `SOLACE_E2E_APP_PORT` and build web with matching `NEXT_PUBLIC_API_URL` / `NEXT_PUBLIC_APP_URL` (or native with the matching `EXPO_PUBLIC_*` values); use separate database/mail/storage services too.
 
 Use the repository's pinned Bun, Node and Rust. Linux needs Podman, Android SDK tools and Java 21. macOS needs Xcode 26.6 with iOS 26.5, CocoaPods, Java 21 and Homebrew `postgresql@18`. The workflow contains the reproducible setup sequence.
 
@@ -119,7 +119,7 @@ The Playwright output (traces, failure screenshots, page snapshots) goes to `pri
 
 ## Local execution
 
-The disposable API enables the coordinated PQ writers so current web/native builds exercise mail-v3 signatures and `SR2` recovery. Production keeps its explicit disabled-by-default flag. The web recovery journey resets only the separate invite account and signs in from a fresh browser context; it never changes the shared journey account.
+Current web/native builds always use mail-v3 signatures and `SR2` recovery; the disposable API enforces the same profiles as production. The web recovery journey resets only the separate invite account and signs in from a fresh browser context; it never changes the shared journey account.
 
 Build the web app against the loopback API first; the suite refuses a build whose CSP allows any other API. Ports 4001 and 4100 must be free.
 

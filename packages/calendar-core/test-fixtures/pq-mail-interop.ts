@@ -21,10 +21,18 @@ export function testPostQuantumMailInterop(
   let classical: import("openpgp").PrivateKey;
 
   beforeAll(async () => {
-    const old = await generatePostQuantumMailKey(
-      { userIDs, passphrase: oldPassphrase },
-      pgp,
-    );
+    const old = await pgp.generateKey({
+      type: "curve25519",
+      subkeys: [{ type: "pqc" }],
+      userIDs,
+      passphrase: oldPassphrase,
+      config: {
+        aeadProtect: true,
+        preferredSymmetricAlgorithm: 9,
+        preferredAEADAlgorithm: 2,
+      },
+      format: "armored",
+    });
     previous = await pgp.decryptKey({
       privateKey: await pgp.readPrivateKey({ armoredKey: old.privateKey }),
       passphrase: oldPassphrase,
@@ -41,7 +49,6 @@ export function testPostQuantumMailInterop(
         passphrase: oldPassphrase,
         newPassphrase,
         userIDs,
-        postQuantumSignatures: true,
       },
       pgp,
     );
@@ -103,7 +110,7 @@ export function testPostQuantumMailInterop(
       ["synthetic-first-secret", "synthetic-second-secret"].map(
         async (passphrase) => {
           const key = await generatePostQuantumMailKey(
-            { userIDs, passphrase, postQuantumSignatures: true },
+            { userIDs, passphrase },
             pgp,
           );
           return { ...key, passphrase };

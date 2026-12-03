@@ -6,15 +6,6 @@ jest.mock("../../lib/auth-client", () => ({
   },
 }));
 
-const mockMigrationStatus = jest.fn(async () => ({
-  postQuantumWritersEnabled: false,
-}));
-jest.mock("../../lib/calendar-api-service", () => ({
-  calendarApiService: {
-    getEncryptionMigrationStatus: () => mockMigrationStatus(),
-  },
-}));
-
 const mockWrapVaultSecret = jest.fn(
   async (secret: string): Promise<string | null> => `wrapped:${secret}`,
 );
@@ -82,8 +73,8 @@ describe("bootstrapMailboxForAccount", () => {
         ["encrypt"],
       ),
     };
+    registerAccountKeyRing(mockEncryptionSession.accountKey, []);
     mockActiveSession = () => mockEncryptionSession;
-    mockMigrationStatus.mockResolvedValue({ postQuantumWritersEnabled: false });
 
     jest.mocked(mailCryptoWorkerClient.generateKeyPair).mockResolvedValue({
       publicKeyArmored: "public-key-armored",
@@ -122,8 +113,6 @@ describe("bootstrapMailboxForAccount", () => {
       name: "Alice Example",
       email: "alice@solace.onl",
       privateKeyPassphrase: "sealed-secret",
-      postQuantum: false,
-      postQuantumSignatures: false,
     });
     expect(createEncryptedMailVault).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -133,7 +122,7 @@ describe("bootstrapMailboxForAccount", () => {
         publicKeyFingerprint: "ABCD1234EF567890",
         encryptedPrivateKeyArmored: "private-key-armored",
         kdf: "argon2id",
-        vaultVersion: 1,
+        vaultVersion: 3,
       }),
       "sealed-secret",
     );
@@ -142,7 +131,7 @@ describe("bootstrapMailboxForAccount", () => {
         publicKeyArmored: "public-key-armored",
         fingerprint: "ABCD1234EF567890",
         algorithm: "openpgp",
-        vaultVersion: 1,
+        vaultVersion: 3,
         encryptedVaultB64: "encrypted-vault-b64",
         kdf: "argon2id",
         kdfParams: {
@@ -158,7 +147,7 @@ describe("bootstrapMailboxForAccount", () => {
     );
     expect(putStoredMailVault).toHaveBeenCalledWith({
       email: "alice@solace.onl",
-      vaultVersion: 1,
+      vaultVersion: 3,
       encryptedVaultB64: "encrypted-vault-b64",
       kdf: "argon2id",
       kdfParams: {
@@ -244,8 +233,6 @@ describe("bootstrapMailboxForAccount", () => {
       name: "Bob Example",
       email: "bob@solace.onl",
       privateKeyPassphrase: "sealed-secret",
-      postQuantum: false,
-      postQuantumSignatures: false,
     });
   });
 
@@ -355,15 +342,15 @@ describe("bootstrapMailboxForAccount", () => {
     });
 
     expect(mailCryptoWorkerClient.generateKeyPair).toHaveBeenCalledWith(
-      expect.objectContaining({ postQuantum: true }),
+      expect.objectContaining({ privateKeyPassphrase: "sealed-secret" }),
     );
     expect(createEncryptedMailVault).toHaveBeenCalledWith(
-      expect.objectContaining({ vaultVersion: 2 }),
+      expect.objectContaining({ vaultVersion: 3 }),
       "sealed-secret",
     );
     expect(mockBootstrapAccountMailbox).toHaveBeenCalledWith(
       expect.objectContaining({
-        vaultVersion: 2,
+        vaultVersion: 3,
         wrapAlgorithm: "e2ee-account-key-v2",
       }),
     );
@@ -387,6 +374,7 @@ describe("bootstrapMailboxForAccount", () => {
         ["encrypt"],
       ),
     };
+    registerAccountKeyRing(mockEncryptionSession.accountKey, []);
     const started = mockEncryptionSession;
     jest.mocked(createEncryptedMailVault).mockImplementationOnce(async () => {
       mockActiveSession = () => ({ ...started, userId: "user-2" });
@@ -410,19 +398,16 @@ describe("bootstrapMailboxForAccount", () => {
     expect(mockBootstrapAccountMailbox).not.toHaveBeenCalled();
   });
 
-  it("creates a v3 signing key only after coordinated writer activation", async () => {
+  it("always creates the current v3 signing profile without a capability request", async () => {
     if (!mockEncryptionSession) throw new Error("Missing synthetic session");
     registerAccountKeyRing(mockEncryptionSession.accountKey, []);
-    mockMigrationStatus.mockResolvedValue({ postQuantumWritersEnabled: true });
+
     await bootstrapMailboxForAccount({
       userId: "user-1",
       email: "pq-signing@solace.test",
     });
     expect(mailCryptoWorkerClient.generateKeyPair).toHaveBeenCalledWith(
-      expect.objectContaining({
-        postQuantum: true,
-        postQuantumSignatures: true,
-      }),
+      expect.objectContaining({ privateKeyPassphrase: "sealed-secret" }),
     );
     expect(mockBootstrapAccountMailbox).toHaveBeenCalledWith(
       expect.objectContaining({

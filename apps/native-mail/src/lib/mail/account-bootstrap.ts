@@ -1,13 +1,9 @@
-import { MAIL_PGP_KEY_GENERATION_PROFILE } from "@workspace/calendar-core";
 import {
   generatePostQuantumMailKey,
   MAIL_PQ_VAULT_WRAP_ALGORITHM,
-  supportsPostQuantumMailKeys,
-  targetMailVaultVersion,
   MAIL_PQ_SIGNED_VAULT_VERSION,
 } from "@workspace/calendar-core/mail-key-rotation";
 import { ARGON2ID_DEFAULTS } from "@workspace/calendar-core/crypto-policy";
-import { calendarApiService } from "@workspace/native-core/lib/api";
 import { getAccountKeyVersion } from "@workspace/e2ee";
 import { getActiveE2eeSession } from "@workspace/native-core/lib/e2ee-session";
 import * as openpgp from "openpgp";
@@ -20,11 +16,7 @@ import {
   createEncryptedMailVault,
   type UserKeyVault,
 } from "./native-vault-crypto";
-import {
-  generateVaultSecret,
-  VAULT_WRAP_ALGORITHM,
-  wrapVaultSecret,
-} from "./vault-secret";
+import { generateVaultSecret, wrapVaultSecret } from "./vault-secret";
 import type { MailSignupResponse } from "./types";
 
 function normalizeOptionalText(value?: string | null): string | null {
@@ -40,27 +32,14 @@ async function generateMailboxKeyPair(input: {
   email: string;
   displayName?: string | null;
   passphrase: string;
-  postQuantum: boolean;
-  postQuantumSignatures: boolean;
 }) {
   const userIDs = [
     { name: input.displayName || input.email, email: input.email },
   ];
-  const { privateKey, publicKey } = input.postQuantum
-    ? await generatePostQuantumMailKey(
-        {
-          userIDs,
-          passphrase: input.passphrase,
-          postQuantumSignatures: input.postQuantumSignatures,
-        },
-        openpgp,
-      )
-    : await openpgp.generateKey({
-        type: MAIL_PGP_KEY_GENERATION_PROFILE.type,
-        curve: MAIL_PGP_KEY_GENERATION_PROFILE.curve as never,
-        userIDs,
-        passphrase: input.passphrase,
-      });
+  const { privateKey, publicKey } = await generatePostQuantumMailKey(
+    { userIDs, passphrase: input.passphrase },
+    openpgp,
+  );
 
   const fingerprint = (await openpgp.readKey({ armoredKey: publicKey }))
     .getFingerprint()
@@ -104,15 +83,11 @@ export async function bootstrapMailboxForAccount(input: {
     if (getActiveE2eeSession() !== session)
       throw new Error("Your account changed during mailbox setup. Try again.");
   };
-  // Only a version 2 account key may seal a post-quantum vault; older accounts upgrade after their next sign-in.
-  const postQuantum =
-    getAccountKeyVersion(session.accountKey) >= 2 &&
-    supportsPostQuantumMailKeys(openpgp);
-  const migration = await calendarApiService.getEncryptionMigrationStatus({
-    isCurrent: () => getActiveE2eeSession() === session,
-  });
-  assertCurrent();
-  const vaultVersion = postQuantum ? targetMailVaultVersion(migration) : 1;
+  if (getAccountKeyVersion(session.accountKey) !== 2)
+    throw new Error(
+      "Sign in again to upgrade your account encryption before setting up Mail.",
+    );
+  const vaultVersion = MAIL_PQ_SIGNED_VAULT_VERSION;
   const vaultSecret = generateVaultSecret();
   const wrappedSecret = await wrapVaultSecret(vaultSecret);
   if (!wrappedSecret) {
@@ -126,8 +101,6 @@ export async function bootstrapMailboxForAccount(input: {
     email,
     displayName,
     passphrase: vaultSecret,
-    postQuantum,
-    postQuantumSignatures: vaultVersion >= MAIL_PQ_SIGNED_VAULT_VERSION,
   });
 
   const vault: UserKeyVault = {
@@ -160,8 +133,6 @@ export async function bootstrapMailboxForAccount(input: {
     kdf: encryptedVault.kdf,
     kdfParams: encryptedVault.kdfParams,
     wrappedSecret,
-    wrapAlgorithm: postQuantum
-      ? MAIL_PQ_VAULT_WRAP_ALGORITHM
-      : VAULT_WRAP_ALGORITHM,
+    wrapAlgorithm: MAIL_PQ_VAULT_WRAP_ALGORITHM,
   });
 }

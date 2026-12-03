@@ -1,4 +1,12 @@
-import { afterAll, afterEach, beforeEach, expect, it, jest } from "@jest/globals";
+import { generatePostQuantumMailKey } from "@workspace/calendar-core/mail-key-rotation";
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  expect,
+  it,
+  jest,
+} from "@jest/globals";
 import {
   getMailReadLimitNotice,
   MAX_MAIL_MIME_HEADER_BYTES,
@@ -11,7 +19,10 @@ import {
   captureSessionDataScope,
   isSessionDataScopeCurrent,
 } from "@workspace/native-core/lib/session-data-lifecycle";
-import { getActiveE2eeSession, setActiveE2eeSession } from "@workspace/native-core/lib/e2ee-session";
+import {
+  getActiveE2eeSession,
+  setActiveE2eeSession,
+} from "@workspace/native-core/lib/e2ee-session";
 import { queryClient } from "@workspace/native-core/providers/QueryProvider";
 import { resolveMailServerPolicy } from "@workspace/calendar-core";
 import { StalwartJmapClient } from "./jmap-client";
@@ -99,7 +110,7 @@ jest.mock("./mail-api", () => ({
     ok: true,
     json: async () => ({
       email: "fixture@solace.test",
-      vaultVersion: 1,
+      vaultVersion: mockVault?.vaultVersion ?? 1,
       encryptedVaultB64: "SYNTHETIC-vault-boundary",
       kdf: "argon2id",
       kdfParams: {
@@ -128,7 +139,9 @@ jest.mock("./mail-password-cache", () => ({
 const fixtures = loadStalwart110MailFixtures();
 const mockNetwork = jest
   .spyOn(globalThis, "fetch")
-  .mockRejectedValue(new Error("Mail trust fixtures must never reach the network."));
+  .mockRejectedValue(
+    new Error("Mail trust fixtures must never reach the network."),
+  );
 const client = new StalwartJmapClient({
   baseUrl: "https://mail.example.test",
   accessToken: "SYNTHETIC",
@@ -331,6 +344,43 @@ it("resolves an own alias locally without directory or trust writes", async () =
 });
 
 it("the production native sealer waits for continuity before real anonymous encryption", async () => {
+  const generated = await Promise.all(
+    [fixtures.keyFor("ecc").email, fixtures.keyFor("sender").email].map(
+      async (email) => {
+        const keys = await generatePostQuantumMailKey(
+          {
+            userIDs: [{ name: "Synthetic current mail", email }],
+            passphrase: "synthetic-trust-secret",
+          },
+          openpgp,
+        );
+        const privateKey = await openpgp.decryptKey({
+          privateKey: await openpgp.readPrivateKey({
+            armoredKey: keys.privateKey,
+          }),
+          passphrase: "synthetic-trust-secret",
+        });
+        return { ...keys, privateKey };
+      },
+    ),
+  );
+  const [writer, recipient] = generated;
+  if (!writer || !recipient || !mockVault)
+    throw new Error("Current mail fixtures missing");
+  mockVault = {
+    ...mockVault,
+    vaultVersion: 3,
+    publicKeyArmored: writer.publicKey,
+    publicKeyFingerprint: writer.privateKey.getFingerprint(),
+    encryptedPrivateKeyArmored: writer.privateKey.armor(),
+  };
+  mockCachedPrivateKey = writer.privateKey.armor();
+  clearVaultCache();
+  await ensureVaultLoaded(runtime);
+  mockDirectory.mockResolvedValue({
+    publicKeyArmored: recipient.publicKey,
+    fingerprint: recipient.privateKey.getFingerprint(),
+  });
   const original = mailCrypto.encryptForRecipients;
   const encrypt = jest
     .spyOn(mailCrypto, "encryptForRecipients")
@@ -356,12 +406,8 @@ it("the production native sealer waits for continuity before real anonymous encr
   ).toBe(true);
   const opened = await openpgp.decrypt({
     message: encrypted,
-    decryptionKeys: await openpgp.readPrivateKey({
-      armoredKey: fixtures.keyFor("sender").privateKeyArmored,
-    }),
-    verificationKeys: await openpgp.readKey({
-      armoredKey: fixtures.keyFor("ecc").publicKeyArmored,
-    }),
+    decryptionKeys: recipient.privateKey,
+    verificationKeys: await openpgp.readKey({ armoredKey: writer.publicKey }),
   });
   expect(String(opened.data)).toContain("SYNTHETIC native pipeline");
   await expect(opened.signatures[0]?.verified).resolves.toBe(true);
@@ -486,12 +532,17 @@ it("waits for warm-start encryption unlock before checking sender history", asyn
   clearVaultCache();
   holdVaultUnlock();
   setActiveE2eeSession(null);
-  const read = resolveSenderVerification(runtime, fixtures.keyFor("sender").email);
+  const read = resolveSenderVerification(
+    runtime,
+    fixtures.keyFor("sender").email,
+  );
   try {
-    expect(await Promise.race([
-      read.then(() => true),
-      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 0)),
-    ])).toBe(false);
+    expect(
+      await Promise.race([
+        read.then(() => true),
+        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 0)),
+      ]),
+    ).toBe(false);
   } finally {
     setActiveE2eeSession(session);
     releaseVaultUnlock();
@@ -506,7 +557,10 @@ it("does not inspect another account's sender history after warm-start unlock", 
   clearVaultCache();
   holdVaultUnlock();
   setActiveE2eeSession(null);
-  const read = resolveSenderVerification(runtime, fixtures.keyFor("sender").email);
+  const read = resolveSenderVerification(
+    runtime,
+    fixtures.keyFor("sender").email,
+  );
   const rejected = expect(read).rejects.toThrow("The mail session ended.");
   await new Promise((resolve) => setTimeout(resolve, 0));
   suspendSessionData();

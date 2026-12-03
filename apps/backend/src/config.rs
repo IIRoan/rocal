@@ -86,8 +86,6 @@ pub struct Config {
     pub calendar_sync: bool,
     /// Background mail metadata reporting and staged-mailbox cleanup belong to production API replicas.
     pub mail_maintenance_enabled: bool,
-    /// Activate v3 mail writers only after the API, Stalwart and native reader rollout has been verified.
-    pub post_quantum_writers_enabled: bool,
     /// Base64 HMAC key for the per-user Stalwart bridge passwords; mail tokens fail without it.
     pub mail_bridge_hmac_key: Option<String>,
     /// The private profile-picture bucket; uploads are unavailable without it.
@@ -176,11 +174,6 @@ impl Config {
                 Some(_) => return Err(ConfigError::Invalid("MAIL_MAINTENANCE_ENABLED")),
             },
             mail_bridge_hmac_key: trimmed(&var, "MAIL_BRIDGE_HMAC_KEY"),
-            post_quantum_writers_enabled: match var("POST_QUANTUM_WRITERS_ENABLED").as_deref() {
-                Some("1" | "true") => true,
-                Some("0" | "false") | None => false,
-                Some(_) => return Err(ConfigError::Invalid("POST_QUANTUM_WRITERS_ENABLED")),
-            },
             avatar_bucket: avatar_bucket(&var),
             backend_url,
         })
@@ -304,25 +297,6 @@ mod tests {
     }
 
     const DB: (&str, &str) = ("DATABASE_URL", "postgres://localhost/solace_test");
-
-    #[test]
-    fn new_crypto_writers_require_explicit_rollout_activation() {
-        assert!(!config(&[DB]).unwrap().post_quantum_writers_enabled);
-        assert!(
-            config(&[DB, ("POST_QUANTUM_WRITERS_ENABLED", "true")])
-                .unwrap()
-                .post_quantum_writers_enabled
-        );
-        assert!(
-            !config(&[DB, ("POST_QUANTUM_WRITERS_ENABLED", "false")])
-                .unwrap()
-                .post_quantum_writers_enabled
-        );
-        assert!(matches!(
-            config(&[DB, ("POST_QUANTUM_WRITERS_ENABLED", "yes")]),
-            Err(ConfigError::Invalid("POST_QUANTUM_WRITERS_ENABLED"))
-        ));
-    }
 
     #[test]
     fn provisioning_requires_its_explicit_credential_and_never_falls_back_to_admin() {

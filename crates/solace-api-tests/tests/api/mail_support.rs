@@ -56,25 +56,59 @@ pub fn kdf_params() -> MailVaultKdfParams {
     }
 }
 
+pub fn current_key_field(index: usize, field: &str) -> String {
+    let keys: Value =
+        serde_json::from_str(include_str!("../../fixtures/pgp/current-mail-keys.json"))
+            .expect("synthetic current keys");
+    assert_eq!(keys["syntheticOnly"], true);
+    keys["keys"][index % 4][field]
+        .as_str()
+        .expect("fixture field")
+        .to_owned()
+}
+
+/// Bind a current test certificate to its synthetic account before sending it over the real API.
+pub fn owned_bootstrap_request(
+    request: &MailBootstrapRequest,
+    email: &str,
+) -> MailBootstrapRequest {
+    let mut request = request.clone();
+    for index in 0..4 {
+        if request.public_key_armored.trim() != current_key_field(index, "publicKeyArmored").trim()
+        {
+            continue;
+        }
+        request.public_key_armored = solace_api_tests::seed::current_mail_public_key(index, email)
+            .expect("synthetic current certificate")
+            .0;
+        break;
+    }
+    request
+}
+
 pub fn bootstrap_request(index: usize) -> MailBootstrapRequest {
-    let (public_key_armored, fingerprint) = pgp_key(index);
     MailBootstrapRequest {
-        public_key_armored,
-        fingerprint,
+        public_key_armored: current_key_field(index, "publicKeyArmored"),
+        fingerprint: current_key_field(index, "fingerprint"),
         algorithm: "openpgp".into(),
-        created_at: "2026-10-14T13:08:35.000Z".into(),
-        vault_version: 1,
+        created_at: "2026-11-30T12:00:00.000Z".into(),
+        vault_version: 3,
         encrypted_vault_b64: STANDARD.encode(rand::random::<[u8; 48]>()),
         kdf: "argon2id".into(),
         kdf_params: kdf_params(),
         wrapped_secret: fake_envelope(),
-        wrap_algorithm: Some(Some("RSA-OAEP-256".into())),
+        wrap_algorithm: Some(Some("e2ee-account-key-v2".into())),
     }
 }
 
 pub async fn bootstrap(user: &mut TestUser, request: &MailBootstrapRequest) -> ApiResponse {
-    user.post("/api/mail/account/bootstrap", json_body(request))
-        .await
+    sqlx::query("INSERT INTO user_encryption_password (id,user_id,kdf_salt,wrapped_account_key,wrapped_search_key,key_version,updated_at) VALUES ($1,$2,'synthetic-salt','wrapped','wrapped',2,now()) ON CONFLICT (user_id) DO UPDATE SET key_version=2")
+        .bind(hex(12)).bind(&user.id).execute(&user.db).await.expect("current root fixture");
+    user.post(
+        "/api/mail/account/bootstrap",
+        json_body(&owned_bootstrap_request(request, &user.email)),
+    )
+    .await
 }
 
 /// Bootstraps the user's mailbox, sets its bridge password so the backend's first login is not a failed one, and warms the mail token.

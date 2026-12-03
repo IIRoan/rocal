@@ -3,7 +3,6 @@ import {
   assertMailVaultGeneration,
   MAIL_PQ_VAULT_VERSION,
   MAIL_PQ_SIGNED_VAULT_VERSION,
-  targetMailVaultVersion,
   mailKeyRotationStep,
   resumeMailKeyRotation,
   rotateMailVaultKey,
@@ -152,7 +151,6 @@ export async function upgradeMailVault(input: {
   directoryFingerprint?: string;
   displayName: string | null;
   session: ActiveSession;
-  targetVaultVersion?: 2 | 3;
 }): Promise<OpenedWebMailVault> {
   const { session } = input;
   const isCurrent = () => getActiveE2eeSession() === session;
@@ -161,18 +159,15 @@ export async function upgradeMailVault(input: {
     throw new Error("Mail encryption session changed.");
   const accountKeyVersion = getAccountKeyVersion(session.accountKey);
   const { vault } = input.opened;
-  const targetVaultVersion = input.targetVaultVersion ?? MAIL_PQ_VAULT_VERSION;
+  const targetVaultVersion = MAIL_PQ_SIGNED_VAULT_VERSION;
   const step = mailKeyRotationStep({
     vault,
     directoryFingerprint: input.directoryFingerprint,
     accountKeyVersion,
-    targetVaultVersion,
     canGenerate:
       accountKeyVersion >= 2 &&
       vault.vaultVersion < targetVaultVersion &&
-      (targetVaultVersion >= MAIL_PQ_SIGNED_VAULT_VERSION
-        ? await mailCryptoWorkerClient.supportsPostQuantumMailSignatures()
-        : await mailCryptoWorkerClient.supportsPostQuantumMailKeys()),
+      (await mailCryptoWorkerClient.supportsPostQuantumMailSignatures()),
   });
   const submit = (
     request: Parameters<typeof mailDemoApiService.rotateMailKey>[0],
@@ -185,7 +180,6 @@ export async function upgradeMailVault(input: {
     if (step !== "rotate") return input.opened;
     const rotated = await rotateMailVaultKey({
       opened: input.opened,
-      targetVaultVersion,
       isCurrent,
       generateSecret: generateVaultSecret,
       sealSecret: wrapVaultSecret,
@@ -263,7 +257,7 @@ async function runMailKeyUpgrade(
     !migration.mailRequired
   )
     return null;
-  const targetVaultVersion = targetMailVaultVersion(migration);
+  const targetVaultVersion = MAIL_PQ_SIGNED_VAULT_VERSION;
   if (migration.mailKeyVersion >= targetVaultVersion) {
     // Another device or an earlier attempt finished, so an inbox still on the old key rereads the stored vault.
     for (const listener of upgradeListeners) listener(null);
@@ -281,7 +275,6 @@ async function runMailKeyUpgrade(
     directoryFingerprint: status.fingerprint,
     displayName: status.displayName,
     session,
-    targetVaultVersion,
   });
   if (!isCurrent()) return null;
   // A stored new key must reach an open mailbox even before its activation is confirmed, since new mail may already use it.

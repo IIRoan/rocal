@@ -9,7 +9,6 @@ import { useSession } from "@/lib/auth-client";
 import { e2eeModule } from "@/lib/e2ee-crypto";
 import { getEncryptionSession } from "@/lib/e2ee-payloads";
 import { getActiveE2eeSession } from "@/lib/e2ee-session";
-import { calendarApiService } from "@/lib/calendar-api-service";
 
 export function useRecoveryKit() {
   const { data: session } = useSession();
@@ -32,9 +31,6 @@ export function useRecoveryKit() {
       );
     }
     const isCurrent = () => getActiveE2eeSession() === keys;
-    const writerStatus = await calendarApiService.getEncryptionMigrationStatus({
-      isCurrent,
-    });
     return createRecoveryKit({
       api: {
         putRecoveryKit: async (request, options) => {
@@ -51,7 +47,6 @@ export function useRecoveryKit() {
       keys,
       email,
       currentPassword,
-      writerStatus,
       isCurrent,
     });
   };

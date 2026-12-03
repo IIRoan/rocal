@@ -4574,8 +4574,7 @@
           "accountKeyVersion",
           "mailKeyVersion",
           "mailRequired",
-          "migrated",
-          "postQuantumWritersEnabled"
+          "migrated"
         ],
         "properties": {
           "accountKeyVersion": {
@@ -4591,10 +4590,6 @@
           },
           "migrated": {
             "type": "boolean"
-          },
-          "postQuantumWritersEnabled": {
-            "type": "boolean",
-            "description": "Whether this deployment has enabled coordinated PQ-signing and 256-bit recovery-kit writers."
           }
         }
       },
@@ -5981,7 +5976,8 @@
           "vaultVersion": {
             "type": "integer",
             "format": "int32",
-            "minimum": 0
+            "maximum": 3,
+            "minimum": 3
           },
           "wrapAlgorithm": {
             "type": [
@@ -6223,7 +6219,8 @@
           "vaultVersion": {
             "type": "integer",
             "format": "int32",
-            "minimum": 0
+            "maximum": 3,
+            "minimum": 3
           },
           "wrapAlgorithm": {
             "type": "string"
@@ -6644,7 +6641,8 @@
           "vaultVersion": {
             "type": "integer",
             "format": "int32",
-            "minimum": 0
+            "maximum": 3,
+            "minimum": 3
           },
           "wrapAlgorithm": {
             "type": [
@@ -7486,7 +7484,7 @@
           },
           "recoveryAuthKey": {
             "type": "string",
-            "description": "`rk1:` and the base64url HKDF output of the recovery key."
+            "description": "`rk2:` and the base64url HKDF output of the recovery key."
           },
           "wrappedAccountKey": {
             "type": "string"

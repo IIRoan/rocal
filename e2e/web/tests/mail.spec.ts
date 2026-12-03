@@ -62,6 +62,5 @@ test("send encrypted mail to self, then receive and decrypt it", async ({
     accountKeyVersion: 2,
     mailKeyVersion: 3,
     migrated: true,
-    postQuantumWritersEnabled: true,
   });
 });

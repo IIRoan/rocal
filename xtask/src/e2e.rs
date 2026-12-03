@@ -5,13 +5,12 @@ use std::collections::HashMap;
 use anyhow::ensure;
 use serde_json::json;
 use solace_api_tests::client::{Agent, ClientKind};
-use solace_api_tests::env::{BackendTarget, DEVELOPMENT_FRONTEND_URL, TestEnv};
+use solace_api_tests::env::{BackendTarget, TestEnv};
 use solace_api_tests::seed::{hex, insert_invite};
 use solace_server::{config::Config, state::AppState};
 use sqlx::{Connection, Executor, PgConnection};
 
 const DATABASE: &str = "solace_test_e2e";
-const PORT: u16 = 4001;
 const EMAIL: &str = "journey@solace.test";
 const PASSWORD: &str = "solace-test-ui-password";
 const PEER_EMAIL: &str = "correspondent@solace.test";
@@ -22,6 +21,8 @@ const BROWSER_PASSWORD: &str = "Solace-test-browser-1";
 
 pub async fn run(args: &[&str]) -> anyhow::Result<()> {
     let env = TestEnv::from_env()?;
+    let port = loopback_port("SOLACE_E2E_API_PORT", 4001)?;
+    let app_port = loopback_port("SOLACE_E2E_APP_PORT", 4100)?;
     for url in [
         &env.database_url,
         &env.stalwart_url,
@@ -34,8 +35,8 @@ pub async fn run(args: &[&str]) -> anyhow::Result<()> {
         "E2E requires the isolated solace.test mail domain"
     );
     match args {
-        ["serve"] => serve(&env).await,
-        ["seed"] => seed(&env).await,
+        ["serve"] => serve(&env, port, app_port).await,
+        ["seed"] => seed(&env, port, app_port).await,
         ["verify"] => verify(&env, true, true).await,
         ["verify", "calendar"] => verify(&env, true, false).await,
         ["verify", "mail"] => verify(&env, false, true).await,
@@ -44,6 +45,14 @@ pub async fn run(args: &[&str]) -> anyhow::Result<()> {
             anyhow::bail!("usage: cargo xtask e2e serve | seed | verify [calendar | mail | smoke]")
         }
     }
+}
+
+fn loopback_port(name: &str, default: u16) -> anyhow::Result<u16> {
+    let port = std::env::var(name)
+        .unwrap_or_else(|_| default.to_string())
+        .parse::<u16>()?;
+    ensure!(port > 0, "E2E port must be nonzero");
+    Ok(port)
 }
 
 fn is_loopback(url: &str) -> bool {
@@ -55,29 +64,30 @@ async fn database(env: &TestEnv) -> anyhow::Result<PgConnection> {
     Ok(PgConnection::connect(&env.database_url_for(DATABASE)?).await?)
 }
 
-async fn serve(env: &TestEnv) -> anyhow::Result<()> {
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", PORT)).await?;
+async fn serve(env: &TestEnv, port: u16, app_port: u16) -> anyhow::Result<()> {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     let mut admin = PgConnection::connect(&env.database_url).await?;
     crate::test_env::recreate_database(&mut admin, DATABASE, None).await?;
     let database_url = format!("{}?sslmode=disable", env.database_url_for(DATABASE)?);
     crate::test_env::apply_migrations(&database_url).await?;
     let provision_key = solace_api_tests::stalwart::provision_key(env).await?;
-    let vars: HashMap<_, _> = env
+    let mut vars: HashMap<_, _> = env
         .backend_vars(&BackendTarget {
-            port: PORT,
+            port,
             production: false,
             database_url: &database_url,
             stalwart_provision_token: &provision_key,
         })
         .into_iter()
         .collect();
+    let app_url = format!("http://localhost:{app_port}");
+    vars.insert("FRONTEND_URL", app_url.clone());
+    vars.insert("PASSKEY_ORIGIN", app_url);
     let mut config = Config::from_lookup(|name| vars.get(name).cloned())?;
     config.calendar_sync = false;
-    // Only the guarded disposable harness enables unreleased writers; production keeps its explicit rollout gate.
-    config.post_quantum_writers_enabled = true;
     let db = solace_server::db::connect(&database_url, 8).await?;
     let state = AppState::new(config, db)?;
-    println!("Disposable E2E API ready on loopback port {PORT}");
+    println!("Disposable E2E API ready on loopback port {port}");
     solace_server::serve(listener, state, async {
         let _ = tokio::signal::ctrl_c().await;
     })
@@ -85,7 +95,7 @@ async fn serve(env: &TestEnv) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn seed(env: &TestEnv) -> anyhow::Result<()> {
+async fn seed(env: &TestEnv, port: u16, app_port: u16) -> anyhow::Result<()> {
     let mut db = database(env).await?;
     db.execute("INSERT INTO \"user\" (id, name, email, email_verified, created_at, updated_at) VALUES ('e2einviter', 'E2E Inviter', 'inviter@solace.test', true, now(), now())").await?;
     for (email, password, name) in [
@@ -102,8 +112,8 @@ async fn seed(env: &TestEnv) -> anyhow::Result<()> {
         )
         .await?;
         let mut agent = Agent::new(
-            &format!("http://localhost:{PORT}"),
-            DEVELOPMENT_FRONTEND_URL,
+            &format!("http://localhost:{port}"),
+            &format!("http://localhost:{app_port}"),
             ClientKind::Browser,
         )?;
         agent

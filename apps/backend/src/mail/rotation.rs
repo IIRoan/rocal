@@ -25,11 +25,6 @@ pub const POST_QUANTUM_SIGNED_KEY_ALGORITHM: &str = "openpgp-mldsa65-ed25519-mlk
 /// The vault secret of a rotated vault is sealed under the version 2 account key.
 const ROTATION_WRAP_ALGORITHM: &str = "e2ee-account-key-v2";
 
-/// Both supported profiles have one hybrid encryption subkey and no classical-only encryption alternative.
-pub fn is_post_quantum_key(armored: &str) -> bool {
-    post_quantum_key_version(armored) >= 2
-}
-
 pub fn post_quantum_key_version(armored: &str) -> u32 {
     let Some(key) = read_key(armored) else {
         return 0;
@@ -309,9 +304,9 @@ pub async fn rotate_key(
         &public_key_armored,
         &service::normalize_fingerprint(&request.fingerprint),
     )?;
-    if !is_post_quantum_key(&public_key_armored) {
+    if post_quantum_key_version(&public_key_armored) != 3 {
         return Err(AppError::field(
-            "The new mailbox key must encrypt only with ML-KEM-768+X25519.",
+            "The new mailbox key must use ML-DSA-65+Ed25519 signatures and ML-KEM-768+X25519 encryption.",
             "publicKeyArmored",
         ));
     }
@@ -347,11 +342,6 @@ pub async fn rotate_key(
             "Mail encryption cannot downgrade its key generation.".into(),
         ));
     }
-    if key_version >= 3 && !state.config.post_quantum_writers_enabled && current.vault_version < 3 {
-        return Err(AppError::Conflict(
-            "Post-quantum mail signatures are not enabled on this deployment yet.".into(),
-        ));
-    }
     if current.encrypted_vault_b64 != js_trim(&request.expected_encrypted_vault_b64)
         && current.encrypted_vault_b64 != encrypted_vault_b64
     {
@@ -369,9 +359,9 @@ pub async fn rotate_key(
     } else {
         (public_key_armored, created_at)
     };
-    if !is_post_quantum_key(&public_key_armored) {
+    if post_quantum_key_version(&public_key_armored) != 3 {
         return Err(AppError::field(
-            "The new mailbox key must encrypt only with ML-KEM-768+X25519.",
+            "The new mailbox key must use ML-DSA-65+Ed25519 signatures and ML-KEM-768+X25519 encryption.",
             "publicKeyArmored",
         ));
     }
@@ -512,7 +502,7 @@ async fn owner_access_token(
 
 #[cfg(test)]
 mod tests {
-    use super::{certifies_rotation, is_post_quantum_key, user_id_address};
+    use super::{certifies_rotation, post_quantum_key_version, user_id_address};
 
     macro_rules! fixture {
         ($name:literal) => {
@@ -525,6 +515,7 @@ mod tests {
 
     #[test]
     fn verifies_openpgpjs_hybrid_signatures_on_a_v6_certificate() {
+        assert_eq!(post_quantum_key_version(fixture!("pq-signed.asc")), 3);
         assert!(super::is_usable_mail_key(
             fixture!("pq-signed.asc"),
             "pq-fixture@solace.test"
@@ -532,15 +523,16 @@ mod tests {
     }
 
     #[test]
-    fn only_the_generated_ed25519_and_ml_kem_shape_is_post_quantum() {
-        assert!(is_post_quantum_key(fixture!("pq1.asc")));
-        assert!(is_post_quantum_key(fixture!("pq2.asc")));
-        assert!(
-            !is_post_quantum_key(fixture!("pq-mixed.asc")),
+    fn recognizes_superseded_hybrid_profiles_without_accepting_classical_alternatives() {
+        assert_eq!(post_quantum_key_version(fixture!("pq1.asc")), 2);
+        assert_eq!(post_quantum_key_version(fixture!("pq2.asc")), 2);
+        assert_eq!(
+            post_quantum_key_version(fixture!("pq-mixed.asc")),
+            0,
             "a classical subkey beside ML-KEM"
         );
-        assert!(!is_post_quantum_key(fixture!("test1.asc")));
-        assert!(!is_post_quantum_key("not a key"));
+        assert_eq!(post_quantum_key_version(fixture!("test1.asc")), 0);
+        assert_eq!(post_quantum_key_version("not a key"), 0);
     }
 
     #[test]

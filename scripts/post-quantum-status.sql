@@ -2,13 +2,9 @@
 WITH states AS (
     SELECT coalesce(envelope.key_version, 1) >= 2 AS account_ready,
         directory.id IS NULL OR (
-            coalesce(vault.vault_version, 0) >= 2
+            coalesce(vault.vault_version, 0) >= 3
             AND coalesce(vault.wrap_algorithm, '') = 'e2ee-account-key-v2'
-            AND (
-                directory.key_algorithm = 'openpgp-mlkem768-x25519'
-                OR (directory.key_algorithm = 'openpgp-mldsa65-ed25519-mlkem768-x25519'
-                    AND vault.vault_version >= 3)
-            )
+            AND directory.key_algorithm = 'openpgp-mldsa65-ed25519-mlkem768-x25519'
         ) AS mail_ready,
         directory.id IS NOT NULL AS mail_required,
         coalesce(vault.vault_version, 0) >= 3

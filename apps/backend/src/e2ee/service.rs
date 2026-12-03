@@ -93,8 +93,7 @@ pub async fn migration_status(
         account_key_version,
         mail_key_version,
         mail_required,
-        migrated: account_key_version >= 2 && (!mail_required || mail_key_version >= 2),
-        post_quantum_writers_enabled: state.config.post_quantum_writers_enabled,
+        migrated: account_key_version >= 2 && (!mail_required || mail_key_version >= 3),
     })
 }
 

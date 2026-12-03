@@ -64,7 +64,7 @@ request_schema!(MailBootstrapRequest => zod::object([
     ("fingerprint", zod::string().min(16).max(128)),
     ("algorithm", zod::string().min(1).max(32)),
     ("createdAt", zod::string().min(1).max(64)),
-    ("vaultVersion", zod::number().int().min(1).max(10)),
+    ("vaultVersion", zod::number().int().min(3).max(3)),
     ("encryptedVaultB64", zod::string().min(1).max(500_000)),
     ("kdf", zod::string().min(1).max(32)),
     ("kdfParams", kdf_params()),
@@ -73,7 +73,7 @@ request_schema!(MailBootstrapRequest => zod::object([
 ]).strict());
 
 request_schema!(MailVaultBackupRequest => zod::object([
-    ("vaultVersion", zod::number().int().min(1).max(10)),
+    ("vaultVersion", zod::number().int().min(3).max(3)),
     ("encryptedVaultB64", zod::string().min(1).max(500_000)),
     ("kdf", zod::string().min(1).max(32)),
     ("kdfParams", kdf_params()),
@@ -86,7 +86,7 @@ request_schema!(MailKeyRotationRequest => zod::object([
     ("publicKeyArmored", zod::string().min(1).max(policy::PUBLIC_KEY_MAX_CHARS)),
     ("fingerprint", zod::string().min(16).max(128)),
     ("createdAt", zod::string().min(1).max(64)),
-    ("vaultVersion", zod::number().int().min(2).max(10)),
+    ("vaultVersion", zod::number().int().min(3).max(3)),
     ("encryptedVaultB64", zod::string().min(1).max(500_000)),
     ("kdf", zod::string().min(1).max(32)),
     ("kdfParams", kdf_params()),

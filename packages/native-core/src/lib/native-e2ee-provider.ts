@@ -4,7 +4,6 @@ import {
   getAccountKeyVersion,
   accountKeyRingCovers,
   AccountKeyRecoveryError,
-  isUnchangedLegacyEnvelope,
   LOCAL_DEVICE_WRAP_ALGORITHM,
   LOCAL_DEVICE_PUBLIC_KEY,
   encryptEventContentRequest,
@@ -399,7 +398,6 @@ export async function migratePasswordAccountKeys(
     opened.blindIndexKey,
     password,
   );
-  let keepLegacy = false;
   assertCurrent(isCurrent);
   await calendarApiService
     .migrateAccountKeys(
@@ -412,26 +410,12 @@ export async function migratePasswordAccountKeys(
     )
     .catch(async (error: unknown) => {
       assertCurrent(isCurrent);
-      if (
-        typeof error === "object" &&
-        error !== null &&
-        "statusCode" in error &&
-        error.statusCode === 404
-      ) {
-        keepLegacy = true;
-        return;
-      }
       const latest = await fetchE2eeBootstrap(apiBaseUrl);
       assertCurrent(isCurrent);
-      if (isUnchangedLegacyEnvelope(envelope, latest?.passwordEnvelope)) {
-        keepLegacy = true;
-        return;
-      }
       if (!latest?.passwordEnvelope || latest.passwordEnvelope.keyVersion < 2)
         throw error;
     });
   assertCurrent(isCurrent);
-  if (keepLegacy) return { ...opened, envelope };
   const latest = await fetchE2eeBootstrap(apiBaseUrl);
   if (!latest?.passwordEnvelope || latest.passwordEnvelope.keyVersion < 2) {
     throw new Error("Encryption migration was not confirmed.");

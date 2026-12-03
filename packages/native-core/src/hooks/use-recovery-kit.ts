@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createRecoveryKit } from "@workspace/calendar-client";
 import { recoveryKitQueryOptions } from "@workspace/calendar-client/account-query-options";
 import { recoveryKitQueryKey } from "@workspace/calendar-core";
-import { accountApiService, calendarApiService } from "../lib/api";
+import { accountApiService } from "../lib/api";
 import { getActiveE2eeSession } from "../lib/e2ee-session";
 import { useAuth } from "../providers/AuthProvider";
 import { useE2ee } from "../providers/E2eeProvider";
@@ -27,8 +27,6 @@ export function useRecoveryKit() {
       if (!session || session.userId !== userId)
         throw new Error("Your encrypted data is not unlocked on this device.");
       const isCurrent = () => getActiveE2eeSession() === session;
-      const writerStatus =
-        await calendarApiService.getEncryptionMigrationStatus({ isCurrent });
       const key = await runWithAccountKey((accountKey, e2ee, blindIndexKey) =>
         createRecoveryKit({
           api: accountApiService,
@@ -36,7 +34,6 @@ export function useRecoveryKit() {
           keys: { accountKey, blindIndexKey },
           email: user?.email ?? "",
           currentPassword,
-          writerStatus,
           isCurrent,
         }),
       );

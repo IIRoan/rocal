@@ -5,9 +5,8 @@ import { bytesToBase64Url } from "../e2ee-module";
 import { hkdfSha256 } from "../hkdf";
 import { formatRecoveryKey, parseRecoveryKey } from "../recovery-kit";
 import { nodeCrypto, testE2eeModule as e2ee } from "./envelope-fixtures";
-import legacyKit from "./recovery-key-v1.json";
 
-const SECRET = Uint8Array.from({ length: 16 }, (_, i) => i * 7);
+const SECRET = Uint8Array.from({ length: 32 }, (_, i) => i * 7);
 
 async function sessionKeys() {
   return {
@@ -26,28 +25,10 @@ describe("recovery kit", () => {
     expect(await e2ee.parseRecoveryKey(recoveryKey)).toEqual(secret);
   });
 
-  it("opens a frozen legacy kit and both generations of its account keys", async () => {
-    expect(legacyKit.syntheticOnly).toBe(true);
-    const secret = await e2ee.parseRecoveryKey(legacyKit.recoveryKey);
-    if (!secret) throw new Error("Legacy recovery fixture did not parse");
-    expect(secret).toHaveLength(16);
-    expect(await e2ee.deriveRecoveryAuthKey(secret)).toBe(legacyKit.authKey);
-    const opened = await e2ee.unwrapRecoveryEnvelope(
-      secret,
-      legacyKit.envelope,
-    );
-    await expect(
-      e2ee.decryptJsonPayload(opened.accountKey, {
-        ...legacyKit.oldContent,
-        algorithm: "AES-GCM",
-      }),
-    ).resolves.toBe("synthetic historical recovery content");
-    await expect(
-      e2ee.decryptJsonPayload(opened.accountKey, {
-        ...legacyKit.newContent,
-        algorithm: "AES-GCM",
-      }),
-    ).resolves.toBe("synthetic current recovery content");
+  it("rejects the removed 128-bit recovery format", async () => {
+    expect(
+      await e2ee.parseRecoveryKey("003G-W58W-4CN3-2E1Z-8S6N-8PV2-D5T2-90W7"),
+    ).toBeNull();
   });
 
   it("refuses unknown versions, removed prefixes and noncanonical padding", async () => {
@@ -67,7 +48,7 @@ describe("recovery kit", () => {
     ).toBeNull();
   });
 
-  it.each([0, 15, 17, 31, 33])(
+  it.each([0, 15, 16, 17, 31, 33])(
     "refuses a %i-byte recovery secret",
     async (length) => {
       const secret = new Uint8Array(length);
@@ -115,10 +96,12 @@ describe("recovery kit", () => {
       e2ee.unwrapRecoveryEnvelope(SECRET, { ...envelope, keyVersion: 1 }),
     ).rejects.toThrow();
   });
-  it("formats eight groups of four and parses its own output", async () => {
+  it("formats the SR2 prefix and parses its own output", async () => {
     const key = await formatRecoveryKey(nodeCrypto, SECRET);
 
-    expect(key).toMatch(/^([0-9A-HJKMNP-TV-Z]{4}-){7}[0-9A-HJKMNP-TV-Z]{4}$/);
+    expect(key).toMatch(
+      /^SR2-(?:[0-9A-HJKMNP-TV-Z]{4}-){14}[0-9A-HJKMNP-TV-Z]{2}$/,
+    );
     expect(await parseRecoveryKey(nodeCrypto, key)).toEqual(SECRET);
     expect(
       await parseRecoveryKey(
@@ -131,7 +114,7 @@ describe("recovery kit", () => {
   it("reads I and L as 1 and O as 0", async () => {
     const key = await formatRecoveryKey(
       nodeCrypto,
-      Uint8Array.from({ length: 16 }, () => 0x42),
+      Uint8Array.from({ length: 32 }, () => 0x42),
     );
     const ambiguous = key.replace(/1/g, "l").replace(/0/g, "O");
 
@@ -197,7 +180,7 @@ describe("recovery kit", () => {
     const wrapRaw = await hkdfSha256(
       nodeCrypto,
       new Uint8Array(SECRET),
-      "solace/recovery-wrap/v1",
+      "solace/recovery-wrap/v2",
     );
     const wrapKey = await nodeCrypto.subtle.importKey(
       "raw",
@@ -224,15 +207,15 @@ describe("recovery kit", () => {
     ).rejects.toThrow();
   });
 
-  it("derives an rk1 auth key that is not the wrapping key", async () => {
+  it("derives an rk2 auth key that is not the wrapping key", async () => {
     const authKey = await e2ee.deriveRecoveryAuthKey(SECRET);
     const wrapRaw = await hkdfSha256(
       nodeCrypto,
       new Uint8Array(SECRET),
-      "solace/recovery-wrap/v1",
+      "solace/recovery-wrap/v2",
     );
 
-    expect(authKey).toMatch(/^rk1:[A-Za-z0-9_-]{43}$/);
+    expect(authKey).toMatch(/^rk2:[A-Za-z0-9_-]{43}$/);
     expect(authKey).not.toContain(bytesToBase64Url(wrapRaw));
     expect(await e2ee.deriveRecoveryAuthKey(SECRET)).toBe(authKey);
     await expect(

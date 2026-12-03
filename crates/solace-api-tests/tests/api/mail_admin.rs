@@ -62,6 +62,7 @@ async fn owner(app: &TestApp) -> TestUser {
     let mut agent = app.anonymous();
     agent.set_cookie(&app.session_cookie(), value);
     TestUser {
+        db: app.db.clone(),
         agent,
         id: OWNER_ID.into(),
         email,

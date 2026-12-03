@@ -1,7 +1,7 @@
 import type { CryptoProvider } from "./crypto-provider";
 import { hkdfSha256 } from "./hkdf";
 import {
-  recoverySecretVersion,
+  assertRecoverySecret,
   formatRecoveryKey,
   generateRecoverySecret,
   parseRecoveryKey,
@@ -50,9 +50,9 @@ const AUTH_KEY_PREFIX = "solace-ak1:";
 const AUTH_KEY_SALT_PREFIX = "solace-auth-key-v1:";
 const AUTH_KEY_ITERATIONS = 600000;
 /** Fixed on the client, so a server cannot steer the wrapping key onto the auth key it receives. */
-const RECOVERY_WRAP_INFO = "solace/recovery-wrap/v1";
-const RECOVERY_AUTH_INFO = "solace/recovery-auth/v1";
-const RECOVERY_AUTH_KEY_PREFIX = "rk1:";
+const RECOVERY_WRAP_INFO = CRYPTO_POLICY.recovery.wrapInfo;
+const RECOVERY_AUTH_INFO = CRYPTO_POLICY.recovery.authInfo;
+const RECOVERY_AUTH_KEY_PREFIX = CRYPTO_POLICY.recovery.authKeyPrefix;
 
 // ---------------------------------------------------------------------------
 // Payload types
@@ -334,9 +334,7 @@ export interface E2eeModule {
   /** What clients send instead of the password: unlike the envelope's random salt, this one is the email, so the server never sees the password or the envelope key. */
   deriveAuthKey(password: string, email: string): Promise<string>;
   /** A fresh recovery secret and the formatted key the user saves. */
-  generateRecoveryKey(
-    version?: 1 | 2,
-  ): Promise<{ secret: Uint8Array; recoveryKey: string }>;
+  generateRecoveryKey(): Promise<{ secret: Uint8Array; recoveryKey: string }>;
   /** The secret of a typed recovery key, or null on a typo. */
   parseRecoveryKey(value: string): Promise<Uint8Array | null>;
   /** What proves the recovery key to the server; a different HKDF output than the wrapping key, so the server cannot open the envelope. */
@@ -683,9 +681,8 @@ export function createE2eeModule(
     secret: Uint8Array,
     info: string,
   ): Promise<Uint8Array<ArrayBuffer>> {
-    const version = recoverySecretVersion(secret);
-    const domain = version === 1 ? info : info.replace(/\/v1$/, "/v2");
-    return hkdfSha256(crypto, new Uint8Array(secret), domain);
+    assertRecoverySecret(secret);
+    return hkdfSha256(crypto, new Uint8Array(secret), info);
   }
 
   async function deriveRecoveryWrappingKey(
@@ -730,11 +727,11 @@ export function createE2eeModule(
     );
   }
 
-  async function generateRecoveryKey(version: 1 | 2 = 2): Promise<{
+  async function generateRecoveryKey(): Promise<{
     secret: Uint8Array;
     recoveryKey: string;
   }> {
-    const secret = generateRecoverySecret(crypto, version);
+    const secret = generateRecoverySecret(crypto);
     return { secret, recoveryKey: await formatRecoveryKey(crypto, secret) };
   }
 

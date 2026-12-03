@@ -58,12 +58,10 @@ export function encryptForRecipients(payload: MailRecipientEncryptionInput) {
   if (!signingKey) {
     throw new Error("Mail vault is not loaded on this device.");
   }
+  if (!hasPostQuantumMailSignatures(signingKey))
+    throw new Error("Upgrade your mail encryption before sending.");
   return encryptMailForRecipients(
-    {
-      ...payload,
-      requirePostQuantum:
-        hasPostQuantumMailSignatures(signingKey) || payload.requirePostQuantum,
-    },
+    { ...payload, requirePostQuantum: true },
     {
       signingKey,
       isCurrent: () => generation === vaultGeneration,
@@ -78,6 +76,8 @@ export function signDetached(payload: { data: string }) {
   if (!signingKey) {
     throw new Error("Mail vault is not loaded on this device.");
   }
+  if (!hasPostQuantumMailSignatures(signingKey))
+    throw new Error("Upgrade your mail encryption before signing.");
   return signMailDetached(
     payload,
     { signingKey, isCurrent: () => generation === vaultGeneration },

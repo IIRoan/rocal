@@ -1,11 +1,5 @@
+import { registerAccountKeyRing } from "@workspace/e2ee";
 import { bootstrapMailboxForAccount } from "./account-bootstrap";
-
-const mockMigrationStatus = jest.fn();
-jest.mock("@workspace/native-core/lib/api", () => ({
-  calendarApiService: {
-    getEncryptionMigrationStatus: () => mockMigrationStatus(),
-  },
-}));
 
 jest.mock("@workspace/logger", () => ({
   createLogger: () => ({
@@ -49,6 +43,7 @@ jest.mock("@workspace/native-core/lib/e2ee-session", () => ({
 const mockGenerateKey = jest.fn();
 const mockReadKey = jest.fn();
 jest.mock("openpgp", () => ({
+  enums: { publicKey: { mlKem768X25519: 35, mlDsa65Ed25519: 30 } },
   generateKey: (...args: unknown[]) => mockGenerateKey(...args),
   readKey: (...args: unknown[]) => mockReadKey(...args),
 }));
@@ -56,8 +51,9 @@ jest.mock("openpgp", () => ({
 describe("bootstrapMailboxForAccount", () => {
   beforeEach(() => {
     jest.resetAllMocks();
-    mockMigrationStatus.mockResolvedValue({ postQuantumWritersEnabled: false });
+
     mockSession = { userId: "user-1", accountKey: {} };
+    registerAccountKeyRing(mockSession.accountKey as CryptoKey, []);
     mockWrapVaultSecret.mockImplementation(
       async (secret: string) => `wrapped:${secret}`,
     );
@@ -126,7 +122,7 @@ describe("bootstrapMailboxForAccount", () => {
         fingerprint: "ABCD1234",
         encryptedVaultB64: "vault-b64",
         wrappedSecret: "wrapped:sealed-secret",
-        wrapAlgorithm: "e2ee-account-key-v1",
+        wrapAlgorithm: "e2ee-account-key-v2",
       }),
     );
   });
@@ -155,6 +151,7 @@ describe("bootstrapMailboxForAccount", () => {
     ).rejects.toThrow("encryption keys");
 
     mockSession = { userId: "user-1", accountKey: {} };
+    registerAccountKeyRing(mockSession.accountKey as CryptoKey, []);
     mockCreateEncryptedMailVault.mockImplementationOnce(async () => {
       mockSession = { userId: "user-2", accountKey: {} };
       return {

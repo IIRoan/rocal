@@ -71,6 +71,14 @@ fn main() -> Result<(), Box<dyn Error>> {
             })?;
         source.push_str(&format!("pub const {name}: {rust_type} = {value};\n"));
     }
+    let prefix = policy
+        .pointer("/recovery/authKeyPrefix")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| io::Error::other("Missing recovery auth-key prefix"))?;
+    source.push_str(&format!(
+        "pub const RECOVERY_AUTH_KEY_PREFIX: &str = {};\n",
+        serde_json::to_string(prefix)?
+    ));
     fs::write(
         PathBuf::from(env::var("OUT_DIR")?).join("crypto_policy.rs"),
         source,

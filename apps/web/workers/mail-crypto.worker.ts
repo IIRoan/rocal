@@ -1,6 +1,5 @@
 import {
   inspectMailPublicKey,
-  MAIL_PGP_KEY_GENERATION_PROFILE,
   readSenderPublicKeys,
 } from "@workspace/calendar-core/mail-pgp-key-inspection";
 import * as openpgp from "openpgp";
@@ -28,7 +27,6 @@ import {
   generatePostQuantumMailKey,
   mailVerificationKeys,
   rekeyMailKeys,
-  supportsPostQuantumMailKeys,
   supportsPostQuantumMailSignatures,
 } from "@workspace/calendar-core/mail-key-rotation";
 
@@ -45,24 +43,12 @@ async function handleGenerateKeyPair(payload: {
   name: string;
   email: string;
   privateKeyPassphrase: string;
-  postQuantum?: boolean;
-  postQuantumSignatures?: boolean;
 }) {
   const userIDs = [{ name: payload.name, email: payload.email }];
-  const { privateKey, publicKey } = payload.postQuantum
-    ? await generatePostQuantumMailKey(
-        {
-          userIDs,
-          passphrase: payload.privateKeyPassphrase,
-          postQuantumSignatures: payload.postQuantumSignatures,
-        },
-        openpgp,
-      )
-    : await openpgp.generateKey({
-        ...MAIL_PGP_KEY_GENERATION_PROFILE,
-        userIDs,
-        passphrase: payload.privateKeyPassphrase,
-      });
+  const { privateKey, publicKey } = await generatePostQuantumMailKey(
+    { userIDs, passphrase: payload.privateKeyPassphrase },
+    openpgp,
+  );
 
   const fingerprint = (await openpgp.readKey({ armoredKey: publicKey }))
     .getFingerprint()
@@ -230,7 +216,6 @@ type MailCryptoWorkerRequest =
       payload: Parameters<typeof signDetached>[0];
     }
   | { requestId: number; type: "CLEAR_ACTIVE_VAULT" }
-  | { requestId: number; type: "SUPPORTS_PQ_MAIL_KEYS" }
   | { requestId: number; type: "SUPPORTS_PQ_MAIL_SIGNATURES" }
   | {
       requestId: number;
@@ -277,9 +262,6 @@ self.onmessage = async (event: MessageEvent<MailCryptoWorkerRequest>) => {
         break;
       case "CLEAR_ACTIVE_VAULT":
         result = clearActiveMailVault();
-        break;
-      case "SUPPORTS_PQ_MAIL_KEYS":
-        result = supportsPostQuantumMailKeys(openpgp);
         break;
       case "SUPPORTS_PQ_MAIL_SIGNATURES":
         result = supportsPostQuantumMailSignatures(openpgp);

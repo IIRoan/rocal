@@ -80,23 +80,18 @@ function fakeServer() {
 }
 
 describe("account recovery", () => {
-  it.each([false, undefined, true])(
-    "gates new recovery writers on the deployment capability %s",
-    async (enabled) => {
-      const server = fakeServer();
-      const recoveryKey = await createRecoveryKit({
-        api: server.api,
-        e2ee,
-        keys: await sessionKeys(),
-        email: EMAIL,
-        currentPassword: PASSWORD,
-        writerStatus: { postQuantumWritersEnabled: enabled },
-      });
-      const secret = await e2ee.parseRecoveryKey(recoveryKey);
-      expect(secret?.length).toBe(enabled === true ? 32 : 16);
-      expect(recoveryKey.startsWith("SR2-")).toBe(enabled === true);
-    },
-  );
+  it("always creates the current 256-bit recovery format without a deployment capability", async () => {
+    const server = fakeServer();
+    const recoveryKey = await createRecoveryKit({
+      api: server.api,
+      e2ee,
+      keys: await sessionKeys(),
+      email: EMAIL,
+      currentPassword: PASSWORD,
+    });
+    expect(await e2ee.parseRecoveryKey(recoveryKey)).toHaveLength(32);
+    expect(recoveryKey.startsWith("SR2-")).toBe(true);
+  });
 
   it("does not upload a kit after its encryption session ends", async () => {
     const server = fakeServer();
@@ -116,7 +111,7 @@ describe("account recovery", () => {
         keys: await sessionKeys(),
         email: EMAIL,
         currentPassword: PASSWORD,
-        writerStatus: { postQuantumWritersEnabled: true },
+
         isCurrent: () => active,
       }),
     ).rejects.toThrow("Encryption session changed");
@@ -127,7 +122,6 @@ describe("account recovery", () => {
     const server = fakeServer();
     const keys = await sessionKeys();
     const recoveryKey = await createRecoveryKit({
-      writerStatus: { postQuantumWritersEnabled: true },
       api: server.api,
       e2ee,
       keys,
@@ -153,7 +147,7 @@ describe("account recovery", () => {
     expect(complete.newPassword).toBe(
       await e2ee.deriveAuthKey(NEW_PASSWORD, EMAIL),
     );
-    expect(complete.recoveryAuthKey).toMatch(/^rk1:/);
+    expect(complete.recoveryAuthKey).toMatch(/^rk2:/);
     expect(complete.removePasskeys).toBe(true);
     const reopened = await e2ee.unwrapPasswordEnvelope(
       NEW_PASSWORD,

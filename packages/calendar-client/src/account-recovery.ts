@@ -52,7 +52,6 @@ export async function createRecoveryKit(input: {
   keys: { accountKey: CryptoKey; blindIndexKey: CryptoKey };
   email: string;
   currentPassword: string;
-  writerStatus: { postQuantumWritersEnabled?: boolean };
   isCurrent?: () => boolean;
 }): Promise<string> {
   const assertCurrent = () => {
@@ -62,10 +61,7 @@ export async function createRecoveryKit(input: {
       );
   };
   assertCurrent();
-  const formatVersion =
-    input.writerStatus.postQuantumWritersEnabled === true ? 2 : 1;
-  const { secret, recoveryKey } =
-    await input.e2ee.generateRecoveryKey(formatVersion);
+  const { secret, recoveryKey } = await input.e2ee.generateRecoveryKey();
   const [envelope, recoveryAuthKey, currentPassword] = await Promise.all([
     input.e2ee.createRecoveryEnvelope(
       input.keys.accountKey,

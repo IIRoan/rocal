@@ -37,8 +37,6 @@ pub struct EncryptionMigrationStatus {
     pub mail_key_version: i32,
     pub mail_required: bool,
     pub migrated: bool,
-    /// Whether this deployment has enabled coordinated PQ-signing and 256-bit recovery-kit writers.
-    pub post_quantum_writers_enabled: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -274,7 +272,7 @@ pub struct RecoveryKitStatus {
 pub struct RecoveryKitRequest {
     /// The auth key the client derived from the current password.
     pub current_password: String,
-    /// `rk1:` and the base64url HKDF output of the recovery key.
+    /// `rk2:` and the base64url HKDF output of the recovery key.
     pub recovery_auth_key: String,
     pub wrapped_account_key: String,
     pub wrapped_search_key: String,

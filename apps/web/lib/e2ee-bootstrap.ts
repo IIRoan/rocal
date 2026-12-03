@@ -2,7 +2,6 @@ import {
   lockWithoutDeviceKeys,
   accountKeyRingCovers,
   AccountKeyRecoveryError,
-  isUnchangedLegacyEnvelope,
   getAccountKeyVersion,
   registerAccountKeyRing,
   LOCAL_DEVICE_WRAP_ALGORITHM,
@@ -372,12 +371,10 @@ async function activateFromPasswordEnvelope(
     { unwrapPasswordEnvelope },
     password,
     envelope,
-  ).catch(
-    (error: unknown) => {
-      log.info("Password did not unlock the E2EE envelope", { userId, error });
-      return null;
-    },
-  );
+  ).catch((error: unknown) => {
+    log.info("Password did not unlock the E2EE envelope", { userId, error });
+    return null;
+  });
   if (!isBootstrapCurrent(userId, generation))
     return createAttempt(false, bootstrap);
   if (!keys) {
@@ -418,19 +415,10 @@ async function activateFromPasswordEnvelope(
       )
       .catch(async (error: unknown) => {
         if (!isBootstrapCurrent(userId, generation)) throw error;
-        if (
-          typeof error === "object" &&
-          error !== null &&
-          "statusCode" in error &&
-          error.statusCode === 404
-        )
-          return envelope;
         const latest = await e2eeApiService.getBootstrap({
           isCurrent: () => isBootstrapCurrent(userId, generation),
         });
         if (!isBootstrapCurrent(userId, generation)) throw error;
-        if (isUnchangedLegacyEnvelope(envelope, latest.passwordEnvelope))
-          return envelope;
         if (!latest.passwordEnvelope || latest.passwordEnvelope.keyVersion < 2)
           throw error;
         return latest.passwordEnvelope;
@@ -757,7 +745,8 @@ export async function unlockWithSignInPassword(
       opened &&
       shouldUpgradePasswordEnvelope({
         envelope: unlocked.bootstrap?.passwordEnvelope ?? envelope,
-        deviceEnvelopeSalt: unlocked.bootstrap?.passwordEnvelope?.kdfSalt ?? envelope.kdfSalt,
+        deviceEnvelopeSalt:
+          unlocked.bootstrap?.passwordEnvelope?.kdfSalt ?? envelope.kdfSalt,
       })
     ) {
       await rewrapWithSignInPassword(userId, password);

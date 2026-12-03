@@ -21,10 +21,10 @@ use crate::error::AppError;
 use crate::instant;
 use crate::state::AppState;
 
-const AUTH_KEY_PREFIX: &str = "rk1:";
+const AUTH_KEY_PREFIX: &str = crate::crypto_policy::RECOVERY_AUTH_KEY_PREFIX;
 const AUTH_KEY_CHARS: usize = 43;
 
-/// `rk1:` and 32 base64url bytes, as `deriveRecoveryAuthKey` in `@workspace/e2ee` writes it.
+/// `rk2:` and 32 base64url bytes, as `deriveRecoveryAuthKey` in `@workspace/e2ee` writes it.
 fn is_auth_key(value: &str) -> bool {
     value.strip_prefix(AUTH_KEY_PREFIX).is_some_and(|key| {
         key.len() == AUTH_KEY_CHARS
@@ -35,14 +35,21 @@ fn is_auth_key(value: &str) -> bool {
 }
 
 fn auth_key_hash(value: &str) -> String {
-    hex::encode(Sha256::digest(value.as_bytes()))
+    format!(
+        "{AUTH_KEY_PREFIX}{}",
+        hex::encode(Sha256::digest(value.as_bytes()))
+    )
 }
 
 /// Constant time, and an absent kit still costs a comparison, so the answer never says which part was wrong.
 fn kit_matches(kit: Option<&user_recovery_kit::Model>, presented: &str) -> bool {
-    let expected = kit.map_or_else(|| "0".repeat(64), |kit| kit.auth_key_hash.clone());
+    let current = kit.filter(|kit| kit.auth_key_hash.starts_with(AUTH_KEY_PREFIX));
+    let expected = current.map_or_else(
+        || format!("{AUTH_KEY_PREFIX}{}", "0".repeat(64)),
+        |kit| kit.auth_key_hash.clone(),
+    );
     let matches: bool = expected.as_bytes().ct_eq(presented.as_bytes()).into();
-    matches && kit.is_some()
+    matches && current.is_some()
 }
 
 async fn kit<C: ConnectionTrait>(
@@ -64,7 +71,9 @@ pub(super) async fn has_legacy_kit<C: ConnectionTrait>(
 }
 
 fn status_of(kit: Option<&user_recovery_kit::Model>, generation: i32) -> RecoveryKitStatus {
-    let requires_renewal = kit.is_some_and(|kit| kit.key_version != generation);
+    let requires_renewal = kit.is_some_and(|kit| {
+        kit.key_version != generation || !kit.auth_key_hash.starts_with(AUTH_KEY_PREFIX)
+    });
     RecoveryKitStatus {
         exists: kit.is_some() && !requires_renewal,
         requires_renewal: requires_renewal.then_some(true),
@@ -364,12 +373,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_rk1_shape_counts_as_a_recovery_auth_key() {
-        let key = format!("rk1:{}", "A".repeat(43));
+    fn only_the_rk2_shape_counts_as_a_recovery_auth_key() {
+        let key = format!("rk2:{}", "A".repeat(43));
         assert!(is_auth_key(&key));
-        assert!(!is_auth_key(&format!("rk1:{}", "A".repeat(42))));
+        assert!(!is_auth_key(&format!("rk2:{}", "A".repeat(42))));
         assert!(!is_auth_key(&format!("ak1:{}", "A".repeat(43))));
-        assert!(!is_auth_key(&format!("rk1:{}+", "A".repeat(42))));
+        assert!(!is_auth_key(&format!("rk1:{}", "A".repeat(43))));
+        assert!(!is_auth_key(&format!("rk2:{}+", "A".repeat(42))));
     }
 
     #[test]
@@ -377,13 +387,13 @@ mod tests {
         assert!(!kit_matches(None, &"0".repeat(64)));
         let kit = user_recovery_kit::Model {
             user_id: "u".into(),
-            auth_key_hash: auth_key_hash("rk1:x"),
+            auth_key_hash: auth_key_hash("rk2:x"),
             wrapped_account_key: String::new(),
             wrapped_search_key: String::new(),
             key_version: 1,
             created_at: instant::now(),
         };
-        assert!(kit_matches(Some(&kit), &auth_key_hash("rk1:x")));
-        assert!(!kit_matches(Some(&kit), &auth_key_hash("rk1:y")));
+        assert!(kit_matches(Some(&kit), &auth_key_hash("rk2:x")));
+        assert!(!kit_matches(Some(&kit), &auth_key_hash("rk2:y")));
     }
 }

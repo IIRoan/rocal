@@ -35,24 +35,6 @@ export async function accountKeyRingCovers(
   return true;
 }
 
-/** A failed migration may keep the original keys only after a fresh read confirms the envelope is unchanged. */
-export function isUnchangedLegacyEnvelope(
-  expected: PasswordEnvelopeInput,
-  latest: PasswordEnvelopeInput | null | undefined,
-): boolean {
-  return (
-    expected.keyVersion === 1 &&
-    latest?.keyVersion === 1 &&
-    expected.kdfAlgorithm === latest.kdfAlgorithm &&
-    (expected.kdfMemoryKiB ?? null) === (latest.kdfMemoryKiB ?? null) &&
-    (expected.kdfParallelism ?? null) === (latest.kdfParallelism ?? null) &&
-    expected.kdfSalt === latest.kdfSalt &&
-    expected.kdfIterations === latest.kdfIterations &&
-    expected.wrappedAccountKey === latest.wrappedAccountKey &&
-    expected.wrappedSearchKey === latest.wrappedSearchKey
-  );
-}
-
 /** Opens an envelope with the password the server just accepted; only a version 1 envelope may hold it trimmed, as earlier web clients wrapped it. */
 export async function unwrapSignInPasswordEnvelope(
   e2ee: Pick<E2eeModule, "unwrapPasswordEnvelope">,

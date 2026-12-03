@@ -1,12 +1,23 @@
 {
   "version": 1,
-  "aesGcm": { "keyBits": 256, "ivBytes": 12, "tagBits": 128 },
-  "hmac": { "keyBits": 256, "hash": "SHA-256" },
+  "aesGcm": {
+    "keyBits": 256,
+    "ivBytes": 12,
+    "tagBits": 128
+  },
+  "hmac": {
+    "keyBits": 256,
+    "hash": "SHA-256"
+  },
   "notification": {
     "wireVersion": "v1",
     "keyInfo": "solace/notification-key/v1"
   },
-  "argon2id": { "memoryKiB": 65536, "passes": 3, "parallelism": 4 },
+  "argon2id": {
+    "memoryKiB": 65536,
+    "passes": 3,
+    "parallelism": 4
+  },
   "passwordEnvelope": {
     "saltBytes": 16,
     "pbkdf2MinIterations": 100000,
@@ -35,8 +46,11 @@
     "version": 2,
     "prefix": "SR2",
     "secretBytes": 32,
-    "legacySecretBytes": 16,
-    "checksumBytes": 4
+    "checksumBytes": 4,
+    "authKeyPrefix": "rk2:",
+    "wrapInfo": "solace/recovery-wrap/v2",
+    "authInfo": "solace/recovery-auth/v2",
+    "checksumInfo": "solace/recovery-checksum/v2"
   },
   "openPgp": {
     "maxPublicKeyChars": 131072,

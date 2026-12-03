@@ -61,9 +61,8 @@ const pending: Schema<"EncryptionMigrationStatus"> = {
   mailKeyVersion: 1,
   mailRequired: true,
   migrated: false,
-  postQuantumWritersEnabled: false,
 };
-const complete = { ...pending, mailKeyVersion: 2, migrated: true };
+const complete = { ...pending, mailKeyVersion: 3, migrated: true };
 const status = jest.mocked(calendarApiService.getEncryptionMigrationStatus);
 const read = jest.mocked(httpClient.get);
 const submit = jest.mocked(httpClient.post);
@@ -98,32 +97,33 @@ async function session(upgraded = true) {
   return { crypto, accountKey, oldRoot };
 }
 
-it.each([2, 3])(
-  "resumes an interrupted v%i background migration without making another key or marking it complete early",
-  async (targetVersion) => {
+it.each([1, 2])(
+  "upgrades a v%i vault directly to v3 and resumes only its current activation",
+  async (storedVersion) => {
+    const targetVersion = 3;
     const { crypto, oldRoot, accountKey } = await session();
     const sealed = await createEncryptedMailVault(
-      fixture.expectedVault,
+      { ...fixture.expectedVault, vaultVersion: storedVersion },
       fixture.passphrase,
       { memoryKiB: 8192, iterations: 1, parallelism: 1 },
     );
     let stored: Schema<"MailVaultBackup"> = {
       ...sealed,
       email: fixture.expectedVault.email,
-      vaultVersion: 1,
+      vaultVersion: storedVersion,
       wrappedSecret: JSON.stringify(
         await crypto.encryptJsonPayload(
-          oldRoot,
+          storedVersion >= 2 ? accountKey : oldRoot,
           { secret: fixture.passphrase },
           "mail-vault-secret",
         ),
       ),
-      wrapAlgorithm: "e2ee-account-key-v1",
+      wrapAlgorithm:
+        storedVersion >= 2 ? "e2ee-account-key-v2" : "e2ee-account-key-v1",
     };
     let activated = false;
     status.mockImplementation(async () => ({
       ...(activated ? { ...complete, mailKeyVersion: targetVersion } : pending),
-      postQuantumWritersEnabled: targetVersion >= 3,
     }));
     read.mockImplementation(async () => stored);
     const requests: Schema<"MailKeyRotationRequest">[] = [];

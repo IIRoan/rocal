@@ -8,13 +8,6 @@ export const MAIL_PQ_VAULT_VERSION = 2;
 /** Version 3 adds ML-DSA-65+Ed25519 signatures without changing the account-root generation. */
 export const MAIL_PQ_SIGNED_VAULT_VERSION = 3;
 
-export function targetMailVaultVersion(status: {
-  postQuantumWritersEnabled?: boolean;
-}): 2 | 3 {
-  return status.postQuantumWritersEnabled === true
-    ? MAIL_PQ_SIGNED_VAULT_VERSION
-    : MAIL_PQ_VAULT_VERSION;
-}
 /** A version 2 vault secret is sealed under the version 2 account key, never the account key it replaced. */
 export const MAIL_PQ_VAULT_WRAP_ALGORITHM = "e2ee-account-key-v2";
 /** RFC 9980 ML-KEM-768+X25519, the same codepoint in every OpenPGP implementation. */
@@ -170,21 +163,16 @@ export function mailKeyRotationStep(input: {
   directoryFingerprint?: string | null;
   accountKeyVersion: number;
   canGenerate: boolean;
-  targetVaultVersion?: 2 | 3;
 }): "rotate" | "resume" | null {
   if (input.accountKeyVersion < 2) return null;
   if (
-    input.vault.vaultVersion >= MAIL_PQ_VAULT_VERSION &&
+    input.vault.vaultVersion >= MAIL_PQ_SIGNED_VAULT_VERSION &&
     input.directoryFingerprint &&
     input.directoryFingerprint.toUpperCase() !==
       input.vault.publicKeyFingerprint.toUpperCase()
   )
     return "resume";
-  if (
-    input.vault.vaultVersion >=
-    (input.targetVaultVersion ?? MAIL_PQ_VAULT_VERSION)
-  )
-    return null;
+  if (input.vault.vaultVersion >= MAIL_PQ_SIGNED_VAULT_VERSION) return null;
   return input.canGenerate ? "rotate" : null;
 }
 
@@ -194,11 +182,6 @@ type MailKeyGenerator = {
     options: never,
   ) => Promise<{ privateKey: string; publicKey: string }>;
 };
-
-/** An Ed25519 primary with one ML-KEM-768+X25519 encryption subkey, which OpenPGP.js calls "pqc" upstream and in its PQ releases. */
-const POST_QUANTUM_KEY_PROFILE = {
-  type: "curve25519",
-} as const;
 
 /** RFC 9980 §7.1: the key prefers AES-256 (9) with OCB (2) and advertises SEIPDv2, which mail sealed to it alone then uses. */
 const POST_QUANTUM_KEY_CONFIG = {
@@ -212,29 +195,24 @@ export async function generatePostQuantumMailKey(
   input: {
     userIDs: { name: string; email: string }[];
     passphrase: string;
-    postQuantumSignatures?: boolean;
   },
   provider: MailKeyGenerator,
 ): Promise<{ privateKey: string; publicKey: string }> {
   if (!supportsPostQuantumMailKeys(provider))
     throw new Error("This OpenPGP build cannot create post-quantum mail keys.");
-  if (
-    input.postQuantumSignatures &&
-    !supportsPostQuantumMailSignatures(provider)
-  )
+  if (!supportsPostQuantumMailSignatures(provider))
     throw new Error(
       "This OpenPGP build cannot create post-quantum mail signatures.",
     );
   const options = {
-    ...POST_QUANTUM_KEY_PROFILE,
-    ...(input.postQuantumSignatures ? { type: "pqc" } : {}),
+    type: "pqc",
     // OpenPGP mutates subkey options, including passphrases, so every generation needs its own descriptor.
     subkeys: [{ type: "pqc" }],
     userIDs: input.userIDs,
     passphrase: input.passphrase,
     config: {
       ...POST_QUANTUM_KEY_CONFIG,
-      ...(input.postQuantumSignatures ? { v6Keys: true } : {}),
+      v6Keys: true,
     },
     format: "armored",
   };
@@ -251,7 +229,6 @@ export async function rekeyMailKeys<
     passphrase: string;
     newPassphrase: string;
     userIDs: { name: string; email: string }[];
-    postQuantumSignatures?: boolean;
   },
   provider: MailKeyGenerator & {
     readPrivateKey: (input: { armoredKey: string }) => Promise<Key>;
@@ -300,7 +277,6 @@ export async function rekeyMailKeys<
     {
       userIDs: input.userIDs,
       passphrase: input.newPassphrase,
-      postQuantumSignatures: input.postQuantumSignatures,
     },
     provider,
   );
@@ -315,7 +291,7 @@ export async function rekeyMailKeys<
     created = await created.signAllUsers([key]).catch(() => created);
   if (!isPostQuantumMailKey(created))
     throw new Error("The new mail key is not post-quantum.");
-  if (input.postQuantumSignatures && !hasPostQuantumMailSignatures(created))
+  if (!hasPostQuantumMailSignatures(created))
     throw new Error("The new mail key cannot produce post-quantum signatures.");
   return {
     publicKeyArmored: created.toPublic().armor(),
@@ -330,6 +306,11 @@ export function mailKeyRotationRequest(
   stored: StoredMailVault,
   expectedEncryptedVaultB64: string,
 ): MailKeyRotationRequest {
+  if (
+    vault.vaultVersion !== MAIL_PQ_SIGNED_VAULT_VERSION ||
+    stored.vaultVersion !== MAIL_PQ_SIGNED_VAULT_VERSION
+  )
+    throw new Error("Upgrade the mail vault before activating its key.");
   if (!stored.wrappedSecret)
     throw new Error("The rotated mail vault has no sealed secret.");
   return {
@@ -351,7 +332,6 @@ export async function rotateMailVaultKey<
   Vault extends RotatableMailVault,
 >(input: {
   opened: OpenedMailVault<Vault>;
-  targetVaultVersion?: 2 | 3;
   isCurrent: () => boolean;
   generateSecret: () => string;
   sealSecret: (secret: string) => Promise<string | null>;
@@ -359,7 +339,6 @@ export async function rotateMailVaultKey<
     vault: Vault;
     passphrase: string;
     newPassphrase: string;
-    postQuantumSignatures?: boolean;
   }) => Promise<RekeyedMailKeys>;
   seal: (vault: Vault, passphrase: string) => Promise<SealedMailVault>;
   submit: (request: MailKeyRotationRequest) => Promise<unknown>;
@@ -368,7 +347,7 @@ export async function rotateMailVaultKey<
     if (!input.isCurrent()) throw new Error("Mail encryption session changed.");
   };
   const { opened } = input;
-  const vaultVersion = input.targetVaultVersion ?? MAIL_PQ_VAULT_VERSION;
+  const vaultVersion = MAIL_PQ_SIGNED_VAULT_VERSION;
   if (vaultVersion < opened.vault.vaultVersion)
     throw new Error("Mail encryption cannot downgrade its key generation.");
   assertCurrent();
@@ -381,9 +360,6 @@ export async function rotateMailVaultKey<
     vault: opened.vault,
     passphrase: opened.passphrase,
     newPassphrase: secret,
-    ...(vaultVersion >= MAIL_PQ_SIGNED_VAULT_VERSION
-      ? { postQuantumSignatures: true }
-      : {}),
   });
   assertCurrent();
   const vault: Vault = {

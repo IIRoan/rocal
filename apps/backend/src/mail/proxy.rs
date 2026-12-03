@@ -867,6 +867,8 @@ pub(super) mod tests {
             .oneshot(
                 HttpRequest::post("/api/mail/jmap/jmap/upload/acct-1/")
                     .header(header::COOKIE, cookie)
+                    .header("x-solace-encryption-version", "2")
+                    .header("x-solace-account-key-version", "2")
                     .header(header::CONTENT_TYPE, "application/octet-stream")
                     .header(header::CONTENT_LENGTH, size)
                     .body(Body::from(vec![7u8; size]))

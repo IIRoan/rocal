@@ -323,7 +323,7 @@ async fn a_migrated_account_can_unregister_push_without_unlocked_keys() {
         .execute(&app.db)
         .await
         .unwrap();
-    ok(owner.put("/api/push/devices", json!({"token":token,"platform":"ios","bundleId":"onl.solace.mail","environment":"sandbox"})).await.expect_status(409));
+    ok(owner.agent.send(Method::PUT, "/api/push/devices", Some(json!({"token":token,"platform":"ios","bundleId":"onl.solace.mail","environment":"sandbox"})), &[]).await.expect_status(409));
     ok(owner
         .agent
         .send(

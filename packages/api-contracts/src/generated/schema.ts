@@ -1761,8 +1761,6 @@ export interface components {
             mailKeyVersion: number;
             mailRequired: boolean;
             migrated: boolean;
-            /** @description Whether this deployment has enabled coordinated PQ-signing and 256-bit recovery-kit writers. */
-            postQuantumWritersEnabled: boolean;
         };
         /** @description What the caller's account still stores in an older form, which the client re-seals in the background after unlock. */
         EncryptionUpgrades: {
@@ -2558,7 +2556,7 @@ export interface components {
             currentPassword: string;
             /** Format: int32 */
             keyVersion?: number;
-            /** @description `rk1:` and the base64url HKDF output of the recovery key. */
+            /** @description `rk2:` and the base64url HKDF output of the recovery key. */
             recoveryAuthKey: string;
             wrappedAccountKey: string;
             wrappedSearchKey: string;
