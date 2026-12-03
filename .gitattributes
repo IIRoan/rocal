@@ -5,5 +5,15 @@ apps/backend/tests/fixtures/ics/** -text
 packages/api-contracts/openapi.json linguist-generated
 packages/api-contracts/src/generated/** linguist-generated
 apps/backend/src/db/entities/** linguist-generated
+# Formats a platform dictates; GitHub's language bar counts only TypeScript and Rust.
+*.css -linguist-detectable
+*.html -linguist-detectable
+*.lua -linguist-detectable
+*.sieve -linguist-detectable
+*.swift -linguist-detectable
+Dockerfile* -linguist-detectable
+# Shell that images without Node or Bun run, and the presets @expo/fingerprint reads only as JavaScript.
+apps/stalwart/**/*.sh -linguist-detectable
+apps/native-*/fingerprint.config.js -linguist-detectable
 # Patch context preserves tabs and otherwise empty lines.
 apps/stalwart/*.patch -whitespace

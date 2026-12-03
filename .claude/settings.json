@@ -8,7 +8,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"$CLAUDE_PROJECT_DIR/.claude/hooks/react-doctor.sh\""
+            "command": "bun \"$CLAUDE_PROJECT_DIR/scripts/react-doctor-hook.ts\""
           }
         ]
       }
