@@ -21,7 +21,8 @@ test("send encrypted mail to self, then receive and decrypt it", async ({ page }
 
   const row = page.getByRole("main").getByRole("button", { name: /Playwright message/ }).first();
   await expect(async () => {
-    await page.getByRole("button", { name: "Refresh" }).click();
+    await page.getByRole("button", { name: "Filter and actions" }).click();
+    await page.getByRole("menuitem", { name: "Refresh" }).click();
     await expect(row).toBeVisible({ timeout: 5_000 });
   }).toPass({ timeout: 60_000 });
   for (const colorScheme of ["light", "dark"] as const) {

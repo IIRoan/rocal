@@ -1,7 +1,7 @@
 import { playAfterPaint } from "@workspace/ui/lib/motion";
 
 /** The desktop list column; the reader takes the rest of the row beside it. */
-export const MAIL_LIST_NARROW_WIDTH_CLASS = "w-[clamp(300px,32cqw,420px)]";
+export const MAIL_LIST_WIDTH_CLASS = "w-[clamp(320px,24vw,362px)]";
 
 export const MAIL_READER_CONTENT_FADE_KEYFRAMES: Keyframe[] = [{ opacity: 0 }, { opacity: 1 }];
 

@@ -369,12 +369,14 @@ export function SheetSearchField({
   placeholder = "Search",
   accessibilityLabel,
   inputRef,
+  testID,
 }: {
   value: string;
   onChangeText: (value: string) => void;
   placeholder?: string;
   accessibilityLabel: string;
   inputRef?: Ref<TextInputInstance>;
+  testID?: string;
 }) {
   const { skin, styles } = useSheetListStyles();
   return (
@@ -382,6 +384,7 @@ export function SheetSearchField({
       <Feather name="search" size={16} color={skin.textTertiary} />
       <BottomSheetTextInput
         ref={inputRef}
+        testID={testID}
         value={value}
         onChangeText={onChangeText}
         placeholder={placeholder}

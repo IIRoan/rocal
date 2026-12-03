@@ -2777,7 +2777,7 @@ export function useMailApp() {
 
   const handleReorderMailboxes = async (reordered: JmapMailbox[]) => {
     if (!activeMailbox) return;
-    // Stamp each mailbox with its new sortOrder so the sidebar sort stays stable
+    // Stamp each mailbox with its new sortOrder so the mailbox order stays stable
     const withOrder = reordered.map((m, i) => ({ ...m, sortOrder: i }));
     setActiveMailbox((cur) => (cur ? { ...cur, mailboxes: withOrder } : cur));
     const updates = withOrder.map((m) => ({

@@ -3,7 +3,7 @@
 import { runInNewContext } from "node:vm";
 import React, { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { nativeMailLightTheme } from "@workspace/design-tokens";
+import { nativeMailDarkTheme, nativeMailLightTheme } from "@workspace/design-tokens";
 import { HtmlEmailView } from "./HtmlEmailView";
 
 type MockWebViewProps = {
@@ -70,6 +70,7 @@ describe("HtmlEmailView", () => {
         <HtmlEmailView
           html={EMAIL_HTML}
           isDark={false}
+          appIsDark={false}
           theme={nativeMailLightTheme}
           onLinkPress={onLinkPress}
         />,
@@ -87,6 +88,7 @@ describe("HtmlEmailView", () => {
         <HtmlEmailView
           html={EMAIL_HTML}
           isDark={false}
+          appIsDark={false}
           theme={nativeMailLightTheme}
           blockRemoteImages={false}
           onLinkPress={onLinkPress}
@@ -98,9 +100,23 @@ describe("HtmlEmailView", () => {
     expect(mockWebViewHtml).toMatch(/img-src[^;"]*https:/);
   });
 
+  it("lays a mail kept light on a light sheet of the dark page", () => {
+    const render = (isDark: boolean) =>
+      act(() =>
+        root.render(
+          <HtmlEmailView html={EMAIL_HTML} isDark={isDark} appIsDark theme={nativeMailDarkTheme} onLinkPress={onLinkPress} />,
+        ),
+      );
+
+    render(false);
+    expect(mockWebViewHtml).toContain(`background:${nativeMailDarkTheme.colors.foreground}`);
+    render(true);
+    expect(mockWebViewHtml).toContain(`background:${nativeMailDarkTheme.colors.popover}`);
+  });
+
   it("fits wide mail after Android lays out the WebView and restores it when it fits", () => {
     act(() => root.render(
-      <HtmlEmailView html={EMAIL_HTML} isDark={false} theme={nativeMailLightTheme} onLinkPress={onLinkPress} />,
+      <HtmlEmailView html={EMAIL_HTML} isDark={false} appIsDark={false} theme={nativeMailLightTheme} onLinkPress={onLinkPress} />,
     ));
     if (!mockWebViewProps) throw new Error("WebView not rendered");
     const document = window.document.implementation.createHTMLDocument();
@@ -123,7 +139,7 @@ describe("HtmlEmailView", () => {
   it("hands tapped links to the host and ignores malformed messages", () => {
     act(() =>
       root.render(
-        <HtmlEmailView html={EMAIL_HTML} isDark={false} theme={nativeMailLightTheme} onLinkPress={onLinkPress} />,
+        <HtmlEmailView html={EMAIL_HTML} isDark={false} appIsDark={false} theme={nativeMailLightTheme} onLinkPress={onLinkPress} />,
       ),
     );
     const props = mockWebViewProps;

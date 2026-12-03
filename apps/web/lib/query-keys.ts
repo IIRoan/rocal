@@ -13,6 +13,8 @@ export const webQueryKeys = {
   eventTrash: () => EVENT_TRASH_QUERY_KEY,
   eventDetail: (eventId: string | null) =>
     ["events", "detail", eventId] as const,
+  /** Under "events" so every event change refreshes it. */
+  upcomingEvents: (userId: string | null) => ["events", "upcoming", userId] as const,
   unifiedSearchCalendarCorpus: () => ["unified-search", "calendar-corpus"] as const,
   unifiedSearchMailCorpus: () => ["unified-search", "mail-corpus"] as const,
 } as const;

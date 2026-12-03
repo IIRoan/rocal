@@ -45,26 +45,18 @@ jest.mock("../../components/event-editor/event-editor-body", () => ({
 }));
 
 jest.mock("../../components/event-editor/event-editor-footer", () => ({
-  EventEditorFooter: ({
-    handleEventDelete,
-    onCancelEdit,
-    onClose,
-  }: {
-    handleEventDelete: () => void;
-    onCancelEdit?: () => void;
-    onClose?: () => void;
-  }) => (
-    <div data-testid="event-editor-footer">
-      <button type="button" onClick={handleEventDelete}>
-        Delete
-      </button>
-      <button type="button" onClick={onClose}>
-        Cancel
-      </button>
-      <button type="button" onClick={onCancelEdit}>
-        Cancel edit
-      </button>
-    </div>
+  EventEditorFooter: ({ onCancel }: { onCancel: () => void }) => (
+    <button type="button" onClick={onCancel}>
+      Cancel
+    </button>
+  ),
+}));
+
+jest.mock("../../components/event-editor/event-editor-read-header", () => ({
+  EventEditorReadHeader: ({ onDelete }: { onDelete: () => void }) => (
+    <button type="button" onClick={onDelete}>
+      Delete
+    </button>
   ),
 }));
 
@@ -86,7 +78,7 @@ jest.mock("../../components/event-editor/event-confirm-dialog", () => ({
 }));
 
 jest.mock("../../components/event-editor/event-editor-header", () => ({
-  EventEditorDesktopHeader: ({ dialogTitle }: { dialogTitle: string }) => (
+  EventEditorFormHeader: ({ dialogTitle }: { dialogTitle: string }) => (
     <div data-testid="event-editor-header">{dialogTitle}</div>
   ),
 }));
@@ -121,14 +113,6 @@ jest.mock("@workspace/logger", () => ({
 
 jest.mock("@workspace/ui/components/calendar", () => ({
   EncryptionStatusBadge: () => <div data-testid="encryption-status-badge" />,
-}));
-
-jest.mock("@workspace/ui/components/ui/dialog", () => ({
-  Dialog: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  DialogContent: ({ children }: { children: React.ReactNode }) => (
-    <div data-testid="dialog-content">{children}</div>
-  ),
-  DialogTitle: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));
 
 jest.mock("@workspace/ui/components/ui/drawer", () => ({
@@ -174,12 +158,6 @@ jest.mock("@workspace/ui/components/ui/drawer", () => ({
   DrawerTitle: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   DrawerClose: ({ children }: { children: React.ReactNode }) => (
     <button type="button">{children}</button>
-  ),
-}));
-
-jest.mock("@workspace/ui/components/ui/visually-hidden", () => ({
-  VisuallyHidden: ({ children }: { children: React.ReactNode }) => (
-    <>{children}</>
   ),
 }));
 
@@ -531,7 +509,7 @@ describe("EventEditor", () => {
     expect(body().dataset.title).toBe("Lunch");
 
     await act(async () => {
-      findButton("Cancel edit").click();
+      findButton("Cancel").click();
     });
     expect(findButton("Discard changes")).toBeDefined();
 

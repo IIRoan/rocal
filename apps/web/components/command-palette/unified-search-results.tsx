@@ -3,7 +3,7 @@
 import { useLayoutEffect, useRef } from "react";
 import { format } from "date-fns";
 import { CalendarIcon, Loader2, Mail, MapPin, Paperclip } from "lucide-react";
-import { isBodyOnlyMatch, type UnifiedSearchResult } from "@workspace/calendar-core";
+import { isBodyOnlyMatch, messageHasVisibleAttachments, type UnifiedSearchResult } from "@workspace/calendar-core";
 import { cn } from "@workspace/ui/lib/utils";
 import { MOTION_EASING, slideFadeIn } from "@workspace/ui/lib/motion";
 import { usePrefersReducedMotion } from "@workspace/ui/hooks";
@@ -43,7 +43,7 @@ function encryptionLabel(result: Result) {
 function searchResultDetails(result: Result) {
   return {
     hasAttachment:
-      result.source === "mail" && (result.message.attachments?.length ?? 0) > 0,
+      result.source === "mail" && messageHasVisibleAttachments(result.message),
     hasLocation:
       result.source === "calendar" && Boolean(result.event.location),
     subtext:

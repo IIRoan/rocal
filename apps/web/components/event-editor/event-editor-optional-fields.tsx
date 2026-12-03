@@ -4,11 +4,14 @@ import { Input } from "@workspace/ui/components/ui/input";
 import { Textarea } from "@workspace/ui/components/ui/textarea";
 import { cn } from "@workspace/ui/lib/utils";
 import { AlignLeft, Bell, MapPin, Users, X } from "lucide-react";
-import type { EventParticipantInput, RecentContactEntry } from "@workspace/calendar-core";
+import {
+  formatParticipantStatus,
+  type EventParticipantInput,
+  type RecentContactEntry,
+} from "@workspace/calendar-core";
 
 import { RecipientSuggestInput } from "../mail/recipient-suggest-input";
 import { SolaceAvatar } from "../solace-avatar";
-import { formatParticipantStatus } from "./event-editor-participant-utils";
 import { EventEditorRow } from "./event-editor-row";
 import { fieldClass } from "./event-editor-styles";
 import { ParticipantsInviteInfo } from "./participants-invite-info";

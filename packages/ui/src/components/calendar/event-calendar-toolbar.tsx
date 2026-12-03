@@ -1,29 +1,21 @@
 import type { ReactNode } from "react";
-import {
-  AlignJustify,
-  ChevronRightIcon,
-  Columns3,
-  LayoutGrid,
-  Square,
-  List as ListIcon,
-} from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, Search } from "lucide-react";
 
 import { AppLoadingState } from "../ui/app-loading-state";
 import { Button } from "../ui/button";
-import { Separator } from "../ui/separator";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger,
+} from "../ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
 import { cn } from "../../lib/utils";
-import { CalendarViewTitle } from "./calendar-view-title";
+import { CALENDAR_VIEW_OPTIONS } from "./calendar-view-options";
+import { getCalendarViewTitle } from "./calendar-view-title";
 import type { CalendarView } from "./types";
 import { CALENDAR_VIEW_SHORTCUTS } from "./use-calendar-view-shortcuts";
-
-const VIEW_OPTIONS = [
-  { value: "month", label: "Month", icon: LayoutGrid },
-  { value: "week", label: "Week", icon: Columns3 },
-  { value: "3day", label: "3 Days", icon: Columns3 },
-  { value: "day", label: "Day", icon: Square },
-  { value: "agenda", label: "Agenda", icon: AlignJustify },
-] as const;
 
 function ShortcutTooltip({
   children,
@@ -45,6 +37,8 @@ function ShortcutTooltip({
   );
 }
 
+const ICON_BUTTON_CLASS = "size-[38px] shrink-0 rounded-[10px] text-foreground/85";
+
 export function EventCalendarToolbar({
   currentDate,
   eventsLoading,
@@ -53,7 +47,7 @@ export function EventCalendarToolbar({
   onPrefetchNext,
   onPrefetchPrevious,
   onPrevious,
-  onSidebarToggle,
+  onSearch,
   onToday,
   onViewChange,
   showShortcuts = true,
@@ -68,7 +62,7 @@ export function EventCalendarToolbar({
   onPrefetchNext?: () => void;
   onPrefetchPrevious?: () => void;
   onPrevious: () => void;
-  onSidebarToggle?: () => void;
+  onSearch?: () => void;
   onToday: () => void;
   onViewChange: (view: CalendarView) => void;
   showShortcuts?: boolean;
@@ -76,83 +70,88 @@ export function EventCalendarToolbar({
   view: CalendarView;
   weekStartDay: number;
 }) {
+  const viewLabel = CALENDAR_VIEW_OPTIONS.find(({ value }) => value === view)?.label;
+
   return (
-    <div className="z-50 h-[var(--calendar-toolbar-height)] sm:h-[var(--calendar-toolbar-height-sm)] bg-background flex items-center justify-between gap-2 px-2 sm:px-4 shrink-0">
-      <div className="flex items-center gap-1.5 min-w-0">
-        {onSidebarToggle && (
+    <div className="@container z-50 shrink-0 bg-card">
+      <div className="flex h-[70px] items-center gap-1 px-5 @max-2xl:px-3">
+        <ShortcutTooltip label="Previous" shortcut={showShortcuts ? "K" : null}>
           <Button
             variant="ghost"
             size="icon"
-            className="peer size-7 text-muted-foreground/80 hover:text-foreground/80 hover:bg-transparent! sm:-ms-1.5"
-            onClick={onSidebarToggle}
+            className={ICON_BUTTON_CLASS}
+            onClick={onPrevious}
+            onMouseEnter={onPrefetchPrevious}
+            aria-label="Previous"
+            disabled={loading}
           >
-            <ListIcon size={16} />
-            <span className="sr-only">Toggle sidebar</span>
+            <ChevronLeft className="size-5" aria-hidden="true" />
           </Button>
-        )}
-        <h2 className="min-w-0 truncate font-semibold text-base sm:text-xl">
-          <CalendarViewTitle
-            currentDate={currentDate}
-            view={view}
-            weekStartDay={weekStartDay}
-            timezone={timezone}
-          />
+        </ShortcutTooltip>
+        <ShortcutTooltip label="Next" shortcut={showShortcuts ? "J" : null}>
+          <Button
+            variant="ghost"
+            size="icon"
+            className={ICON_BUTTON_CLASS}
+            onClick={onNext}
+            onMouseEnter={onPrefetchNext}
+            aria-label="Next"
+            disabled={loading}
+          >
+            <ChevronRight className="size-5" aria-hidden="true" />
+          </Button>
+        </ShortcutTooltip>
+        <h2 className="ml-2 min-w-0 truncate text-[21px] leading-7 font-semibold tabular-nums @max-2xl:text-base">
+          {getCalendarViewTitle({ currentDate, timezone, view, weekStartDay })}
         </h2>
         {eventsLoading && (
           <AppLoadingState
             variant="inline-icon"
             size="sm"
-            className="shrink-0"
+            className="ml-2 shrink-0"
           />
         )}
         <output className="sr-only">
           {eventsLoading ? "Loading events…" : ""}
         </output>
-      </div>
-      <div className="flex items-center gap-2">
-        <div className="inline-flex items-center rounded-md border border-border/60 bg-background shadow-xs overflow-hidden">
-          <ShortcutTooltip label="Previous" shortcut={showShortcuts ? "K" : null}>
+        <div className="flex-1" />
+        {onSearch ? (
+          <ShortcutTooltip label="Search" shortcut={showShortcuts ? "/" : null}>
             <Button
               variant="ghost"
               size="icon"
-              className="size-7 rounded-none text-muted-foreground/70 hover:text-foreground hover:bg-hover/60 -scale-x-[1]"
-              onClick={onPrevious}
-              onMouseEnter={onPrefetchPrevious}
-              aria-label="Previous"
-              disabled={loading}
+              className={cn(ICON_BUTTON_CLASS, "mr-2 @max-2xl:mr-0")}
+              onClick={onSearch}
+              aria-label="Search"
             >
-              <ChevronRightIcon size={16} aria-hidden="true" />
+              <Search className="size-[19px]" aria-hidden="true" />
             </Button>
           </ShortcutTooltip>
-          <Separator orientation="vertical" className="h-4" />
-          <ShortcutTooltip label="Today" shortcut={showShortcuts ? "N" : null}>
+        ) : null}
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
             <Button
               variant="ghost"
-              size="sm"
-              onClick={onToday}
               disabled={loading}
-              className="h-7 px-3 rounded-none text-xs font-medium hover:bg-hover/60"
+              aria-label={`View, ${viewLabel}`}
+              className="hidden h-[38px] shrink-0 gap-1 rounded-[10px] px-2.5 text-[13px] font-medium @max-[640px]:flex"
             >
-              Today
+              {viewLabel}
+              <ChevronDown aria-hidden className="size-4 text-muted-foreground" />
             </Button>
-          </ShortcutTooltip>
-          <Separator orientation="vertical" className="h-4" />
-          <ShortcutTooltip label="Next" shortcut={showShortcuts ? "J" : null}>
-            <Button
-              variant="ghost"
-              size="icon"
-              className="size-7 rounded-none text-muted-foreground/70 hover:text-foreground hover:bg-hover/60"
-              onClick={onNext}
-              onMouseEnter={onPrefetchNext}
-              aria-label="Next"
-              disabled={loading}
-            >
-              <ChevronRightIcon size={16} aria-hidden="true" />
-            </Button>
-          </ShortcutTooltip>
-        </div>
-        <div className="inline-flex items-center rounded-md border border-border/60 bg-background shadow-xs p-0.5 gap-0.5">
-          {VIEW_OPTIONS.map(({ value, label, icon: Icon }) => {
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuRadioGroup value={view}>
+              {CALENDAR_VIEW_OPTIONS.map(({ value, label }) => (
+                <DropdownMenuRadioItem key={value} value={value} onSelect={() => onViewChange(value)}>
+                  {label}
+                </DropdownMenuRadioItem>
+              ))}
+            </DropdownMenuRadioGroup>
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <div className="flex shrink-0 gap-0.5 @max-[640px]:hidden">
+          {CALENDAR_VIEW_OPTIONS.map(({ value, label }) => {
             const active = view === value;
             return (
               <ShortcutTooltip
@@ -163,24 +162,33 @@ export function EventCalendarToolbar({
                 <button
                   type="button"
                   aria-pressed={active}
-                  aria-label={label}
                   disabled={loading}
                   onClick={() => onViewChange(value)}
                   className={cn(
-                    "inline-flex items-center justify-center h-6 w-7 rounded-sm",
-                    "text-muted-foreground/70 hover:text-foreground hover:bg-hover/60",
-                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                    "disabled:opacity-50 disabled:pointer-events-none",
-                    active &&
-                      "bg-accent text-accent-foreground hover:bg-accent hover:text-accent-foreground shadow-sm",
+                    "flex h-9 cursor-pointer items-center rounded-[10px] px-[13px] text-[14.5px] font-medium whitespace-nowrap transition-colors duration-150 @max-3xl:px-2 @max-3xl:text-[13px]",
+                    "outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    "disabled:pointer-events-none disabled:opacity-50",
+                    active
+                      ? "bg-muted text-foreground"
+                      : "text-foreground/80 hover:bg-hover/60 hover:text-foreground",
                   )}
                 >
-                  <Icon size={14} aria-hidden="true" />
+                  {label}
                 </button>
               </ShortcutTooltip>
             );
           })}
         </div>
+        <ShortcutTooltip label="Today" shortcut={showShortcuts ? "N" : null}>
+          <Button
+            variant="ghost"
+            onClick={onToday}
+            disabled={loading}
+            className="ml-2 h-[38px] rounded-[10px] bg-muted px-[15px] text-[14.5px] font-medium hover:bg-muted/70 @max-3xl:ml-1 @max-3xl:px-2.5 @max-3xl:text-[13px]"
+          >
+            Today
+          </Button>
+        </ShortcutTooltip>
       </div>
     </div>
   );

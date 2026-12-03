@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Loader2 } from "lucide-react";
 import { MOTION_EASING, moveFrom, moveTo, playAfterPaint, slideFadeIn } from "@workspace/ui/lib/motion";
 import { cn } from "@workspace/ui/lib/utils";
@@ -36,8 +36,64 @@ export function useMailReaderDrawer(openKey: string | null, ready: boolean) {
   };
 }
 
+const SHEET_DRAG_START_PX = 6;
+const SHEET_DRAG_CLOSE_PX = 110;
+
+/** Lets the phone sheet follow a finger on its handle; letting go far enough down closes it, else it settles back. */
+function useSheetDrag(
+  layerRef: RefObject<HTMLDivElement | null>,
+  enabled: boolean,
+  onClose: () => void,
+) {
+  const close = useEffectEvent(() => onClose());
+  useEffect(() => {
+    const layer = layerRef.current;
+    if (!layer || !enabled) return;
+    let startY: number | null = null;
+    let offset = 0;
+    const onDown = (event: PointerEvent) => {
+      if (!(event.target instanceof Element) || !event.target.closest("[data-sheet-handle]")) return;
+      startY = event.clientY;
+      offset = 0;
+    };
+    const onMove = (event: PointerEvent) => {
+      if (startY === null) return;
+      const distance = Math.max(0, event.clientY - startY);
+      if (offset === 0 && distance < SHEET_DRAG_START_PX) return;
+      if (offset === 0) layer.setPointerCapture(event.pointerId);
+      offset = distance;
+      layer.style.translate = `0 ${distance}px`;
+    };
+    const onEnd = () => {
+      startY = null;
+      if (offset === 0) return;
+      const released = offset;
+      offset = 0;
+      // The exit slide adds to this offset, so the sheet leaves from under the finger.
+      if (released > SHEET_DRAG_CLOSE_PX) {
+        close();
+        return;
+      }
+      layer.style.translate = "";
+      moveFrom(layer, { y: released }, { duration: 200, easing: MOTION_EASING.soft });
+    };
+    layer.addEventListener("pointerdown", onDown);
+    layer.addEventListener("pointermove", onMove);
+    layer.addEventListener("pointerup", onEnd);
+    layer.addEventListener("pointercancel", onEnd);
+    return () => {
+      layer.removeEventListener("pointerdown", onDown);
+      layer.removeEventListener("pointermove", onMove);
+      layer.removeEventListener("pointerup", onEnd);
+      layer.removeEventListener("pointercancel", onEnd);
+    };
+  }, [enabled, layerRef]);
+}
+
 /** One conversation's surface: hidden until revealed, sliding in when `slideIn`; without children it keeps its last frame, inert. */
 export function MailReaderLayer({
+  sheet,
+  onClose,
   revealed,
   slideIn,
   leaving,
@@ -45,6 +101,9 @@ export function MailReaderLayer({
   onLeft,
   children,
 }: {
+  /** On phones the conversation rises over the list as a sheet instead of sliding in beside it. */
+  sheet: boolean;
+  onClose: () => void;
   revealed: boolean;
   slideIn: boolean;
   leaving: boolean;
@@ -57,13 +116,17 @@ export function MailReaderLayer({
   const [heldChildren, setHeldChildren] = useState(children);
   if (children !== undefined && children !== heldChildren) setHeldChildren(children);
   const shouldSlideIn = useEffectEvent(() => slideIn);
+  const offscreen = useEffectEvent((layer: HTMLElement) =>
+    sheet ? { y: layer.offsetHeight } : { x: layer.offsetWidth },
+  );
   const entered = useEffectEvent(() => onEntered());
   const left = useEffectEvent(() => onLeft());
+  useSheetDrag(layerRef, sheet && revealed && !leaving, onClose);
 
   useLayoutEffect(() => {
     const layer = layerRef.current;
     if (!layer || !revealed || !shouldSlideIn()) return;
-    const enter = moveFrom(layer, { x: layer.offsetWidth }, {
+    const enter = moveFrom(layer, offscreen(layer), {
       duration: MAIL_READER_DRAWER_MS,
       easing: MOTION_EASING.reveal,
     });
@@ -82,7 +145,7 @@ export function MailReaderLayer({
   useLayoutEffect(() => {
     const layer = layerRef.current;
     if (!layer || !leaving) return;
-    const exit = moveTo(layer, { x: layer.offsetWidth }, {
+    const exit = moveTo(layer, offscreen(layer), {
       duration: MAIL_READER_DRAWER_MS,
       easing: MOTION_EASING.reveal,
     });
@@ -105,7 +168,13 @@ export function MailReaderLayer({
       ref={layerRef}
       data-mail-reader-content=""
       inert={!revealed || leaving || children === undefined}
-      className={cn("absolute inset-0 flex flex-col bg-[var(--bg-l2-solid)]", !revealed && "invisible")}
+      className={cn(
+        "absolute flex flex-col overflow-hidden bg-card",
+        sheet
+          ? "pointer-events-auto inset-x-0 top-[calc(12px+env(safe-area-inset-top))] bottom-0 rounded-t-[30px]"
+          : "inset-0",
+        !revealed && "invisible",
+      )}
     >
       {children ?? heldChildren}
     </div>
@@ -125,7 +194,7 @@ export function MailReaderPending() {
     <div
       ref={rootRef}
       role="status"
-      className="absolute top-3 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-full border border-[var(--border-secondary)] bg-[var(--bg-l3-solid)] py-1 pr-3 pl-2 text-xs text-[var(--text-secondary)]"
+      className="absolute top-3 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-full border border-[var(--border-secondary)] bg-[var(--bg-l3-solid)] py-1.5 pr-3.5 pl-2.5 text-[13px] text-[var(--text-secondary)]"
     >
       <Loader2 aria-hidden className="size-3.5 animate-spin text-[var(--icon-tertiary)]" />
       Loading conversation

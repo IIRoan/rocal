@@ -1,9 +1,8 @@
-import { containsArmoredPgpMessage, stripHtmlTags } from "@workspace/calendar-core";
+import { containsArmoredPgpMessage, splitHtmlQuote, splitPlaintextQuote, stripHtmlTags } from "@workspace/calendar-core";
 import {
   classifyMessageEncryption,
   extractMessageBodies,
 } from "@/lib/mail/message-security";
-import { splitPlaintextQuote, splitHtmlQuote } from "@/lib/mail/quoted-text";
 import type { JmapEmailMessage } from "@/lib/mail/types";
 
 export const ENCRYPTED_MAIL_PREVIEW_PLACEHOLDER = "Encrypted message";

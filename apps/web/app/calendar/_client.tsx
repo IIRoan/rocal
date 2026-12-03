@@ -10,20 +10,19 @@ import {
 import { useSmoothRouter } from "@/hooks/use-smooth-router";
 import {
   FORCE_LOADING_DESIGN_PREVIEW,
-  SidebarInset,
-  SidebarProvider,
   DashboardSkeleton,
   MobileCalendarSkeleton,
   PageLoadingOverlay,
 } from "@workspace/ui/components/ui";
 import { MobileCalendarWrapper } from "@workspace/ui/components";
-import { AppSidebar } from "@workspace/ui/components/layout";
 import { CommandPalette } from "@/components/command-palette";
 import { CommandPaletteProvider } from "@/components/command-palette-context";
 import {
   CalendarDataProvider,
   useSharedCalendarData,
 } from "@/components/calendar-data-provider";
+import { CalendarColumn, CalendarHeader } from "@/components/calendar-column";
+import { CalendarEventPanel } from "@/components/calendar-event-panel";
 import { CalendarProviderWrapper } from "@/components/calendar-provider-wrapper";
 import { CalendarWithData } from "@/components/calendar-with-data";
 import {
@@ -35,7 +34,6 @@ import { useCommandPalette } from "@/hooks/use-command-palette";
 import { useCommandPalette as useCommandPaletteContext } from "@/components/command-palette-context";
 import { useCalendarContext } from "@workspace/ui/components/calendar";
 import { useCalendarPresentation } from "@/hooks/use-calendar-presentation";
-import { useDashboardUserActions } from "@/hooks/use-dashboard-user-actions";
 import { useSettings } from "@/hooks/use-settings";
 import { useUserTimeFormat } from "@/hooks/use-user-time-format";
 import { useRecurringMovePrompt } from "@/hooks/use-recurring-move-prompt";
@@ -44,7 +42,6 @@ import { RiftboundCalendarSync } from "@/components/riftbound-calendar-sync";
 import { useFeedSyncWhileOpen } from "@/hooks/use-subscriptions";
 import { calendarApiService } from "@/lib/calendar-api-service";
 import { CALENDAR_HOME_PATH } from "@/lib/app-routes";
-import { resolveAvatarUrl } from "@/lib/profile-picture";
 import { readCalendarLinkSearchParams } from "./calendar-link-params";
 import {
   createContext,
@@ -58,7 +55,7 @@ import {
 } from "react";
 import { useIsMobile } from "@workspace/ui/hooks";
 import { useCalendarUrlSync } from "@/hooks/use-calendar-url-sync";
-import { MobileAppSwitcher } from "@/components/mobile-app-switcher";
+import { NextMailCard } from "@/components/workspace/next-mail-card";
 
 const log = createLogger("calendar");
 
@@ -153,62 +150,13 @@ function CalendarSearchParamHandlers() {
   return null;
 }
 
-function SidebarWithContext() {
-  const { data: session } = useSession();
-  const {
-    openCalendarManagement,
-    openPalette,
-    openSearchPalette,
-    openEventEditor,
-  } = useCommandPaletteContext();
-  const { settings } = useSettings();
-  const calendarData = useSharedCalendarData();
-  const { handleLogout, openNewEventEditor } = useDashboardUserActions({
-    defaultCalendarId: settings?.defaultCalendarId,
-    fallbackCalendarId: calendarData.calendars?.[0]?.id,
-    defaultEventDuration: settings?.defaultEventDuration,
-    openEventEditor,
-  });
-
-  return (
-    <AppSidebar
-      user={{
-        name: session?.user.name || "Unknown User",
-        email: session?.user.email || "",
-        avatar: resolveAvatarUrl(session?.user.image),
-      }}
-      onLogout={handleLogout}
-      onOpenSettings={openPalette}
-      onOpenCalendarManagement={openCalendarManagement}
-      onOpenSearch={openSearchPalette}
-      onCreateEvent={openNewEventEditor}
-      getCachedEventsForRange={calendarData.getCachedEventsForRange}
-      prefetchRange={calendarData.prefetchRange}
-      weekStartDay={settings?.weekStartDay}
-      timezone={settings?.timezone}
-    />
-  );
-}
-
 function MobileLayoutContent() {
-  const { data: session } = useSession();
-  const {
-    openCalendarManagement,
-    openEventEditor,
-    openPalette,
-    openSearchPalette,
-  } =
+  const { openCalendarManagement, openEventEditor, openSearchPalette } =
     useCommandPaletteContext();
   const { isCalendarVisible, currentDate, currentView } = useCalendarContext();
   const { settings, loading: settingsLoading } = useSettings();
   const timeFormat = useUserTimeFormat();
   const calendarData = useSharedCalendarData();
-  const { handleLogout, openNewEventEditor } = useDashboardUserActions({
-    defaultCalendarId: settings?.defaultCalendarId,
-    fallbackCalendarId: calendarData.calendars?.[0]?.id,
-    defaultEventDuration: settings?.defaultEventDuration,
-    openEventEditor,
-  });
   const {
     defaultCalendarId,
     initialView,
@@ -247,20 +195,10 @@ function MobileLayoutContent() {
   return (
     <>
       <MobileCalendarWrapper
-        user={{
-          name: session?.user.name || "Unknown User",
-          email: session?.user.email || "",
-          avatar: resolveAvatarUrl(session?.user.image),
-        }}
-        onLogout={handleLogout}
-        onOpenSettings={() => {
-          log.debug("onOpenSettings called - using openPalette");
-          openPalette();
-        }}
+        header={<CalendarHeader className="h-[60px] px-4" />}
+        footer={<NextMailCard className="bg-muted" />}
         onOpenCalendarManagement={openCalendarManagement}
         onOpenSearch={openSearchPalette}
-        onOpenAddEvent={openNewEventEditor}
-        appSwitcher={<MobileAppSwitcher activeApp="calendar" />}
         initialView={initialView}
         events={transformedEvents}
         categories={calendarData.categories}
@@ -287,6 +225,7 @@ function MobileLayoutContent() {
         prefetchRange={calendarData.prefetchRange}
         keyboardShortcuts={settings?.keyboardShortcuts !== false}
       />
+      <CalendarEventPanel events={transformedEvents} />
       <RecurringScopeModal action="edit" {...scopePrompt} />
     </>
   );
@@ -306,11 +245,14 @@ export function CalendarPageContent() {
   }
 
   return isMobile ? (
-    <div className="min-h-[100dvh] safe-area-inset-bottom">
-      <MobileLayoutContent />
-    </div>
+    <MobileLayoutContent />
   ) : (
-    <CalendarWithData className="h-full min-h-dvh lg:min-h-[calc(100dvh-1rem)] flex flex-1" />
+    <div className="flex h-dvh gap-4 overflow-hidden p-3.5">
+      <CalendarColumn className="w-[clamp(280px,24vw,362px)] shrink-0" />
+      <main className="flex min-w-0 flex-1">
+        <CalendarWithData />
+      </main>
+    </div>
   );
 }
 
@@ -366,10 +308,7 @@ export function CalendarShell({ children }: { children: ReactNode }) {
                     <CalendarSearchParamHandlers />
                   </Suspense>
 
-                  <SidebarProvider>
-                    <SidebarWithContext />
-                    <SidebarInset className="lg:m-2 lg:overflow-hidden lg:rounded-xl lg:border lg:border-sidebar-border">{children}</SidebarInset>
-                  </SidebarProvider>
+                  {children}
                 </CommandPaletteProvider>
 
                 <CommandPalette

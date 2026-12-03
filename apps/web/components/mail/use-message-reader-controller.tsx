@@ -13,15 +13,17 @@ import {
 import {
   buildEventReminderMailView,
   enrichSelfMailRecipient,
-  formatDateTimeLabel,
   formatMailThreadDateRange,
   getErrorMessage,
   getMailThreadParticipants,
+  isCalendarAttachmentMeta,
   isDecryptedEventReminderContent,
   isEventNotFoundError,
   pickOutgoingAttachmentFiles,
   resolveMailServerLimits,
   resolveTimezone,
+  splitHtmlQuote,
+  splitPlaintextQuote,
   type MailThreadParticipant,
   extractLinkedCalendarEventId,
   extractReminderLeadMinutes,
@@ -29,7 +31,7 @@ import {
   isSolaceEventReminderEmail,
 } from "@workspace/calendar-core";
 import { useQuery } from "@tanstack/react-query";
-import { Clock, MapPin } from "lucide-react";
+import { useTheme } from "next-themes";
 import { slideFadeIn } from "@workspace/ui/lib/motion";
 import { toast } from "@workspace/ui/lib/toast";
 import { useIsMobile, usePrefersReducedMotion } from "@workspace/ui/hooks";
@@ -47,7 +49,6 @@ import {
 } from "@/lib/mail/invite-boilerplate";
 import { messageHasLoadedBody } from "@/lib/mail/mail-message-body";
 import { prepareOutgoingImageFiles } from "@/lib/mail/strip-image-metadata";
-import { splitPlaintextQuote, splitHtmlQuote } from "@/lib/mail/quoted-text";
 import {
   resolveMailContentIsDark,
   resolveReaderRemoteContent,
@@ -121,9 +122,6 @@ export type MessageReaderViewModel = {
   shouldReplaceBodyWithEventReminder: boolean;
   isReminderEventLoading: boolean;
   eventReminderView: ReturnType<typeof buildEventReminderMailView> | null;
-  mailCalendarInviteMeta:
-    | Array<{ id: string; icon: typeof Clock; children: string }>
-    | undefined;
 };
 
 export function useMessageReaderController(props: MessageReaderProps) {
@@ -179,7 +177,9 @@ export function useMessageReaderController(props: MessageReaderProps) {
   // Per-message override: never written back to the saved appearance setting.
   const [originalLookMessageId, setOriginalLookMessageId] = useState<string | null>(null);
   const showOriginalLook = Boolean(message?.id) && originalLookMessageId === message?.id;
-  const canShowOriginalLook = resolveMailContentIsDark(displaySettings);
+  const { resolvedTheme } = useTheme();
+  const canShowOriginalLook =
+    resolvedTheme === "dark" && resolveMailContentIsDark(displaySettings);
   const toggleOriginalLook = () =>
     setOriginalLookMessageId(showOriginalLook ? null : (message?.id ?? null));
   const isDark = canShowOriginalLook && !showOriginalLook;
@@ -295,31 +295,6 @@ export function useMessageReaderController(props: MessageReaderProps) {
       error: null,
     };
   })();
-  const mailCalendarInviteMeta = (() => {
-    if (!mailCalendarInvite) return undefined;
-
-    const items = [];
-    if (mailCalendarInvite.start) {
-      items.push({
-        id: "time",
-        icon: Clock,
-        children: formatDateTimeLabel(
-          mailCalendarInvite.start,
-          resolveTimezone(timezone),
-          timeFormat,
-        ),
-      });
-    }
-    if (mailCalendarInvite.location) {
-      items.push({
-        id: "location",
-        icon: MapPin,
-        children: mailCalendarInvite.location,
-      });
-    }
-
-    return items.length > 0 ? items : undefined;
-  })();
 
   useEffect(() => {
     dispatchMessageUi({ type: "reset" });
@@ -359,6 +334,9 @@ export function useMessageReaderController(props: MessageReaderProps) {
           !linkedCalendarEvent.deleted)),
   );
 
+  // The page's event section already is the .ics file.
+  const showsCalendarSection =
+    mailCalendarInvite?.method === "REQUEST" || mailCalendarInvite?.method === "CANCEL";
   const showAttachment = (attachment: MailAttachment) =>
     !displaySettings.hideInlineImageAttachments ||
     !(attachment.disposition === "inline" && Boolean(attachment.cid?.trim()));
@@ -366,7 +344,11 @@ export function useMessageReaderController(props: MessageReaderProps) {
     attachments ??
     message?.attachments ??
     []
-  ).filter(showAttachment);
+  ).filter(
+    (attachment) =>
+      showAttachment(attachment) &&
+      !(showsCalendarSection && isCalendarAttachmentMeta(attachment.type, attachment.name)),
+  );
 
   const handleLoadAttachmentHoverPreview = (
     attachment: MailAttachment,
@@ -567,7 +549,6 @@ export function useMessageReaderController(props: MessageReaderProps) {
     const canReportSpam = Boolean(onReportSpam) && !isInSpam && !isInTrash;
     const canNotSpam = Boolean(onNotSpam) && isInSpam;
 
-
     return {
       message,
       isFlagged: message?.keywords?.["$flagged"] === true,
@@ -602,7 +583,6 @@ export function useMessageReaderController(props: MessageReaderProps) {
       shouldReplaceBodyWithEventReminder,
       isReminderEventLoading,
       eventReminderView,
-      mailCalendarInviteMeta,
     };
   })();
 

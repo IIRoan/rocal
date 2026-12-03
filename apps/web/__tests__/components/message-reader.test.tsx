@@ -39,6 +39,9 @@ Object.defineProperty(navigator, "clipboard", {
   value: { writeText: jest.fn().mockImplementation(() => Promise.resolve()) },
 });
 
+let mockResolvedTheme = "light";
+jest.mock("next-themes", () => ({ useTheme: () => ({ resolvedTheme: mockResolvedTheme }) }));
+
 jest.mock("sonner", () => ({
   toast: Object.assign(jest.fn(), {
     error: jest.fn(),
@@ -280,6 +283,11 @@ let root: Root;
 let queryClient: QueryClient;
 
 beforeEach(() => {
+  globalThis.ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
   jest.mocked(classifyMessageEncryption).mockReturnValue("plain");
   container = document.createElement("div");
   document.body.appendChild(container);
@@ -337,7 +345,7 @@ async function waitForCalendarInvitation(): Promise<void> {
   for (let attempt = 0; attempt < 50; attempt += 1) {
     if (
       mockCalendarApiService.importInvitationIcs.mock.calls.length > 0 ||
-      container.textContent?.includes("Accept")
+      container.textContent?.includes("Going")
     ) {
       return;
     }
@@ -415,7 +423,7 @@ describe("MessageReader — email header", () => {
     const recipients = Array.from(container.querySelectorAll("button")).find((button) =>
       button.textContent?.includes("Recipients:"),
     );
-    expect(recipients?.textContent).toContain("Recipients: Bob & 1 other");
+    expect(recipients?.textContent).toContain("Recipients: to Bob & 1 other");
     act(() => recipients?.click());
     expect(document.body.textContent).toContain("Cc");
     expect(document.body.textContent).toContain("Charlie");
@@ -472,7 +480,6 @@ describe("MessageReader — linked calendar event", () => {
     expect(container.textContent).toContain("Work");
     expect(container.textContent).toContain("Open Event");
     expect(container.textContent).toContain("Solace");
-    expect(container.textContent).toContain("Open in calendar");
     expect(container.textContent).toContain("15 minutes");
     expect(container.textContent).not.toContain("Linked calendar event");
     expect(container.textContent).not.toContain("Event ID: event-1");
@@ -518,7 +525,7 @@ describe("MessageReader — linked calendar event", () => {
       "This event is no longer in your calendar.",
     );
     expect(container.textContent).not.toContain("Couldn't load event");
-    expect(container.textContent).not.toContain("Open in calendar");
+    expect(container.querySelector('section[aria-label="Event reminder"] a')).toBeNull();
   });
 
   it("shows decrypted ICS invitation details without importing before acceptance", async () => {
@@ -592,7 +599,7 @@ describe("MessageReader — linked calendar event", () => {
       syncRemote: false,
     });
     expect(container.textContent).toContain("testinvite6");
-    expect(container.textContent).toContain("Accept");
+    expect(container.textContent).toContain("Going");
     expect(mockCalendarApiService.getEvent).not.toHaveBeenCalled();
     expect(container.textContent).not.toContain("Linked calendar event");
     expect(container.textContent).not.toContain("Unable to load linked event details");
@@ -659,6 +666,7 @@ describe("MessageReader — linked calendar event", () => {
                 type: "text/calendar; method=REQUEST",
                 content: icsContent,
               },
+              { name: "notes.pdf", type: "application/pdf" },
             ]}
           />
         </QueryClientProvider>,
@@ -676,7 +684,9 @@ describe("MessageReader — linked calendar event", () => {
     expect(container.textContent).not.toContain("Linked calendar event");
     expect(container.textContent).not.toContain("Unable to load linked event details");
     expect(container.textContent).toContain("Planning sync");
-    expect(container.textContent).toContain("Accept");
+    expect(container.textContent).toContain("Going");
+    expect(container.textContent).toContain("notes.pdf");
+    expect(container.textContent).not.toContain("invite.ics");
   });
 
   it("responds to a staged invitation when accepting from mail", async () => {
@@ -762,13 +772,13 @@ describe("MessageReader — linked calendar event", () => {
 
     await waitForCalendarInvitation();
 
-    const acceptButton = Array.from(
+    const goingButton = Array.from(
       container.querySelectorAll("button"),
-    ).find((button) => button.textContent?.includes("Accept"));
-    expect(acceptButton).toBeTruthy();
+    ).find((button) => button.textContent?.includes("Going"));
+    expect(goingButton).toBeTruthy();
 
     await act(async () => {
-      acceptButton?.click();
+      goingButton?.click();
       await Promise.resolve();
       await Promise.resolve();
     });
@@ -859,13 +869,13 @@ describe("MessageReader — linked calendar event", () => {
 
     await waitForCalendarInvitation();
 
-    const acceptButton = Array.from(
+    const goingButton = Array.from(
       container.querySelectorAll("button"),
-    ).find((button) => button.textContent?.includes("Accept"));
-    expect(acceptButton).toBeTruthy();
+    ).find((button) => button.textContent?.includes("Going"));
+    expect(goingButton).toBeTruthy();
 
     await act(async () => {
-      acceptButton?.click();
+      goingButton?.click();
       await Promise.resolve();
       await Promise.resolve();
     });
@@ -1187,13 +1197,7 @@ describe("MessageReader — more actions dropdown", () => {
   it("calls onForward when Forward is clicked", () => {
     const onForward = jest.fn();
     render({ onForward });
-    const forwardButtons = Array.from(
-      container.querySelectorAll("button"),
-    ).filter((b) => b.textContent?.includes("Forward"));
-    expect(forwardButtons.length).toBeGreaterThan(0);
-    act(() => {
-      forwardButtons[0].click();
-    });
+    act(() => container.querySelector<HTMLElement>('[aria-label="Forward"]')?.click());
     expect(onForward).toHaveBeenCalledTimes(1);
   });
 
@@ -1215,6 +1219,21 @@ describe("MessageReader — show original look", () => {
   const html = `<p style="color:#0d0d0d">We have been busy.</p>`;
   const frameDoc = () =>
     container.querySelector("iframe")?.getAttribute("srcdoc") ?? "";
+
+  beforeEach(() => {
+    mockResolvedTheme = "dark";
+  });
+  afterEach(() => {
+    mockResolvedTheme = "light";
+  });
+
+  it("leaves mail light in the light theme", () => {
+    mockResolvedTheme = "light";
+    render({ decryptedHtml: html });
+    expect(frameDoc()).toContain('<meta name="color-scheme" content="light">');
+    openMoreActions();
+    expect(findMenuItem("Show original")).toBeUndefined();
+  });
 
   it("renders one message in its original light look without touching the saved appearance", () => {
     localStorage.removeItem("mail:displaySettings");
@@ -1301,7 +1320,7 @@ describe("MessageReader — attachments", () => {
         ],
       } as any,
     });
-    expect(container.textContent).toContain("Attachments");
+    expect(container.textContent).toContain("2 files");
     expect(container.textContent).toContain("report.pdf");
     expect(container.textContent).toContain("photo.jpg");
   });
@@ -1793,7 +1812,7 @@ describe("MessageReader — thread", () => {
 
   it("opens the newest message in place and folds the long run before it", () => {
     openNewest();
-    expect(container.querySelector("h2")?.textContent).toBe("Re: Project kickoff[6]");
+    expect(container.querySelector("h2")?.textContent).toBe("Re: Project kickoff");
     expect(container.textContent).toContain("Preview of t1");
     expect(container.textContent).toContain("Preview of t5");
     expect(container.textContent).not.toContain("Preview of t3");
@@ -1842,7 +1861,6 @@ describe("MessageReader — thread", () => {
 
   it("keeps a single message free of thread chrome", () => {
     render();
-    expect(container.textContent).not.toContain("[1]");
     expect(container.querySelector('[aria-label="People in this thread"]')).toBeNull();
     expect(container.textContent).not.toContain("In this thread");
   });
@@ -1859,7 +1877,7 @@ it.each([
   expect(container.textContent).not.toContain("Reading does not establish one");
   expect(container.textContent).not.toContain("Sender key changed");
   const security = Array.from(container.querySelectorAll("button")).find((button) =>
-    button.getAttribute("aria-label")?.startsWith("PGP encrypted"),
+    button.textContent?.startsWith("PGP encrypted"),
   );
   expect(security).toBeDefined();
   if (!security) throw new Error("Security details action is missing");

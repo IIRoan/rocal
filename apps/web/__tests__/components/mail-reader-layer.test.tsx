@@ -34,6 +34,8 @@ function Reader({ openKey, ready }: { openKey: string | null; ready: boolean }) 
       {drawer.layers.map(({ key, revealed, slideIn, leaving }) => (
         <MailReaderLayer
           key={key}
+          sheet={false}
+          onClose={() => {}}
           revealed={revealed}
           slideIn={slideIn}
           leaving={leaving}

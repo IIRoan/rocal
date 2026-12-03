@@ -1,9 +1,8 @@
 "use client";
 
-import { cn } from "@workspace/ui/lib/utils";
 import { mailBodySurfaceClassName } from "./message-reader/constants";
 
-/** The empty body surface a message fades into once it loads or decrypts; it holds the body's box so nothing moves. */
+/** The empty page a message fades into once it loads or decrypts. */
 export function MessageBodyPending({
   isDark = false,
   label = "Decrypting message…",
@@ -12,12 +11,9 @@ export function MessageBodyPending({
   label?: string;
 }) {
   return (
-    <div
-      className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-[var(--border-secondary)]"
-      aria-busy
-    >
+    <div aria-busy className={mailBodySurfaceClassName(isDark)}>
       <output className="sr-only">{label}</output>
-      <div className={cn("min-h-[10rem] flex-1", mailBodySurfaceClassName(isDark))} />
+      <div className="h-40" />
     </div>
   );
 }

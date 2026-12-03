@@ -3,11 +3,14 @@
 import {
   createContext,
   use,
+  useRef,
   useState,
   ReactNode,
+  RefObject,
   startTransition,
 } from "react";
 import type { CalendarEvent } from "@workspace/ui/components/calendar";
+import type { EventEditorCloseHandle } from "./event-editor";
 
 export type EventEditorMode = "modal" | "popover";
 
@@ -17,16 +20,20 @@ export interface EventEditorOptions {
   eventViewMode?: "view" | "edit" | "duplicate";
 }
 
+export type EventViewMode = NonNullable<EventEditorOptions["eventViewMode"]>;
+
 interface CommandPaletteContextType {
   isOpen: boolean;
   openPalette: () => void;
   openSearchPalette: () => void;
   closePalette: () => void;
-  openEventEditor: (
-    event?: CalendarEvent,
-    options?: EventEditorOptions,
-  ) => void;
+  openEventEditor: (event: CalendarEvent, options?: EventEditorOptions) => void;
   openCalendarManagement: () => void;
+  /** The event open in the side sheet, which stays open while the palette comes and goes. */
+  panelEvent: CalendarEvent | null;
+  panelViewMode: EventViewMode;
+  panelEditorRef: RefObject<EventEditorCloseHandle | null>;
+  closeEventPanel: () => void;
   eventEditorMode: EventEditorMode;
   popoverAnchorPosition: { x: number; y: number } | null;
   previewEvent: CalendarEvent | null;
@@ -103,21 +110,33 @@ export function CommandPaletteProvider({
     setPreviewEvent(null);
   };
 
-  const openEventEditor = (
-    event?: CalendarEvent,
-    options?: EventEditorOptions,
-  ) => {
-    const nextPreviewEvent =
-      options?.mode === "popover" && event
-        ? { ...event, isPreview: true }
-        : null;
+  const [panel, setPanel] = useState<{ event: CalendarEvent; viewMode: EventViewMode } | null>(
+    null,
+  );
+  const panelEditorRef = useRef<EventEditorCloseHandle>(null);
+
+  const openEventPanel = (event: CalendarEvent, viewMode: EventViewMode) => {
+    // A copy, so asking for the same event again loads it again.
+    const show = () => setPanel({ event: { ...event }, viewMode });
+    if (panel && panelEditorRef.current) {
+      panelEditorRef.current.requestLeave(show);
+    } else {
+      show();
+    }
+  };
+
+  const openEventEditor = (event: CalendarEvent, options?: EventEditorOptions) => {
+    if (options?.mode !== "popover") {
+      openEventPanel(event, options?.eventViewMode ?? "view");
+      return;
+    }
 
     // The desktop popover positions itself relative to the preview event in the timeline. This must be committed in the same render as opening the editor; if we defer it in a transition, the first layout pass falls back to the raw click point and can overlap the event until a later recompute.
-    setPreviewEvent(nextPreviewEvent);
-    setEventToEdit(event || null);
-    setEventEditorMode(options?.mode || "modal");
-    setPopoverAnchorPosition(options?.anchorPosition || null);
-    setInitialEventViewMode(options?.eventViewMode || "view");
+    setPreviewEvent({ ...event, isPreview: true });
+    setEventToEdit(event);
+    setEventEditorMode("popover");
+    setPopoverAnchorPosition(options.anchorPosition || null);
+    setInitialEventViewMode(options.eventViewMode || "view");
     setInitialView("event-editor");
     setIsOpen(true);
   };
@@ -144,6 +163,10 @@ export function CommandPaletteProvider({
     closePalette,
     openEventEditor,
     openCalendarManagement,
+    panelEvent: panel?.event ?? null,
+    panelViewMode: panel?.viewMode ?? "view",
+    panelEditorRef,
+    closeEventPanel: () => setPanel(null),
     eventEditorMode,
     popoverAnchorPosition,
     previewEvent,
