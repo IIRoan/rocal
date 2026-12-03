@@ -15,7 +15,7 @@ export function resolveNativeReleaseProfile(input: {
   let profile: string | undefined;
   if (input.event === "pull_request") profile = "development";
   if (input.event === "push") {
-    if (input.branch === input.defaultBranch) profile = "preview";
+    if (input.branch === input.defaultBranch) profile = input.allowProduction ? "production" : "preview";
     else if (input.branch === "testing") profile = "testing";
   }
   if (input.event === "workflow_dispatch") profile = input.requested;
@@ -23,9 +23,11 @@ export function resolveNativeReleaseProfile(input: {
     throw new Error("Choose a supported native release profile");
   }
   if (profile === "production" || profile === "testflight") {
+    const productionPush = profile === "production" && input.event === "push" && input.branch === input.defaultBranch;
     // A dry run publishes nothing, so it may test a store build from any branch.
-    if (!input.allowProduction || input.event !== "workflow_dispatch" || (input.branch !== input.defaultBranch && !input.dryRun)) {
-      throw new Error("Production releases require an explicit dispatch from the default branch");
+    const storeDispatch = input.event === "workflow_dispatch" && (input.branch === input.defaultBranch || input.dryRun);
+    if (!input.allowProduction || (!productionPush && !storeDispatch)) {
+      throw new Error("Production updates require a default-branch push or dispatch; store releases require a dispatch");
     }
     return profile;
   }
