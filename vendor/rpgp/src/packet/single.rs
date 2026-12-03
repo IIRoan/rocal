@@ -95,8 +95,8 @@ impl Packet {
             }),
         };
 
-        if let Err(ref err) = res {
-            log::info!("error {err:#?}");
+        if res.is_err() {
+            log::info!("error");
         }
 
         // always drain the body to makes sure all data has been consumed
@@ -104,7 +104,7 @@ impl Packet {
         match res {
             Ok(res) => {
                 if drained_bytes > 0 {
-                    warn!("failed to consume data: {drained_bytes} bytes too many");
+                    warn!("failed to consume data: bytes too many");
                     return Err(Error::PacketTooLarge {
                         size: drained_bytes,
                     });
@@ -122,7 +122,7 @@ impl Packet {
                 })
             }
             Err(err) => {
-                warn!("invalid packet: {:#?} {:?}", err, packet_header.tag());
+                warn!("invalid packet");
                 Err(Error::InvalidPacketContent {
                     source: Box::new(err),
                 })

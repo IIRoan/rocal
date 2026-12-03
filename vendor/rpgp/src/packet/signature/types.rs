@@ -575,7 +575,7 @@ impl Signature {
             unsupported_err!("signature version {:?}", self.version());
         };
         let key_id = signee.legacy_key_id();
-        debug!("verifying certification {key_id:?} {self:#?}");
+        debug!("verifying certification");
 
         ensure!(
             matches!(
@@ -667,7 +667,7 @@ impl Signature {
         V: VerifyingKey + Serialize,
         K: KeyDetails + Serialize,
     {
-        debug!("verifying subkey binding: {self:#?} - {signer:#?} - {signee:#?}",);
+        debug!("verifying subkey binding");
 
         let InnerSignature::Known {
             ref config,
@@ -722,7 +722,7 @@ impl Signature {
         V: VerifyingKey + Serialize,
         K: KeyDetails + Serialize,
     {
-        debug!("verifying primary key binding: {self:#?} - {signer:#?} - {signee:#?}");
+        debug!("verifying primary key binding");
 
         let InnerSignature::Known {
             ref config,
@@ -782,7 +782,7 @@ impl Signature {
         V: VerifyingKey + Serialize,
         K: KeyDetails + Serialize,
     {
-        debug!("verifying direct signature: {self:#?} - signer {signer:#?}, signee {signee:#?}");
+        debug!("verifying direct signature: - signer , signee");
 
         let InnerSignature::Known {
             ref config,

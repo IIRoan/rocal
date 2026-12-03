@@ -8,10 +8,12 @@ use base64::engine::general_purpose::{
 };
 use base64::{Engine, alphabet};
 use hmac::{Hmac, KeyInit, Mac};
+use pgp::composed::ArmorOptions;
+use pgp::types::KeyDetails;
 use serde_json::{Value, json};
 use sha2::Sha256;
 use solace_api_tests::client::ApiResponse;
-use solace_api_tests::seed::fake_envelope;
+use solace_api_tests::seed::{current_mail_key, fake_envelope};
 use solace_api_tests::stalwart::REGISTRY;
 use solace_api_types::mail::{
     MailAccessToken, MailBootstrapRequest, MailSignup, MailSyncResult, MailVaultKdfParams,
@@ -56,15 +58,12 @@ pub fn kdf_params() -> MailVaultKdfParams {
     }
 }
 
-pub fn current_key_field(index: usize, field: &str) -> String {
-    let keys: Value =
-        serde_json::from_str(include_str!("../../fixtures/pgp/current-mail-keys.json"))
-            .expect("synthetic current keys");
-    assert_eq!(keys["syntheticOnly"], true);
-    keys["keys"][index % 4][field]
-        .as_str()
-        .expect("fixture field")
-        .to_owned()
+fn current_public_key(index: usize) -> String {
+    current_mail_key(index)
+        .expect("generated test key")
+        .to_public_key()
+        .to_armored_string(ArmorOptions::default())
+        .expect("test certificate")
 }
 
 /// Bind a current test certificate to its synthetic account before sending it over the real API.
@@ -74,8 +73,7 @@ pub fn owned_bootstrap_request(
 ) -> MailBootstrapRequest {
     let mut request = request.clone();
     for index in 0..4 {
-        if request.public_key_armored.trim() != current_key_field(index, "publicKeyArmored").trim()
-        {
+        if request.public_key_armored.trim() != current_public_key(index).trim() {
             continue;
         }
         request.public_key_armored = solace_api_tests::seed::current_mail_public_key(index, email)
@@ -88,8 +86,13 @@ pub fn owned_bootstrap_request(
 
 pub fn bootstrap_request(index: usize) -> MailBootstrapRequest {
     MailBootstrapRequest {
-        public_key_armored: current_key_field(index, "publicKeyArmored"),
-        fingerprint: current_key_field(index, "fingerprint"),
+        public_key_armored: current_public_key(index),
+        fingerprint: current_mail_key(index)
+            .expect("generated test key")
+            .primary_key
+            .fingerprint()
+            .to_string()
+            .to_uppercase(),
         algorithm: "openpgp".into(),
         created_at: "2026-11-30T12:00:00.000Z".into(),
         vault_version: 3,

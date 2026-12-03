@@ -141,9 +141,7 @@ pub trait PacketTrait: Serialize {
                 )?;
 
                 if len != write_len {
-                    warn!(
-                        "packet header mismatch between reading and writing: original: {original_header:?}, generated: {header:?}"
-                    );
+                    warn!("packet header mismatch between reading and writing");
                 }
                 header.to_writer(writer)?;
             }

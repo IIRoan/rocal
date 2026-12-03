@@ -35,7 +35,7 @@ impl SignedKeyDetails {
     ) -> Self {
         users.retain(|user| {
             if user.signatures.is_empty() {
-                warn!("ignoring unsigned {}", user.id);
+                warn!("ignoring unsigned");
                 false
             } else {
                 true
@@ -44,7 +44,7 @@ impl SignedKeyDetails {
 
         user_attributes.retain(|attr| {
             if attr.signatures.is_empty() {
-                warn!("ignoring unsigned {}", attr.attr);
+                warn!("ignoring unsigned");
                 false
             } else {
                 true

@@ -78,7 +78,7 @@ fn v3_parser<B: BufRead>(
 
     // The SignatureBytes comprising the signature.
     let sig = actual_signature(&pub_alg, &mut i)?;
-    debug!("signature data {sig:?}");
+    debug!("signature data");
 
     match version {
         SignatureVersion::V2 => Ok(Signature::v2(
@@ -138,28 +138,20 @@ fn v4_parser<B: BufRead>(
     let hsub_len: usize = i.read_be_u16()?.into();
     let hsub_raw = i.read_take(hsub_len);
     let hsub = subpackets(packet_header.version(), hsub_len, hsub_raw, is_embedded)?;
-    debug!(
-        "found {} hashed subpackets in {} bytes",
-        hsub.len(),
-        hsub_len
-    );
+    debug!("parsed hashed signature subpackets");
 
     // Two-octet scalar octet count for the following unhashed subpacket data.
     // Unhashed subpacket data set (zero or more subpackets).
     let usub_len: usize = i.read_be_u16()?.into();
     let usub_raw = i.read_take(usub_len);
     let usub = subpackets(packet_header.version(), usub_len, usub_raw, is_embedded)?;
-    debug!(
-        "found {} unhashed subpackets in {} bytes",
-        usub.len(),
-        usub_len
-    );
+    debug!("parsed unhashed signature subpackets");
     // Two-octet field holding the left 16 bits of the signed hash value.
     let ls_hash = i.read_arr::<2>()?;
 
     // The SignatureBytes comprising the signature.
     let sig = actual_signature(&pub_alg, i)?;
-    debug!("signature data {sig:?}");
+    debug!("signature data");
 
     Ok(Signature::v4(
         packet_header,
@@ -203,22 +195,14 @@ fn v6_parser<B: BufRead>(
     let hsub_len: usize = i.read_be_u32()?.try_into()?;
     let hsub_raw = i.read_take(hsub_len);
     let hsub = subpackets(packet_header.version(), hsub_len, hsub_raw, is_embedded)?;
-    debug!(
-        "found {} hashed subpackets in {} bytes",
-        hsub.len(),
-        hsub_len
-    );
+    debug!("parsed hashed signature subpackets");
 
     // Four-octet scalar octet count for the following unhashed subpacket data.
     // Unhashed subpacket data set (zero or more subpackets).
     let usub_len: usize = i.read_be_u32()?.try_into()?;
     let usub_raw = i.read_take(usub_len);
     let usub = subpackets(packet_header.version(), usub_len, usub_raw, is_embedded)?;
-    debug!(
-        "found {} unhashed subpackets in {} bytes",
-        usub.len(),
-        usub_len
-    );
+    debug!("parsed unhashed signature subpackets");
 
     // Two-octet field holding the left 16 bits of the signed hash value.
     let ls_hash = i.read_arr::<2>()?;
@@ -239,7 +223,7 @@ fn v6_parser<B: BufRead>(
 
     // The SignatureBytes comprising the signature.
     let sig = actual_signature(&pub_alg, i)?;
-    debug!("signature data {sig:?}");
+    debug!("signature data");
     Ok(Signature::v6(
         packet_header,
         typ,
@@ -268,7 +252,7 @@ fn subpackets<B: BufRead>(
         // the subpacket type (1 octet)
         let (typ, is_critical) = i.read_u8().map(SubpacketType::from_u8)?;
         let len = packet_len.len() - 1;
-        debug!("reading subpacket {typ:?}: critical? {is_critical}, len: {len}");
+        debug!("reading signature subpacket");
 
         let mut body = i.read_take(len);
         let packet = subpacket(
@@ -279,10 +263,10 @@ fn subpackets<B: BufRead>(
             &mut body,
             is_embedded,
         )?;
-        debug!("found subpacket {packet:?}");
+        debug!("found subpacket");
 
         if !body.rest()?.is_empty() {
-            warn!("failed to fully process subpacket: {typ:?}");
+            warn!("failed to fully process subpacket");
             if is_critical {
                 bail!("invalid subpacket: {:?}", typ);
             }
@@ -302,7 +286,7 @@ fn subpacket<B: BufRead>(
 ) -> Result<Subpacket> {
     use super::subpacket::SubpacketType::*;
 
-    debug!("parsing subpacket: {typ:?}");
+    debug!("parsing subpacket");
 
     let res = match typ {
         SignatureCreationTime => signature_creation_time(&mut body),
@@ -349,7 +333,7 @@ fn subpacket<B: BufRead>(
     });
 
     if res.is_err() {
-        warn!("invalid subpacket: {typ:?} {res:?}");
+        warn!("invalid subpacket");
     }
 
     if let Ok(subpacket) = &res {
@@ -676,11 +660,7 @@ fn embedded_sig<B: BufRead>(
     // signing capable subkey carrying one fails to verify rather than passing silently.
     #[cfg(feature = "malformed-artifact-compat")]
     if signature_bytes.len() != sig.write_len() {
-        warn!(
-            "keeping embedded signature as opaque subpacket: declared length {}, re-serializes to {}",
-            signature_bytes.len(),
-            sig.write_len()
-        );
+        warn!("keeping embedded signature as opaque subpacket");
         return Ok(SubpacketData::Other(
             SubpacketType::EmbeddedSignature.as_u8(false),
             signature_bytes,

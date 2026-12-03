@@ -685,8 +685,8 @@ impl crate::ser::Serialize for PubKeyInner {
             KeyVersion::V2 | KeyVersion::V3 => self.writer_len_v2_v3(),
             KeyVersion::V4 | KeyVersion::V6 => self.writer_len_v4_v6(),
             KeyVersion::V5 => panic!("V5 keys"),
-            KeyVersion::Other(v) => {
-                panic!("Unsupported key version {v}")
+            KeyVersion::Other(_) => {
+                panic!("Unsupported key version")
             }
         };
         sum
@@ -803,7 +803,7 @@ impl KeyDetails for PubKeyInner {
                     .expect("failure is not an option")
                     .into(),
             ),
-            KeyVersion::Other(v) => unimplemented!("Unsupported key version {}", v),
+            KeyVersion::Other(_) => unimplemented!("Unsupported key version"),
         }
     }
 
@@ -823,7 +823,7 @@ impl KeyDetails for PubKeyInner {
                     }
                     raw.into()
                 }
-                _ => panic!("invalid key constructed: {:?}", self.public_params),
+                _ => panic!("invalid key constructed"),
             },
             KeyVersion::V4 => {
                 // Lower 64 bits
@@ -838,7 +838,7 @@ impl KeyDetails for PubKeyInner {
                 let raw: [u8; 8] = f.as_bytes().first_chunk().copied().unwrap_or_default();
                 raw.into()
             }
-            KeyVersion::Other(v) => unimplemented!("Unsupported key version {}", v),
+            KeyVersion::Other(_) => unimplemented!("Unsupported key version"),
         }
     }
 

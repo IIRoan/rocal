@@ -338,8 +338,8 @@ impl<'a> SignatureManyReader<'a> {
                             // and read the next packet
                             if let Err(Error::InvalidPacketContent { ref source }) = res {
                                 let err: &Error = source; // unbox
-                                if let Error::Unsupported { message, .. } = err {
-                                    debug!("skipping unsupported packet: {res:?} ({message})");
+                                if matches!(err, Error::Unsupported { .. }) {
+                                    debug!("skipping unsupported packet");
                                     continue;
                                 }
                             }

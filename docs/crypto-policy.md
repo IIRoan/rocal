@@ -39,41 +39,11 @@ Deploy the matching API/web code and **new Calendar and Mail App Store/runtime 1
 
 Linux crypto tests, Hermes bytecode compilation and the extension-plugin contract do not prove installed iOS, Swift compilation, APNs delivery or App Store approval.
 
-## Local implementation validation, 2026-12-03
+## Validation and release gates
 
-All checks used disposable fixtures and the bounded local runner. The browser recovery journey restored an event created before recovery in a fresh browser, then verified it again after reload. The E2E API/web ports and service containers were isolated from the other worktree's running services.
+Run `cargo xtask check` with the pinned Rust toolchain: it checks formatting, Clippy, unit and API tests in development/production modes, generated contracts/entities and release memory budgets. Signature regressions cover both hybrid components and reject repeated ML-DSA hints; diagnostics and serialized salt checks cover the dependency patch. API tests generate private keys in memory, cache them only for the test process and exercise real Stalwart activation, delivery/decryption and certified rotation. Independent OpenPGP.js public certificates remain interoperability goldens.
 
-| Check                                                             | Result                                                                                                                                                                                                                 |
-| ----------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Repository lint and web/scripts/E2E/native/shared typechecks      | Passed; lint retains 16 existing warnings in unchanged code.                                                                                                                                                           |
-| Web unit/integration suite                                        | 180 suites, 1,642 tests passed.                                                                                                                                                                                        |
-| Native Mail unit/integration suite                                | 87 suites, 662 tests passed.                                                                                                                                                                                           |
-| Native Calendar / shared native-core suites                       | All 516 Calendar tests and all 635 native-core tests passed.                                                                                                                                                           |
-| E2EE suite                                                        | 10 suites, 109 tests passed, including SR2 generation, obsolete-format rejection, wrapping, tampering and generation boundaries.                                                                                       |
-| Shared core / client suites                                       | All 1,805 core tests and 204 shared-client tests passed.                                                                                                                                                               |
-| Real OpenPGP and migration tests                                  | Web/native provider interoperability, signing, anonymous recipient packets and downgrade checks passed. Native migration covers both earlier vault generations, interrupted activation and reuse of the committed key. |
-| Rust/API                                                          | Full `cargo xtask check` passed: formatting, Clippy with warnings denied, workspace tests, all 529 API cases in each development/production mode, OpenAPI and migrated-entity checks.                                  |
-| Release memory budget                                             | Passed: idle RSS 27.1 MiB, steady peak 32.0 MiB, sign-in burst peak 97.1 MiB, after burst 33.0 MiB. Default 30-second steady window; no long soak.                                                                     |
-| Production web build / React Doctor                               | Passed; changed React files had no diagnostics.                                                                                                                                                                        |
-| Browser journeys against real disposable API/Postgres/Stalwart/S3 | All nine passed, including encrypted v3 mail, fresh-browser SR2 recovery and axe checks. Persisted-data checks confirmed root 2, mail vault 3 and sealed calendars/events/settings.                                    |
-| Native compiler / extension contract                              | The browser OpenPGP provider bundle compiled to Hermes bytecode; the generated Swift-policy plugin contract passed. Installed-device execution and Swift compilation remain release checks.                            |
-| Test tooling                                                      | The synthetic API seeder uses the current account/mail profiles; its full seed completed against disposable services. All 53 E2E harness checks passed.                                                                |
-
-The complete aggregate `cargo xtask check` exited successfully. Its command used the installed OpenSSL 3 library on the library path for the cached SeaORM CLI. No application code or global library configuration was changed for that tool.
-
-The full app/Rust/browser suites above ran on `33aff969`. After integrating `master` at `b3c77135`, the tested application, Rust, contract and cryptography sources and Stalwart test-plan/role contents were byte-identical; the role file only moved. Rechecked all 39 repository rules, 53 E2E harness checks, 19 Stalwart-plan/release checks and script typechecking. The merged CI workflow parsed and correctly selected crypto-policy, Stalwart-config, gateway and unrelated-file changes.
-
-### Security follow-up validation
-
-The security follow-up replaces the vulnerable ML-DSA dependency, shares salted scrypt verification between recovery and sign-in, and updates `cookie` to 0.18.3. No scanner advisories are suppressed.
-
-- Full `cargo xtask check` passed with the repository's **Rust 1.98.1**, including 363 backend unit tests, both new composite-signature regression tests, all 529 API cases in each development/production mode, generated contracts/entities and the optimized API build. The malformed-hint tests fail against the original rPGP/ML-DSA dependency and pass with the patch.
-- Release memory budgets passed: idle RSS 27.2 MiB, steady peak 32.2 MiB, sign-in burst peak 97.3 MiB and after-burst RSS 33.2 MiB. Default 30-second steady window; no long soak.
-- All nine browser journeys passed against the corrected API and fresh disposable services, reusing the unchanged production web build. Recovery waits for a successful reset response and navigation, then checks the existing event before and after reload. Storage checks confirmed two generation-2 accounts, an active mail-v3 vault, a consumed recovery kit and no readable journey content.
-- All 53 E2E harness checks, script/E2E typechecks and workflow parsing passed. Vendored-source changes trigger full coverage and invalidate the native API cache. The documented patch reproduces the source archive exactly; its checksum matches the crates.io index and its licenses are unchanged.
-- A fresh Trivy Cargo scan reported **zero vulnerabilities**, including development dependencies. Hosted scans must confirm the new PR head separately.
-
-After integrating `master` at `e9737f00`, the tested application/backend runtime, contract, cryptography and disposable Stalwart inputs were unchanged from the security patch. Rechecked all 39 repository rules, five Stalwart-plan tests, 14 EAS log-redaction cases, script types and the changed workflow syntax. The incoming changes update production mail routing and development/build tooling.
+Run the web and both native suites, then the full web/native journeys against disposable Postgres, Stalwart and S3. Verify persisted encryption, recovery of existing content in a fresh session and after reload, and accessibility. Keep raw traces and test credentials private. Native release checks must also cover installed iOS recovery, notifications/APNs, Hermes and the exact production Stalwart binary; a source build or simulated journey does not prove those release gates.
 
 ## Historical content and retirement
 

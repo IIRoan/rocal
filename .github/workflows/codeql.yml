@@ -50,6 +50,12 @@ jobs:
         if: matrix.language == 'rust'
         run: rustup toolchain install --profile minimal
 
+      - name: Setup Bun
+        if: matrix.language == 'swift'
+        uses: chainguard-actions/oven-sh-setup-bun@5817dfcd47d1008cf4cce29ca319c0bdd77e2eed # v2.2.0
+        with:
+          bun-version-file: .bun-version
+
       - name: Initialize CodeQL
         uses: chainguard-actions/github-codeql-action/init@dac3722852ba9a9395423095c80007f1be2964f8 # v4.39.5
         with:
@@ -59,10 +65,14 @@ jobs:
 
       - name: Compile the iOS notification extension
         if: matrix.language == 'swift'
-        run: >-
-          xcrun swiftc -parse-as-library -emit-library
-          -module-name SolaceNotificationService
-          packages/native-core/plugins/notification-service-extension/NotificationService.swift
+        run: |
+          bun -e '
+            const render = require("./packages/native-core/plugins/notification-service-extension/source.cts");
+            await Bun.write("packages/native-core/plugins/notification-service-extension/NotificationService.swift", await render());
+          '
+          xcrun swiftc -parse-as-library -emit-library \
+          -module-name SolaceNotificationService \
+          packages/native-core/plugins/notification-service-extension/NotificationService.swift \
           -o "$RUNNER_TEMP/libSolaceNotificationService.dylib"
 
       - name: Analyze

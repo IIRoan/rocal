@@ -49,14 +49,14 @@ impl<R: BufRead> Iterator for PacketParser<R> {
             }
         };
 
-        debug!("found header: {header:?}");
+        debug!("found header");
         let res = PacketBodyReader::new(header, &mut self.reader)
             .map_err(Error::from)
             .and_then(|mut body| {
                 match Packet::from_reader(header, &mut body) {
                     Ok(packet) => Ok(packet),
                     Err(Error::PacketParsing { source }) if source.is_incomplete() => {
-                        debug!("incomplete packet for: {source:?}");
+                        debug!("incomplete packet for");
                         // not bailing, we are just skipping incomplete bodies
                         Err(Error::PacketIncomplete { source })
                     }
@@ -85,7 +85,7 @@ impl<R: BufRead> PacketParser<R> {
             }
         };
 
-        debug!("found header: {header:?}");
+        debug!("found header");
         let body = PacketBodyReader::new(header, &mut self.reader).map_err(Into::into);
         Some(body)
     }
@@ -103,7 +103,7 @@ impl<R: BufRead> PacketParser<R> {
             }
         };
 
-        debug!("found header: {header:?}");
+        debug!("found header");
         let body = PacketBodyReader::new(header, self.reader).map_err(Into::into);
         Some(body)
     }
@@ -262,7 +262,7 @@ mod tests {
                     "41034801", // RSA >8192
                 ];
                 if list.contains(&offset.as_str()) {
-                    warn!("skipping {offset}");
+                    warn!("skipping");
                     false
                 } else {
                     true
@@ -272,7 +272,7 @@ mod tests {
         let actual_tags = PacketParser::new(file).filter(|p| {
             p.as_ref()
                 .inspect_err(|e| {
-                    warn!("failed to parse packet: {e:?}");
+                    warn!("failed to parse packet");
                 })
                 .is_ok()
         });
@@ -300,7 +300,7 @@ mod tests {
             match p {
                 Ok(pp) => Some(pp),
                 Err(err) => {
-                    log::warn!("skipping packet: {err:?}");
+                    log::warn!("skipping packet");
                     None
                 }
             }

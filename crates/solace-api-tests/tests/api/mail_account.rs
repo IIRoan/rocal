@@ -11,7 +11,7 @@ use pgp::types::{Duration, KeyDetails, PacketHeaderVersion, Password, Tag, Times
 use reqwest::Method;
 use serde_json::{Value, json};
 use solace_api_tests::client::ApiResponse;
-use solace_api_tests::seed::fake_envelope;
+use solace_api_tests::seed::{current_mail_key, fake_envelope};
 use solace_api_tests::webauthn::SoftPasskey;
 use solace_api_types::mail::{
     MailAccessToken, MailAccountStatus, MailBootstrapRequest, MailConfig, MailDirectoryKey,
@@ -24,9 +24,9 @@ use crate::helpers::{
     expect_unknown_field, hex, json_body, ok,
 };
 use crate::mail_support::{
-    JMAP_MAIL, Mailbox, access_token, bootstrap, bootstrap_request, bridge_secret,
-    current_key_field, kdf_params, mailbox, method, owned_bootstrap_request, pgp_key, provision,
-    row_json, set_bridge_password, stalwart_account, unique_subject,
+    JMAP_MAIL, Mailbox, access_token, bootstrap, bootstrap_request, bridge_secret, kdf_params,
+    mailbox, method, owned_bootstrap_request, pgp_key, provision, row_json, set_bridge_password,
+    stalwart_account, unique_subject,
 };
 
 const ENTRY_COUNT: &str = "SELECT count(*) FROM mail_directory_entry WHERE user_id = $1";
@@ -1741,32 +1741,20 @@ fn fixture_key(file: &str) -> String {
     .expect("fixture key")
 }
 
-/// A field of `rotation-keys.json`: synthetic keys whose secrets are committed, so each test certifies a rotation for its own random address.
-fn rotation_fixture(pointer: &str) -> String {
-    let parts: Vec<_> = pointer.trim_start_matches('/').split('/').collect();
-    let (index, field) = if parts[0] == "origin" {
-        (0, parts[1])
-    } else {
-        (parts[1].parse::<usize>().expect("key index") + 1, parts[2])
-    };
-    current_key_field(index, field)
+fn rotation_secret(index: usize) -> SignedSecretKey {
+    current_mail_key(index).expect("generated test key").clone()
 }
 
-fn rotation_secret(name: &str) -> SignedSecretKey {
-    SignedSecretKey::from_string(&rotation_fixture(&format!("/{name}/privateKeyArmored")))
-        .expect("synthetic secret key")
-        .0
-}
-
-/// The public key exactly as OpenPGP.js exported it; this rpgp build has no ML-KEM, so it only signs with the secret primary.
-fn rotation_public(name: &str) -> SignedPublicKey {
-    SignedPublicKey::from_string(&rotation_fixture(&format!("/{name}/publicKeyArmored")))
-        .expect("synthetic public key")
-        .0
+fn rotation_public(index: usize) -> SignedPublicKey {
+    rotation_secret(index).to_public_key()
 }
 
 fn rotation_fingerprint(index: usize) -> String {
-    rotation_fixture(&format!("/next/{index}/fingerprint"))
+    rotation_secret(index + 1)
+        .primary_key
+        .fingerprint()
+        .to_string()
+        .to_uppercase()
 }
 
 fn armored(key: &SignedPublicKey) -> String {
@@ -1815,8 +1803,8 @@ struct Candidate {
 }
 
 fn candidate(index: usize, uid: &str) -> Candidate {
-    let secret = rotation_secret(&format!("next/{index}"));
-    let mut key = rotation_public(&format!("next/{index}"));
+    let secret = rotation_secret(index + 1);
+    let mut key = secret.to_public_key();
     let id = UserId::from_str(PacketHeaderVersion::New, uid).expect("user ID");
     let user = id
         .sign(
@@ -1830,34 +1818,9 @@ fn candidate(index: usize, uid: &str) -> Candidate {
     Candidate { secret, key, id }
 }
 
-fn signed_candidate(uid: &str) -> Candidate {
-    let fixture: Value =
-        serde_json::from_str(&fixture_key("pq-signing-key.json")).expect("synthetic signing key");
-    assert_eq!(fixture["syntheticOnly"], true);
-    let secret =
-        SignedSecretKey::from_string(fixture["privateKeyArmored"].as_str().expect("private key"))
-            .expect("synthetic secret")
-            .0;
-    let mut key =
-        SignedPublicKey::from_string(fixture["publicKeyArmored"].as_str().expect("public key"))
-            .expect("synthetic public key")
-            .0;
-    let id = UserId::from_str(PacketHeaderVersion::New, uid).expect("user ID");
-    let user = id
-        .sign(
-            rand08::thread_rng(),
-            &secret.primary_key,
-            &key.primary_key,
-            &Password::empty(),
-        )
-        .expect("hybrid self certification");
-    key.details.users.push(user);
-    Candidate { secret, key, id }
-}
-
 fn signed_bootstrap_request(email: &str) -> MailBootstrapRequest {
     let mut request = bootstrap_request(0);
-    let candidate = signed_candidate(email);
+    let candidate = candidate(2, email);
     request.public_key_armored = candidate.armored();
     request.fingerprint = candidate
         .key
@@ -1902,12 +1865,7 @@ impl Candidate {
 /// Key `index` for `email`, certified now by the origin key a `rotation_mailbox` starts with.
 fn certified_key(index: usize, email: &str) -> String {
     candidate(index, &format!("Synthetic Owner <{email}>"))
-        .certify(
-            &rotation_secret("origin"),
-            SignatureType::CertGeneric,
-            now(),
-            None,
-        )
+        .certify(&rotation_secret(0), SignatureType::CertGeneric, now(), None)
         .armored()
 }
 
@@ -1951,10 +1909,7 @@ fn revoked_key(secret: &SignedSecretKey, mut key: SignedPublicKey) -> SignedPubl
 /// A mailbox bootstrapped with the synthetic origin key, whose secret certifies the rotations.
 async fn rotation_mailbox(app: &TestApp) -> Mailbox {
     let mut user = app.user().await;
-    let mut request = bootstrap_request(0);
-    request.public_key_armored = rotation_fixture("/origin/publicKeyArmored");
-    request.fingerprint = rotation_fixture("/origin/fingerprint");
-    let signup = provision(app, &mut user, &request).await;
+    let signup = provision(app, &mut user, &bootstrap_request(0)).await;
     Mailbox { user, signup }
 }
 
@@ -2103,7 +2058,7 @@ async fn hybrid_signing_keys_activate_on_stalwart_and_cannot_downgrade_their_vau
         .expect("encrypted body");
     let (message, _) =
         Message::from_armor(std::io::Cursor::new(&raw[start..])).expect("Stalwart message");
-    let secret = signed_candidate(&user.email).secret;
+    let secret = candidate(2, &user.email).secret;
     let mut opened = message
         .decrypt(&Password::empty(), &secret)
         .expect("decrypt hybrid delivery");
@@ -2120,8 +2075,8 @@ async fn hybrid_signing_rotation_preserves_the_mailbox_and_resumes_the_committed
     let mut owner = rotation_mailbox(&app).await;
     upgrade_account_key(&app, &owner.user.id).await;
     let before = stored_vault(&mut owner.user).await;
-    let next = signed_candidate(&owner.signup.email).certify(
-        &rotation_secret("origin"),
+    let next = candidate(2, &owner.signup.email).certify(
+        &rotation_secret(0),
         SignatureType::CertGeneric,
         now(),
         None,
@@ -2540,7 +2495,7 @@ async fn key_rotation_stores_the_vault_first_then_switches_the_mailbox_key() {
             "fingerprint": fingerprint,
             "algorithm": "openpgp-mldsa65-ed25519-mlkem768-x25519",
             "keyId": rotated.stalwart_public_key_id,
-            "createdAt": rotation_public("next/0").primary_key.created_at().as_secs(),
+            "createdAt": rotation_public(1).primary_key.created_at().as_secs(),
         })
     );
     let remote = stalwart_account(&app, owner.account_id())
@@ -2664,8 +2619,8 @@ async fn key_rotation_needs_a_current_certification_by_the_live_key_it_replaces(
     upgrade_account_key(&app, &owner.user.id).await;
     let before = stored_vault(&mut owner.user).await;
     let uid = format!("Synthetic Owner <{}>", owner.signup.email);
-    let origin = rotation_secret("origin");
-    let stranger = rotation_secret("next/1");
+    let origin = rotation_secret(0);
+    let stranger = rotation_secret(2);
     let generic = SignatureType::CertGeneric;
     let keys = vec![
         candidate(0, &uid).armored(),
@@ -2686,7 +2641,7 @@ async fn key_rotation_needs_a_current_certification_by_the_live_key_it_replaces(
     expect_refused_rotations(&app.db, &mut owner, &before, keys, UNCERTIFIED).await;
 
     let certified = certified_key(0, &owner.signup.email);
-    let revoked_origin = revoked_key(&origin, rotation_public("origin"));
+    let revoked_origin = revoked_key(&origin, rotation_public(0));
     sqlx::query("UPDATE mail_directory_entry SET public_key_armored = $1 WHERE user_id = $2")
         .bind(armored(&revoked_origin))
         .bind(&owner.user.id)
@@ -2695,7 +2650,7 @@ async fn key_rotation_needs_a_current_certification_by_the_live_key_it_replaces(
         .expect("revoked directory key");
     expect_refused_rotations(&app.db, &mut owner, &before, vec![certified], UNCERTIFIED).await;
     sqlx::query("UPDATE mail_directory_entry SET public_key_armored = $1 WHERE user_id = $2")
-        .bind(rotation_fixture("/origin/publicKeyArmored"))
+        .bind(armored(&rotation_public(0)))
         .bind(&owner.user.id)
         .execute(&app.db)
         .await
@@ -2716,16 +2671,15 @@ async fn key_rotation_refuses_keys_clients_could_not_use() {
     upgrade_account_key(&app, &owner.user.id).await;
     let before = stored_vault(&mut owner.user).await;
     let email = owner.signup.email.clone();
-    let origin = rotation_secret("origin");
+    let origin = rotation_secret(0);
     let certified =
         |uid: &str| candidate(0, uid).certify(&origin, SignatureType::CertGeneric, now(), None);
     let owner_uid = format!("Synthetic Owner <{email}>");
     let mut unbound = certified(&owner_uid);
     unbound.key.public_subkeys[0].signatures.clear();
     let mut foreign = certified(&owner_uid);
-    foreign.key.public_subkeys[0].signatures = rotation_public("next/1").public_subkeys[0]
-        .signatures
-        .clone();
+    foreign.key.public_subkeys[0].signatures =
+        rotation_public(2).public_subkeys[0].signatures.clone();
     let mut subkey_revoked = certified(&owner_uid);
     let revocation = signature_config(
         &subkey_revoked.secret.primary_key,
@@ -2820,10 +2774,7 @@ async fn a_rotation_retry_keeps_the_committed_certified_key() {
         .expect("committed key")
         .0;
     sqlx::query("UPDATE mail_directory_entry SET public_key_armored = $1 WHERE user_id = $2")
-        .bind(armored(&revoked_key(
-            &rotation_secret("next/0"),
-            committed_key,
-        )))
+        .bind(armored(&revoked_key(&rotation_secret(1), committed_key)))
         .bind(&owner.user.id)
         .execute(&app.db)
         .await
@@ -3024,7 +2975,7 @@ async fn key_rotation_rejects_ambiguous_packets_without_changing_the_vault() {
     upgrade_account_key(&app, &owner.user.id).await;
     let before = stored_vault(&mut owner.user).await;
     let next = candidate(0, &owner.signup.email).certify(
-        &rotation_secret("origin"),
+        &rotation_secret(0),
         SignatureType::CertGeneric,
         now(),
         None,

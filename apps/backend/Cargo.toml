@@ -50,6 +50,9 @@ webp.workspace = true
 
 [dev-dependencies]
 flate2.workspace = true
+# Exercise the rPGP RNG interface and verify that dependency diagnostics contain no identity/key data.
+rand08.workspace = true
+log = "0.4"
 # Paused time for the subscription scheduler's timer tests.
 tokio = { workspace = true, features = ["test-util"] }
 

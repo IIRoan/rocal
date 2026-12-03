@@ -24,10 +24,7 @@ impl SignedUser {
             .into_iter()
             .filter(|sig| {
                 if !sig.is_certification() {
-                    warn!(
-                        "ignoring unexpected signature {:?} after User ID packet",
-                        sig.typ()
-                    );
+                    warn!("ignoring unexpected signature after User ID packet");
                     false
                 } else {
                     true
@@ -43,7 +40,7 @@ impl SignedUser {
     where
         V: VerifyingKey + Serialize,
     {
-        debug!("verify signed user {self:#?}");
+        debug!("verify signed user");
         ensure!(!self.signatures.is_empty(), "no signatures found");
 
         for signature in &self.signatures {
@@ -59,7 +56,7 @@ impl SignedUser {
         K: KeyDetails + Serialize,
         V: VerifyingKey + Serialize,
     {
-        debug!("verify signed user {self:#?} with signer {signer:#?}");
+        debug!("verify signed user with signer");
         ensure!(!self.signatures.is_empty(), "no signatures found");
 
         for signature in &self.signatures {
@@ -107,10 +104,7 @@ impl SignedUserAttribute {
             .into_iter()
             .filter(|sig| {
                 if !sig.is_certification() {
-                    warn!(
-                        "ignoring unexpected signature {:?} after User Attribute packet",
-                        sig.typ()
-                    );
+                    warn!("ignoring unexpected signature after User Attribute packet");
                     false
                 } else {
                     true
@@ -126,7 +120,7 @@ impl SignedUserAttribute {
     where
         V: VerifyingKey + Serialize,
     {
-        debug!("verify signed attribute {self:?}");
+        debug!("verify signed attribute");
         ensure!(!self.signatures.is_empty(), "no signatures found");
 
         for signature in &self.signatures {
@@ -142,7 +136,7 @@ impl SignedUserAttribute {
         K: KeyDetails + Serialize,
         V: VerifyingKey + Serialize,
     {
-        debug!("verify signed attribute {self:#?} with signer {signer:#?}");
+        debug!("verify signed attribute with signer");
         ensure!(!self.signatures.is_empty(), "no signatures found");
 
         for signature in &self.signatures {

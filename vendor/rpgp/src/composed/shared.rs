@@ -247,36 +247,32 @@ pub(crate) fn filter_parsed_packet_results(p: Result<Packet>) -> Option<Result<P
             Some(p)
         }
         Err(e) => {
-            if let Error::Unsupported { ref message, .. } = e {
+            if matches!(&e, Error::Unsupported { .. }) {
                 // "Error::Unsupported" signals parser errors that we can safely ignore,  e.g.:
                 // - packets with unsupported versions
                 // - unknown non-critical packet types
                 // - experimental packet types
-                warn!("skipping unsupported packet: {e:?}");
-                debug!("error: {message}");
+                warn!("skipping unsupported packet");
                 return None;
             }
             if let Error::InvalidPacketContent { ref source } = &e {
                 let err: &Error = source; // unbox
-                if let Error::Unsupported { message, .. } = err {
+                if matches!(err, Error::Unsupported { .. }) {
                     // "Error::Unsupported" signals parser errors that we can safely ignore
                     // (e.g. packets with unsupported versions)
-                    warn!("skipping unsupported packet: {e:?}");
-                    debug!("error: {message}");
+                    warn!("skipping unsupported packet");
                     return None;
                 }
-                if let Error::EllipticCurve { source, .. } = err {
+                if matches!(err, Error::EllipticCurve { .. }) {
                     // this error happens in one SKS test key, presumably bad public key material.
                     // ignoring the packet seems safe.
-                    warn!("skipping bad elliptic curve data: {e:?}");
-                    debug!("error: {source:?}");
+                    warn!("skipping bad elliptic curve data");
                     return None;
                 }
             }
-            if let Error::PacketIncomplete { ref source, .. } = e {
+            if matches!(&e, Error::PacketIncomplete { .. }) {
                 // We ignore incomplete packets for now (some of these occur in the SKS dumps under `tests`)
-                warn!("skipping incomplete packet: {e:?}");
-                debug!("error: {source:?}");
+                warn!("skipping incomplete packet");
                 return None;
             }
 

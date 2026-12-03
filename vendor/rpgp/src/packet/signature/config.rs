@@ -287,7 +287,7 @@ impl SignatureConfig {
             "can not sign non certification as certification"
         );
 
-        debug!("signing certification {:#?}", self.typ);
+        debug!("signing certification");
 
         let mut hasher = self.hash_alg.new_hasher()?;
 
@@ -365,7 +365,7 @@ impl SignatureConfig {
             self.version(),
             signer.version()
         );
-        debug!("signing subkey binding: {self:#?} - {signer:#?} - {signee:#?}");
+        debug!("signing subkey binding");
 
         let mut hasher = self.hash_alg.new_hasher()?;
 
@@ -413,7 +413,7 @@ impl SignatureConfig {
             self.version(),
             signer.version()
         );
-        debug!("signing primary key binding: {self:#?} - {signer:#?} - {signee:#?}");
+        debug!("signing primary key binding");
 
         let mut hasher = self.hash_alg.new_hasher()?;
 
@@ -450,7 +450,7 @@ impl SignatureConfig {
             self.version(),
             signing_key.version()
         );
-        debug!("signing key ({:?}): {self:#?} - {key:#?}", self.typ);
+        debug!("signing key ()");
 
         ensure!(
             [SignatureType::Key, SignatureType::KeyRevocation].contains(&self.typ),
@@ -522,7 +522,7 @@ impl SignatureConfig {
                 // hashed subpackets
                 let mut hashed_subpackets = Vec::new();
                 for packet in &self.hashed_subpackets {
-                    debug!("hashing {packet:#?}");
+                    debug!("hashing");
 
                     // If a subpacket is encountered that is marked critical but is unknown to the
                     // evaluating implementation, the evaluator SHOULD consider the signature to be
@@ -889,16 +889,8 @@ mod tests {
         let alice_pub: SignedPublicKey = alice.into();
         let bob_pub: SignedPublicKey = bob.into();
 
-        log::debug!(
-            "alice:\n{}",
-            alice_pub
-                .to_armored_string(ArmorOptions::default())
-                .unwrap()
-        );
-        log::debug!(
-            "bob:\n{}",
-            bob_pub.to_armored_string(ArmorOptions::default()).unwrap()
-        );
+        log::debug!("alice:\\n");
+        log::debug!("bob:\\n");
 
         // verify dks signature packet over bob, check with alice's key
         dks.verify_key_third_party(&bob_pub.primary_key, &alice_pub.primary_key)

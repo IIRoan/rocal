@@ -18,11 +18,14 @@ use crate::{
     parsing_reader::BufReadParsing,
     ser::Serialize,
     types::{
-        DecryptionKey, EskType, KeyDetails, Password, PkeskBytes, PkeskVersion, Seipdv1ReadMode,
+        DecryptionKey, EskType, Password, PkeskBytes, PkeskVersion, Seipdv1ReadMode,
         SkeskVersion, Tag, VerifyingKey,
     },
     util::impl_try_from_into,
 };
+
+#[cfg(test)]
+use crate::types::KeyDetails;
 
 pub trait DebugBufRead: BufRead + std::fmt::Debug + Send {}
 
@@ -58,7 +61,7 @@ impl MessageReader<'_> {
                             | Tag::Marker
                             | Tag::UnassignedNonCritical(_)
                             | Tag::Experimental(_) => {
-                                debug!("ignoring trailing packet: {tag:?}");
+                                debug!("ignoring trailing packet");
                                 // consume the trailing packet, to ensure we fully process all data
 
                                 let mut out = Vec::new();
@@ -75,8 +78,8 @@ impl MessageReader<'_> {
                             }
                         }
                     }
-                    Some(Err(err)) => {
-                        warn!("failed to parse trailing data: {err:?}");
+                    Some(Err(_)) => {
+                        warn!("failed to parse trailing data");
                         return Err(io::Error::new(
                             io::ErrorKind::InvalidInput,
                             "unexpected trailing bytes found",
@@ -97,7 +100,7 @@ impl MessageReader<'_> {
                 // discard excess data in the compressed packet
                 let excess = compressed_body_reader.drain()?;
                 if excess > 0 {
-                    debug!("discarded excess data in compressed packet: {excess}");
+                    debug!("discarded excess data in compressed packet");
                 }
 
                 let message_reader = compressed_body_reader.get_mut();
@@ -711,8 +714,7 @@ impl<'a> Edata<'a> {
         key: &PlainSessionKey,
         options: DecryptionOptions,
     ) -> Result<()> {
-        let protected = self.tag() == Tag::SymEncryptedProtectedData;
-        debug!("decrypt_permissive {options:?}: protected = {protected:?}");
+        debug!("decrypting with explicit options");
 
         match self {
             Self::SymEncryptedProtectedData { reader } => {
@@ -1235,7 +1237,7 @@ impl TheRing<'_> {
                         );
                         skesks.push(k)
                     } else {
-                        warn!("skipping unsupported SKESK {:?}", k.version());
+                        warn!("skipping unsupported SKESK");
                     }
                 }
             }
@@ -1245,7 +1247,7 @@ impl TheRing<'_> {
         let mut pkesk_session_keys = Vec::new();
 
         for esk in &pkesks {
-            debug!("checking esk: {:?}/{:?}", esk.id(), esk.fingerprint());
+            debug!("checking encrypted session key");
             for (i, (key, key_result)) in self
                 .secret_keys
                 .iter()
@@ -1257,8 +1259,8 @@ impl TheRing<'_> {
                 let typ = match esk.version() {
                     PkeskVersion::V3 => EskType::V3_4,
                     PkeskVersion::V6 => EskType::V6,
-                    PkeskVersion::Other(v) => {
-                        warn!("unexpected PKESK version {v}");
+                    PkeskVersion::Other(_) => {
+                        warn!("unexpected PKESK version");
                         continue;
                     }
                 };
@@ -1266,10 +1268,7 @@ impl TheRing<'_> {
                 let values = esk.values()?;
 
                 // try primary key
-                debug!(
-                    "checking primary key: {:?}",
-                    key.primary_key.legacy_key_id()
-                );
+                debug!("checking primary key");
                 if esk.match_identity(key.primary_key.public_key()) {
                     let (res, session_key) = self.try_decrypt(
                         values,
@@ -1293,7 +1292,7 @@ impl TheRing<'_> {
                         break;
                     }
 
-                    debug!("checking subkey: {:?}", subkey.legacy_key_id());
+                    debug!("checking subkey");
                     if esk.match_identity(subkey.public_key()) {
                         // Detect and reject forwardee keys if DecryptionOptions::draft_forwarding is unset
                         // (only subkeys can currently be forwardee keys, because only subkeys can be decryption keys)
@@ -1301,7 +1300,7 @@ impl TheRing<'_> {
                         if !self.decrypt_options.draft_forwarding
                             && subkey.key.public_key().is_forwardee_key()
                         {
-                            debug!("draft_forwarding unset in DecryptionOptions, not trying forwardee key: {:?}",  subkey.key.public_key().fingerprint());
+                            debug!("draft_forwarding unset in DecryptionOptions, not trying forwardee key");
 
                             *key_result = InnerRingResult::Invalid;
                             continue; // go to next subkey
@@ -1336,7 +1335,7 @@ impl TheRing<'_> {
             {
                 // Skip v5 SKESK unless gnupg_aead is enabled
                 if !self.decrypt_options.gnupg_aead && esk.version() == SkeskVersion::V5 {
-                    debug!("skipping v5 SKESK because allow_gnupg_aead is not enabled: {esk:?}");
+                    debug!("skipping v5 SKESK because allow_gnupg_aead is not enabled");
                     continue;
                 }
 
@@ -1438,10 +1437,7 @@ impl TheRing<'_> {
         dec: &dyn DecryptionKey,
         is_locked: bool,
     ) -> (InnerRingResult, Option<PlainSessionKey>) {
-        debug!(
-            "found matching key {:?}, trying to decrypt",
-            dec.fingerprint()
-        );
+        debug!("found matching key, trying to decrypt");
         if is_locked {
             let mut res = InnerRingResult::Unchecked;
 
@@ -1453,13 +1449,13 @@ impl TheRing<'_> {
 
                         return (InnerRingResult::Ok, Some(session_key));
                     }
-                    Ok(Err(err)) => {
-                        debug!("failed to decrypt session key: {:?}", err);
+                    Ok(Err(_)) => {
+                        debug!("failed to decrypt session key");
 
                         return (InnerRingResult::Invalid, None);
                     }
-                    Err(err) => {
-                        debug!("failed to unlock key: {:?}", err);
+                    Err(_) => {
+                        debug!("failed to unlock key");
                         res = InnerRingResult::InvalidPassword;
                     }
                 }
@@ -1475,8 +1471,8 @@ impl TheRing<'_> {
 
                     (InnerRingResult::Ok, Some(session_key))
                 }
-                Ok(Err(err)) | Err(err) => {
-                    debug!("failed to decrypt session key: {:?}", err);
+                Ok(Err(_)) | Err(_) => {
+                    debug!("failed to decrypt session key");
                     (InnerRingResult::Invalid, None)
                 }
             }

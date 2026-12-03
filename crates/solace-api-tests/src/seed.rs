@@ -1,12 +1,17 @@
 //! Synthetic test data created through a running backend, so auth rows are exactly what that backend writes.
 
 use std::path::Path;
+use std::sync::LazyLock;
 
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
-use pgp::composed::{ArmorOptions, Deserializable, SignedPublicKey, SignedSecretKey};
+use pgp::composed::{
+    ArmorOptions, EncryptionCaps, KeyType, SecretKeyParamsBuilder, SignedSecretKey,
+    SubkeyParamsBuilder,
+};
+use pgp::crypto::{aead::AeadAlgorithm, hash::HashAlgorithm, sym::SymmetricKeyAlgorithm};
 use pgp::packet::UserId;
-use pgp::types::{PacketHeaderVersion, Password};
+use pgp::types::{KeyDetails, KeyVersion, PacketHeaderVersion, Password, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection};
@@ -388,21 +393,51 @@ async fn seed_settings_and_push(agent: &mut Agent, index: usize) -> Result<()> {
     Ok(())
 }
 
+/// Fresh test-only keys cached in memory for this process; private keys never come from Git.
+pub fn current_mail_key(index: usize) -> Result<&'static SignedSecretKey> {
+    static KEYS: LazyLock<Result<Vec<SignedSecretKey>, &'static str>> = LazyLock::new(|| {
+        (0..4)
+            .map(|_| {
+                // Stable fixture dates preserve timestamp assertions while every key is freshly random.
+                let created_at = Timestamp::from_secs(1_796_040_000);
+                let subkey = SubkeyParamsBuilder::default()
+                    .version(KeyVersion::V6)
+                    .created_at(created_at)
+                    .key_type(KeyType::MlKem768X25519)
+                    .can_encrypt(EncryptionCaps::All)
+                    .build()
+                    .map_err(|_| "invalid synthetic mail subkey parameters")?;
+                SecretKeyParamsBuilder::default()
+                    .version(KeyVersion::V6)
+                    .created_at(created_at)
+                    .key_type(KeyType::MlDsa65Ed25519)
+                    .can_certify(true)
+                    .can_sign(true)
+                    .primary_user_id("Synthetic Fixture <fixture@solace.test>".into())
+                    .feature_seipd_v1(false)
+                    .feature_seipd_v2(true)
+                    .preferred_symmetric_algorithms(vec![SymmetricKeyAlgorithm::AES256].into())
+                    .preferred_hash_algorithms(vec![HashAlgorithm::Sha512].into())
+                    .preferred_aead_algorithms(
+                        vec![(SymmetricKeyAlgorithm::AES256, AeadAlgorithm::Ocb)].into(),
+                    )
+                    .subkey(subkey)
+                    .build()
+                    .map_err(|_| "invalid synthetic mail key parameters")?
+                    .generate(rand08::thread_rng())
+                    .map_err(|_| "synthetic mail key generation failed")
+            })
+            .collect()
+    });
+    KEYS.as_ref()
+        .map(|keys| &keys[index % keys.len()])
+        .map_err(|message| Error::Unexpected((*message).into()))
+}
+
 /// A synthetic current-profile certificate self-certified for a disposable test account.
 pub fn current_mail_public_key(index: usize, email: &str) -> Result<(String, String)> {
-    let keys: Value = serde_json::from_str(include_str!("../fixtures/pgp/current-mail-keys.json"))?;
-    let entry = &keys["keys"][index % 4];
-    let field = |name| {
-        entry[name]
-            .as_str()
-            .ok_or_else(|| Error::Unexpected("invalid synthetic mail fixture".into()))
-    };
-    let secret = SignedSecretKey::from_string(field("privateKeyArmored")?)
-        .map_err(|_| Error::Unexpected("invalid synthetic mail secret".into()))?
-        .0;
-    let mut public = SignedPublicKey::from_string(field("publicKeyArmored")?)
-        .map_err(|_| Error::Unexpected("invalid synthetic mail certificate".into()))?
-        .0;
+    let secret = current_mail_key(index)?;
+    let mut public = secret.to_public_key();
     let id = UserId::from_str(PacketHeaderVersion::New, email)
         .map_err(|_| Error::Unexpected("invalid synthetic mail address".into()))?;
     public.details.users.push(
@@ -417,7 +452,10 @@ pub fn current_mail_public_key(index: usize, email: &str) -> Result<(String, Str
     let armor = public
         .to_armored_string(ArmorOptions::default())
         .map_err(|_| Error::Unexpected("synthetic mail armor failed".into()))?;
-    Ok((armor, field("fingerprint")?.to_owned()))
+    Ok((
+        armor,
+        public.primary_key.fingerprint().to_string().to_uppercase(),
+    ))
 }
 
 async fn bootstrap_mailbox(agent: &mut Agent, email: &str, key: usize) -> Result<()> {

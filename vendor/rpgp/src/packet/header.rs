@@ -160,7 +160,7 @@ impl PacketHeader {
 
 impl Serialize for PacketHeader {
     fn to_writer<W: std::io::Write>(&self, writer: &mut W) -> Result<()> {
-        debug!("writing packet header {self:?}");
+        debug!("writing packet header");
 
         match self {
             Self::New { header, length } => {

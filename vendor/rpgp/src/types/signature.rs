@@ -30,7 +30,7 @@ impl SignatureBytes {
 
         match &self {
             SignatureBytes::Mpis(mpis) => {
-                debug!("writing {} signature MPIs", mpis.len());
+                debug!("writing signature MPIs");
                 // the actual signature
                 for val in mpis {
                     val.to_writer(writer)?;

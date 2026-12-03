@@ -352,8 +352,7 @@ impl<'a, R: Read> Builder<'a, R, NoEncryption> {
     {
         let session_key = sym_alg.new_session_key(&mut rng);
 
-        let mut salt = [0u8; 32];
-        rng.fill_bytes(&mut salt);
+        let salt = rng.gen::<[u8; 32]>();
 
         Builder {
             source: self.source,
@@ -828,7 +827,7 @@ impl<'a, R: Read, E: Encryption> Builder<'a, R, E> {
 
         match self.source {
             Source::Bytes { name, bytes } => {
-                debug!("sourcing bytes {:?}: {} bytes", name, bytes.len());
+                debug!("sourcing literal data");
                 // If the size is larger than u32::MAX switch to None, as
                 // fixed packets can only be at most u32::MAX size large
                 let len = bytes.len().try_into().ok();
@@ -856,7 +855,7 @@ impl<'a, R: Read, E: Encryption> Builder<'a, R, E> {
                 };
                 let file_name: Bytes = in_file_name.as_encoded_bytes().to_vec().into();
 
-                debug!("sourcing file {:?}: {} bytes", file_name, in_meta.len());
+                debug!("sourcing file data");
 
                 let in_file = BufReader::new(in_file);
                 // If the size is larger than u32::MAX switch to None, as
@@ -941,7 +940,7 @@ impl<'a, R: Read, E: Encryption> Builder<'a, R, E> {
         P: AsRef<Path>,
     {
         let out_path: &Path = out_path.as_ref();
-        debug!("writing to file: {}", out_path.display());
+        debug!("writing to file");
         if let Some(parent) = out_path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -971,7 +970,7 @@ impl<'a, R: Read, E: Encryption> Builder<'a, R, E> {
         P: AsRef<Path>,
     {
         let out_path: &Path = out_path.as_ref();
-        debug!("writing to file: {}", out_path.display());
+        debug!("writing to file");
         if let Some(parent) = out_path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -1214,7 +1213,7 @@ fn encrypt_write<R: std::io::Read, W: std::io::Write>(
     mut encrypted: R,
     mut out: W,
 ) -> Result<()> {
-    debug!("encrypt {tag:?}: at {partial_chunk_size} chunks, total len: {len:?}");
+    debug!("encrypting packet chunks");
     match len {
         None => {
             let config_len = config.write_len();
@@ -1234,7 +1233,7 @@ fn encrypt_write<R: std::io::Read, W: std::io::Write>(
                     if read < first_chunk_size {
                         // finished reading, all data fits into a single chunk
                         let size = (read + config_len).try_into()?;
-                        debug!("single chunk of size {size}");
+                        debug!("writing a single packet chunk");
                         (PacketLength::Fixed(size), read)
                     } else {
                         (PacketLength::Partial(partial_chunk_size.try_into()?), read)
@@ -1255,13 +1254,13 @@ fn encrypt_write<R: std::io::Read, W: std::io::Write>(
                 if is_first {
                     let packet_header =
                         PacketHeader::from_parts(PacketHeaderVersion::New, tag, length)?;
-                    debug!("first packet {packet_header:?}");
+                    debug!("first packet");
 
                     packet_header.to_writer(&mut out)?;
                     config.to_writer(&mut out)?;
                     is_first = false;
                 } else {
-                    debug!("partial packet {length:?}");
+                    debug!("partial packet");
                     length.to_writer_new(&mut out)?;
                 }
 
@@ -1840,8 +1839,6 @@ mod tests {
 
             assert_eq!(decrypted.literal_data_header().unwrap().file_name(), "");
             assert_eq!(&decrypted.as_data_vec().unwrap(), &buf);
-
-            dbg!(&result);
 
             assert_eq!(result.secret_keys, vec![InnerRingResult::Ok]);
             assert_eq!(result.message_password, vec![InnerRingResult::Ok]);

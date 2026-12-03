@@ -98,7 +98,7 @@ impl SignedPublicKey {
     ) -> Self {
         public_subkeys.retain(|key| {
             if key.signatures.is_empty() {
-                warn!("ignoring unsigned {:?}", key.key);
+                warn!("ignoring unsigned public key");
                 false
             } else {
                 true
@@ -276,10 +276,7 @@ impl SignedPublicSubKey {
             if sig.typ() != Some(SignatureType::SubkeyBinding)
                 && sig.typ() != Some(SignatureType::SubkeyRevocation)
             {
-                warn!(
-                    "ignoring unexpected signature {:?} after Subkey packet",
-                    sig.typ()
-                );
+                warn!("ignoring unexpected signature after Subkey packet");
                 false
             } else {
                 true

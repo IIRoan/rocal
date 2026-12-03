@@ -137,26 +137,17 @@ impl OnePassSignature {
         };
 
         if self.typ != sig_config.typ {
-            debug!(
-                "Unmatched signature type: Ops {:?}, Sig {:?}",
-                self.typ, sig_config.typ
-            );
+            debug!("Mismatched signature type");
             return false;
         }
 
         if self.hash_algorithm != sig_config.hash_alg {
-            debug!(
-                "Unmatched hash algorithms: Ops {:?}, Sig {:?}",
-                self.hash_algorithm, sig_config.hash_alg
-            );
+            debug!("Mismatched hash algorithms");
             return false;
         }
 
         if self.pub_algorithm != sig_config.pub_alg {
-            debug!(
-                "Unmatched public key algorithms: Ops {:?}, Sig {:?}",
-                self.pub_algorithm, sig_config.pub_alg
-            );
+            debug!("Mismatched public key algorithms");
             return false;
         }
 
@@ -167,14 +158,12 @@ impl OnePassSignature {
                 SignatureVersionSpecific::V6 { salt: sig_salt, .. },
             ) => {
                 if ops_salt != sig_salt {
-                    debug!(
-                        "Salt mismatch between Ops and Signature: {ops_salt:02x?} / {sig_salt:02x?}"
-                    );
+                    debug!("Salt mismatch between one-pass signature and signature");
                     return false;
                 }
             }
             _ => {
-                debug!("Illegal combination of Ops and Signature version: {self:?}, {sig:?}");
+                debug!("Illegal combination of Ops and Signature version");
                 return false;
             }
         }

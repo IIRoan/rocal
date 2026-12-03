@@ -38,7 +38,7 @@ impl Serialize for Signature {
 
                     // salt, if v6
                     if let SignatureVersionSpecific::V6 { salt } = &config.version_specific {
-                        debug!("writing salt {} bytes", salt.len());
+                        debug!("writing salt bytes");
                         writer.write_u8(salt.len().try_into()?)?;
                         writer.write_all(salt)?;
                     }
@@ -137,7 +137,7 @@ impl Subpacket {
 
 impl Serialize for SubpacketData {
     fn to_writer<W: io::Write>(&self, writer: &mut W) -> Result<()> {
-        debug!("writing subpacket: {self:?}");
+        debug!("writing subpacket");
         match &self {
             SubpacketData::SignatureCreationTime(t) => {
                 t.to_writer(writer)?;
