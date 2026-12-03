@@ -29,6 +29,19 @@ describe("StalwartPlanTests", () => {
   });
 });
 
+describe("MailExchangerPlanTests", () => {
+  type Settings = { mailExchangers: Record<string, { hostname: string }> };
+  type Domain = { name: string; certificateManagement: { subjectAlternativeNames: Record<string, boolean> } };
+
+  it("both MX hosts are published and named in the certificate", () => {
+    const hosts = Object.values(planEntry<Settings>("SystemSettings").value.mailExchangers).map(({ hostname }) => hostname);
+    assert.deepEqual(hosts, ["mx.solace.onl", "mx2.solace.onl"]);
+    const [{ name, certificateManagement }] = Object.values(planEntry<Record<string, Domain>>("Domain").value);
+    const names = Object.keys(certificateManagement.subjectAlternativeNames);
+    for (const host of hosts) assert.ok(names.includes(host.replace(`.${name}`, "")), host);
+  });
+});
+
 describe("RestrictedHttpsListenerPlanTests", () => {
   type Listener = { name: string; protocol: string; useTls: boolean; implicitTls: boolean; bind: Record<string, boolean> };
   type Http = { allowedEndpoints: { else: string; match: Record<string, { if: string; then: string }> } };
