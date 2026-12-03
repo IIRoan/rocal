@@ -1,5 +1,12 @@
 import { bootstrapMailboxForAccount } from "./account-bootstrap";
 
+const mockMigrationStatus = jest.fn();
+jest.mock("@workspace/native-core/lib/api", () => ({
+  calendarApiService: {
+    getEncryptionMigrationStatus: () => mockMigrationStatus(),
+  },
+}));
+
 jest.mock("@workspace/logger", () => ({
   createLogger: () => ({
     debug: jest.fn(),
@@ -49,6 +56,7 @@ jest.mock("openpgp", () => ({
 describe("bootstrapMailboxForAccount", () => {
   beforeEach(() => {
     jest.resetAllMocks();
+    mockMigrationStatus.mockResolvedValue({ postQuantumWritersEnabled: false });
     mockSession = { userId: "user-1", accountKey: {} };
     mockWrapVaultSecret.mockImplementation(
       async (secret: string) => `wrapped:${secret}`,
@@ -140,16 +148,31 @@ describe("bootstrapMailboxForAccount", () => {
   it("never provisions with a secret sealed under another account's key", async () => {
     mockSession = { userId: "someone-else", accountKey: {} };
     await expect(
-      bootstrapMailboxForAccount({ userId: "user-1", email: "alice@example.com" }),
+      bootstrapMailboxForAccount({
+        userId: "user-1",
+        email: "alice@example.com",
+      }),
     ).rejects.toThrow("encryption keys");
 
     mockSession = { userId: "user-1", accountKey: {} };
     mockCreateEncryptedMailVault.mockImplementationOnce(async () => {
       mockSession = { userId: "user-2", accountKey: {} };
-      return { encryptedVaultB64: "vault-b64", kdf: "argon2id", kdfParams: { saltB64: "salt", memoryKiB: 8192, iterations: 1, parallelism: 1 } };
+      return {
+        encryptedVaultB64: "vault-b64",
+        kdf: "argon2id",
+        kdfParams: {
+          saltB64: "salt",
+          memoryKiB: 8192,
+          iterations: 1,
+          parallelism: 1,
+        },
+      };
     });
     await expect(
-      bootstrapMailboxForAccount({ userId: "user-1", email: "alice@example.com" }),
+      bootstrapMailboxForAccount({
+        userId: "user-1",
+        email: "alice@example.com",
+      }),
     ).rejects.toThrow("Your account changed during mailbox setup.");
     expect(mockBootstrapAccountMailbox).not.toHaveBeenCalled();
   });

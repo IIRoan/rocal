@@ -34,7 +34,8 @@ pub const KEY_RECOVERY_REQUIRED: &str =
 /// Describes legacy clients that omit `kdfIterations`.
 const DEFAULT_PASSWORD_KDF_ITERATIONS: i32 = 310_000;
 /// Mirrors `unwrapPasswordEnvelope` in `packages/e2ee/src/e2ee-module.ts`, which refuses anything else.
-const ARGON2ID_PASSES: std::ops::RangeInclusive<i32> = 3..=10;
+const ARGON2ID_PASSES: std::ops::RangeInclusive<i32> =
+    crate::crypto_policy::PASSWORD_PASSES_MIN..=crate::crypto_policy::PASSWORD_PASSES_MAX;
 
 pub async fn migration_status(
     state: &AppState,
@@ -71,12 +72,17 @@ pub async fn migration_status(
             .into_tuple::<(i32, Option<String>)>()
             .one(&state.db)
             .await?;
-        if key_algorithm == "openpgp-mlkem768-x25519"
+        let key_version = match key_algorithm.as_str() {
+            "openpgp-mldsa65-ed25519-mlkem768-x25519" => 3,
+            "openpgp-mlkem768-x25519" => 2,
+            _ => 1,
+        };
+        if key_version >= 2
             && vault.is_some_and(|(version, wrapping)| {
-                version >= 2 && wrapping.as_deref() == Some("e2ee-account-key-v2")
+                version >= key_version && wrapping.as_deref() == Some("e2ee-account-key-v2")
             })
         {
-            2
+            key_version
         } else {
             1
         }
@@ -88,6 +94,7 @@ pub async fn migration_status(
         mail_key_version,
         mail_required,
         migrated: account_key_version >= 2 && (!mail_required || mail_key_version >= 2),
+        post_quantum_writers_enabled: state.config.post_quantum_writers_enabled,
     })
 }
 
@@ -195,7 +202,7 @@ fn kdf_parameters(
             let iterations = request
                 .kdf_iterations
                 .unwrap_or(DEFAULT_PASSWORD_KDF_ITERATIONS);
-            if iterations < 100_000 {
+            if iterations < crate::crypto_policy::PASSWORD_PBKDF2_MIN {
                 return Err(AppError::field(
                     "KDF iterations must be at least 100000",
                     "kdfIterations",

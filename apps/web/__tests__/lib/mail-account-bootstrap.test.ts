@@ -6,6 +6,15 @@ jest.mock("../../lib/auth-client", () => ({
   },
 }));
 
+const mockMigrationStatus = jest.fn(async () => ({
+  postQuantumWritersEnabled: false,
+}));
+jest.mock("../../lib/calendar-api-service", () => ({
+  calendarApiService: {
+    getEncryptionMigrationStatus: () => mockMigrationStatus(),
+  },
+}));
+
 const mockWrapVaultSecret = jest.fn(
   async (secret: string): Promise<string | null> => `wrapped:${secret}`,
 );
@@ -57,7 +66,9 @@ import { mailCryptoWorkerClient } from "../../lib/mail/worker-client";
 const mockBootstrapAccountMailbox = jest.mocked(
   mailDemoApiService.bootstrapAccountMailbox,
 );
-const mockGetSession = jest.mocked<(...args: Parameters<typeof authClient.getSession>) => Promise<unknown>>(authClient.getSession);
+const mockGetSession = jest.mocked<
+  (...args: Parameters<typeof authClient.getSession>) => Promise<unknown>
+>(authClient.getSession);
 
 describe("bootstrapMailboxForAccount", () => {
   beforeEach(async () => {
@@ -65,9 +76,14 @@ describe("bootstrapMailboxForAccount", () => {
     mockGetSession.mockResolvedValue(null as any);
     mockEncryptionSession = {
       userId: "user-1",
-      accountKey: await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt"]),
+      accountKey: await crypto.subtle.generateKey(
+        { name: "AES-GCM", length: 256 },
+        false,
+        ["encrypt"],
+      ),
     };
     mockActiveSession = () => mockEncryptionSession;
+    mockMigrationStatus.mockResolvedValue({ postQuantumWritersEnabled: false });
 
     jest.mocked(mailCryptoWorkerClient.generateKeyPair).mockResolvedValue({
       publicKeyArmored: "public-key-armored",
@@ -107,6 +123,7 @@ describe("bootstrapMailboxForAccount", () => {
       email: "alice@solace.onl",
       privateKeyPassphrase: "sealed-secret",
       postQuantum: false,
+      postQuantumSignatures: false,
     });
     expect(createEncryptedMailVault).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -228,6 +245,7 @@ describe("bootstrapMailboxForAccount", () => {
       email: "bob@solace.onl",
       privateKeyPassphrase: "sealed-secret",
       postQuantum: false,
+      postQuantumSignatures: false,
     });
   });
 
@@ -354,13 +372,20 @@ describe("bootstrapMailboxForAccount", () => {
   it("never provisions with a secret sealed under another account's key", async () => {
     if (mockEncryptionSession) mockEncryptionSession.userId = "someone-else";
     await expect(
-      bootstrapMailboxForAccount({ userId: "user-1", email: "alice@solace.onl" }),
+      bootstrapMailboxForAccount({
+        userId: "user-1",
+        email: "alice@solace.onl",
+      }),
     ).rejects.toThrow("Mailbox setup needs your encryption keys unlocked");
     expect(mockWrapVaultSecret).not.toHaveBeenCalled();
 
     mockEncryptionSession = {
       userId: "user-1",
-      accountKey: await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt"]),
+      accountKey: await crypto.subtle.generateKey(
+        { name: "AES-GCM", length: 256 },
+        false,
+        ["encrypt"],
+      ),
     };
     const started = mockEncryptionSession;
     jest.mocked(createEncryptedMailVault).mockImplementationOnce(async () => {
@@ -368,12 +393,42 @@ describe("bootstrapMailboxForAccount", () => {
       return {
         encryptedVaultB64: "encrypted-vault-b64",
         kdf: "argon2id",
-        kdfParams: { saltB64: "salt-b64", memoryKiB: 65536, iterations: 3, parallelism: 4 },
+        kdfParams: {
+          saltB64: "salt-b64",
+          memoryKiB: 65536,
+          iterations: 3,
+          parallelism: 4,
+        },
       };
     });
     await expect(
-      bootstrapMailboxForAccount({ userId: "user-1", email: "alice@solace.onl" }),
+      bootstrapMailboxForAccount({
+        userId: "user-1",
+        email: "alice@solace.onl",
+      }),
     ).rejects.toThrow("Your account changed during mailbox setup.");
     expect(mockBootstrapAccountMailbox).not.toHaveBeenCalled();
+  });
+
+  it("creates a v3 signing key only after coordinated writer activation", async () => {
+    if (!mockEncryptionSession) throw new Error("Missing synthetic session");
+    registerAccountKeyRing(mockEncryptionSession.accountKey, []);
+    mockMigrationStatus.mockResolvedValue({ postQuantumWritersEnabled: true });
+    await bootstrapMailboxForAccount({
+      userId: "user-1",
+      email: "pq-signing@solace.test",
+    });
+    expect(mailCryptoWorkerClient.generateKeyPair).toHaveBeenCalledWith(
+      expect.objectContaining({
+        postQuantum: true,
+        postQuantumSignatures: true,
+      }),
+    );
+    expect(mockBootstrapAccountMailbox).toHaveBeenCalledWith(
+      expect.objectContaining({
+        vaultVersion: 3,
+        wrapAlgorithm: "e2ee-account-key-v2",
+      }),
+    );
   });
 });

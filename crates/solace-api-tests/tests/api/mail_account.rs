@@ -2,7 +2,7 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use pgp::composed::{ArmorOptions, Deserializable, SignedPublicKey, SignedSecretKey};
+use pgp::composed::{ArmorOptions, Deserializable, Message, SignedPublicKey, SignedSecretKey};
 use pgp::packet::{
     KeyFlags, SecretKey, Signature, SignatureConfig, SignatureType, Subpacket, SubpacketData,
     UserId,
@@ -1819,6 +1819,46 @@ fn candidate(index: usize, uid: &str) -> Candidate {
     Candidate { secret, key, id }
 }
 
+fn signed_candidate(uid: &str) -> Candidate {
+    let fixture: Value =
+        serde_json::from_str(&fixture_key("pq-signing-key.json")).expect("synthetic signing key");
+    assert_eq!(fixture["syntheticOnly"], true);
+    let secret =
+        SignedSecretKey::from_string(fixture["privateKeyArmored"].as_str().expect("private key"))
+            .expect("synthetic secret")
+            .0;
+    let mut key =
+        SignedPublicKey::from_string(fixture["publicKeyArmored"].as_str().expect("public key"))
+            .expect("synthetic public key")
+            .0;
+    let id = UserId::from_str(PacketHeaderVersion::New, uid).expect("user ID");
+    let user = id
+        .sign(
+            rand08::thread_rng(),
+            &secret.primary_key,
+            &key.primary_key,
+            &Password::empty(),
+        )
+        .expect("hybrid self certification");
+    key.details.users.push(user);
+    Candidate { secret, key, id }
+}
+
+fn signed_bootstrap_request(email: &str) -> MailBootstrapRequest {
+    let mut request = bootstrap_request(0);
+    let candidate = signed_candidate(email);
+    request.public_key_armored = candidate.armored();
+    request.fingerprint = candidate
+        .key
+        .primary_key
+        .fingerprint()
+        .to_string()
+        .to_uppercase();
+    request.vault_version = 3;
+    request.wrap_algorithm = Some(Some("e2ee-account-key-v2".into()));
+    request
+}
+
 impl Candidate {
     /// Adds `signer`'s `typ` signature over the user ID, such as a certification or its revocation.
     fn certify(
@@ -1951,6 +1991,163 @@ const CURRENT_CLIENT: [(&str, &str); 2] = [
 ];
 
 #[tokio::test]
+async fn hybrid_signing_writers_wait_for_rollout_activation_without_changing_the_mailbox() {
+    let app =
+        TestApp::spawn_with_config(|config| config.post_quantum_writers_enabled = false).await;
+    let mut user = app.user().await;
+    upgrade_account_key(&app, &user.id).await;
+    let request = signed_bootstrap_request(&user.email);
+    ok(user
+        .agent
+        .send(
+            Method::POST,
+            "/api/mail/account/bootstrap",
+            Some(json_body(&request)),
+            &CURRENT_CLIENT,
+        )
+        .await
+        .and_then(|response| response.expect_status(409)));
+    assert_eq!(count(&app.db, ENTRY_COUNT, &user.id).await, 0);
+    let status = ok(user
+        .agent
+        .send(Method::GET, "/api/e2ee/migration", None, &CURRENT_CLIENT)
+        .await
+        .and_then(|response| response.value()));
+    assert_eq!(status["postQuantumWritersEnabled"], false);
+}
+
+#[tokio::test]
+async fn hybrid_signing_keys_activate_on_stalwart_and_cannot_downgrade_their_vault() {
+    let app = TestApp::spawn_with_config(|config| config.post_quantum_writers_enabled = true).await;
+    let mut user = app.user().await;
+    upgrade_account_key(&app, &user.id).await;
+    let request = signed_bootstrap_request(&user.email);
+    let signup: MailSignup = ok(user
+        .agent
+        .send(
+            Method::POST,
+            "/api/mail/account/bootstrap",
+            Some(json_body(&request)),
+            &CURRENT_CLIENT,
+        )
+        .await
+        .and_then(|response| response.expect_status(200))
+        .and_then(|response| response.dto()));
+    assert!(signup.encryption_at_rest_enabled);
+    let before = stored_vault(&mut user).await;
+    assert_eq!(before.vault_version, 3);
+    let status = ok(user
+        .agent
+        .send(Method::GET, "/api/e2ee/migration", None, &CURRENT_CLIENT)
+        .await
+        .and_then(|response| response.value()));
+    assert_eq!(status["postQuantumWritersEnabled"], true);
+    assert_eq!(status["mailKeyVersion"], 3);
+    assert_eq!(status["migrated"], true);
+    let counts = sqlx::query_as::<_, (i64, i64, i64, i64, i64, i64, i64)>(include_str!(
+        "../../../../scripts/post-quantum-status.sql"
+    ))
+    .fetch_one(&app.db)
+    .await
+    .expect("aggregate migration report");
+    assert_eq!((counts.1, counts.3, counts.5, counts.6), (1, 0, 1, 0));
+    let downgraded = json!({
+        "vaultVersion": 2, "encryptedVaultB64": "c3ludGhldGlj", "kdf": "argon2id", "kdfParams": kdf_params(),
+        "wrappedSecret": request.wrapped_secret, "wrapAlgorithm": "e2ee-account-key-v2", "expectedEncryptedVaultB64": before.encrypted_vault_b64,
+    });
+    ok(user
+        .agent
+        .send(
+            Method::PUT,
+            "/api/mail/account/vault-backup",
+            Some(downgraded),
+            &CURRENT_CLIENT,
+        )
+        .await
+        .and_then(|response| response.expect_status(409)));
+    assert_eq!(stored_vault(&mut user).await, before);
+    let remote = stalwart_account(&app, &signup.stalwart_account_id.0)
+        .await
+        .expect("Stalwart account");
+    assert_eq!(
+        remote["encryptionAtRest"]["publicKey"],
+        signup.stalwart_public_key_id
+    );
+    set_bridge_password(&app, &signup.stalwart_account_id.0, &user.id, &user.email).await;
+    ok(user
+        .agent
+        .send(
+            Method::GET,
+            "/api/mail/oauth/access-token",
+            None,
+            &CURRENT_CLIENT,
+        )
+        .await
+        .and_then(|r| r.expect_status(200)));
+    let raw = delivered_hybrid_mail(&app, &mut user, &signup.stalwart_account_id.0).await;
+    assert_eq!(recipient_algorithms(&raw), [35]);
+    let start = raw
+        .find("-----BEGIN PGP MESSAGE-----")
+        .expect("encrypted body");
+    let (message, _) =
+        Message::from_armor(std::io::Cursor::new(&raw[start..])).expect("Stalwart message");
+    let secret = signed_candidate(&user.email).secret;
+    let mut opened = message
+        .decrypt(&Password::empty(), &secret)
+        .expect("decrypt hybrid delivery");
+    while opened.is_compressed() {
+        opened = opened.decompress().expect("decompress synthetic delivery");
+    }
+    let plaintext = opened.as_data_vec().expect("read authenticated plaintext");
+    assert!(String::from_utf8_lossy(&plaintext).contains("Sent by the API suite."));
+}
+
+#[tokio::test]
+async fn hybrid_signing_rotation_preserves_the_mailbox_and_resumes_the_committed_key() {
+    let app = TestApp::spawn_with_config(|config| config.post_quantum_writers_enabled = true).await;
+    let mut owner = rotation_mailbox(&app).await;
+    upgrade_account_key(&app, &owner.user.id).await;
+    let before = stored_vault(&mut owner.user).await;
+    let next = signed_candidate(&owner.signup.email).certify(
+        &rotation_secret("origin"),
+        SignatureType::CertGeneric,
+        now(),
+        None,
+    );
+    let mut request = rotation_request(&owner.signup.email, 0, &before.encrypted_vault_b64);
+    request.public_key_armored = next.armored();
+    request.fingerprint = next
+        .key
+        .primary_key
+        .fingerprint()
+        .to_string()
+        .to_uppercase();
+    request.vault_version = 3;
+    let rotated: MailSignup = ok(rotate(&mut owner.user, json_body(&request))
+        .await
+        .expect_status(200)
+        .and_then(|r| r.dto()));
+    assert_eq!(
+        rotated.stalwart_account_id,
+        owner.signup.stalwart_account_id
+    );
+    assert_eq!(stored_vault(&mut owner.user).await.vault_version, 3);
+    let resumed: MailSignup = ok(rotate(&mut owner.user, json_body(&request))
+        .await
+        .expect_status(200)
+        .and_then(|r| r.dto()));
+    assert_eq!(resumed, rotated);
+    let mut weaker = rotation_request(&owner.signup.email, 1, &request.encrypted_vault_b64);
+    weaker.public_key_armored = candidate(1, &owner.signup.email)
+        .certify(&next.secret, SignatureType::CertGeneric, now(), None)
+        .armored();
+    ok(rotate(&mut owner.user, json_body(&weaker))
+        .await
+        .expect_status(409));
+    assert_eq!(stored_vault(&mut owner.user).await.vault_version, 3);
+}
+
+#[tokio::test]
 async fn a_new_post_quantum_mailbox_requires_the_upgraded_account_key() {
     let app = TestApp::spawn().await;
     let mut user = app.user().await;
@@ -2030,6 +2227,7 @@ async fn migration_completion_is_scoped_and_only_follows_activated_keys() {
         json!({
             "accountKeyVersion": account, "mailKeyVersion": mail,
             "mailRequired": required, "migrated": migrated,
+            "postQuantumWritersEnabled": false,
         })
     };
     async fn report(user: &mut TestUser) -> Value {
@@ -2045,7 +2243,7 @@ async fn migration_completion_is_scoped_and_only_follows_activated_keys() {
     assert_eq!(report(&mut other).await, status(1, 0, false, false));
     upgrade_account_key(&app, &owner.user.id).await;
     assert_eq!(report(&mut owner.user).await, status(2, 1, true, false));
-    let counts = sqlx::query_as::<_, (i64, i64, i64, i64, i64)>(include_str!(
+    let counts = sqlx::query_as::<_, (i64, i64, i64, i64, i64, i64, i64)>(include_str!(
         "../../../../scripts/post-quantum-status.sql"
     ))
     .fetch_one(&app.db)
@@ -2062,7 +2260,7 @@ async fn migration_completion_is_scoped_and_only_follows_activated_keys() {
         0,
         "status is read-only before Mail opens"
     );
-    let unlinked_counts = sqlx::query_as::<_, (i64, i64, i64, i64, i64)>(include_str!(
+    let unlinked_counts = sqlx::query_as::<_, (i64, i64, i64, i64, i64, i64, i64)>(include_str!(
         "../../../../scripts/post-quantum-status.sql"
     ))
     .fetch_one(&app.db)
@@ -2144,6 +2342,44 @@ fn recipient_algorithms(raw: &str) -> Vec<u8> {
         at = start + length;
     }
     algorithms
+}
+
+/// Exercise Stalwart delivery and download, rather than inferring encryption from account settings.
+async fn delivered_hybrid_mail(app: &TestApp, owner: &mut TestUser, account: &str) -> String {
+    let mut sender = mailbox(app).await;
+    let subject = unique_subject("Hybrid delivery");
+    sender.send(&owner.email, &subject).await;
+    let mut delivered = Value::Null;
+    for _ in 0..100 {
+        let reply = ok(owner.agent.send(
+            Method::POST,
+            "/api/mail/jmap/jmap/",
+            Some(json!({"using": JMAP_MAIL, "methodCalls": [
+                ["Email/query", {"accountId": account, "filter": {"subject": subject}}, "q"],
+                ["Email/get", {"accountId": account, "#ids": {"resultOf": "q", "name": "Email/query", "path": "/ids"}, "properties": ["blobId"]}, "g"],
+            ]})),
+            &CURRENT_CLIENT,
+        ).await.and_then(|r| r.value()));
+        delivered = method(&reply, "g")["list"][0].clone();
+        if !delivered.is_null() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    let blob = delivered["blobId"].as_str().expect("delivered blob");
+    let raw = ok(owner
+        .agent
+        .send(
+            Method::GET,
+            &format!(
+                "/api/mail/jmap/jmap/download/{account}/{blob}/message.eml?accept=message/rfc822"
+            ),
+            None,
+            &CURRENT_CLIENT,
+        )
+        .await
+        .and_then(|r| r.expect_status(200)));
+    String::from_utf8(raw.body).expect("synthetic MIME")
 }
 
 #[tokio::test]

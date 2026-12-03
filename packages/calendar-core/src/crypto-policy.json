@@ -1,0 +1,49 @@
+{
+  "version": 1,
+  "aesGcm": { "keyBits": 256, "ivBytes": 12, "tagBits": 128 },
+  "hmac": { "keyBits": 256, "hash": "SHA-256" },
+  "notification": {
+    "wireVersion": "v1",
+    "keyInfo": "solace/notification-key/v1"
+  },
+  "argon2id": { "memoryKiB": 65536, "passes": 3, "parallelism": 4 },
+  "passwordEnvelope": {
+    "saltBytes": 16,
+    "pbkdf2MinIterations": 100000,
+    "pbkdf2MaxIterations": 5000000,
+    "argon2id": {
+      "minMemoryKiB": 65536,
+      "maxMemoryKiB": 131072,
+      "minPasses": 3,
+      "maxPasses": 10,
+      "minParallelism": 1,
+      "maxParallelism": 4
+    }
+  },
+  "mailVault": {
+    "saltBytes": 16,
+    "legacyMinSaltBytes": 8,
+    "minMemoryKiB": 8,
+    "minStoredMemoryKiB": 8192,
+    "maxMemoryKiB": 131072,
+    "minPasses": 1,
+    "maxPasses": 4,
+    "minParallelism": 1,
+    "maxParallelism": 4
+  },
+  "recovery": {
+    "version": 2,
+    "prefix": "SR2",
+    "secretBytes": 32,
+    "legacySecretBytes": 16,
+    "checksumBytes": 4
+  },
+  "openPgp": {
+    "maxPublicKeyChars": 131072,
+    "mlKem768X25519": 35,
+    "mlDsa65Ed25519": 30,
+    "ed25519": 27,
+    "aes256": 9,
+    "ocb": 2
+  }
+}

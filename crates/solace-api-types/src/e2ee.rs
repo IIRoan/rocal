@@ -15,6 +15,8 @@ pub struct EncryptionUpgrades {
     pub events_with_unsealed_reminders: Vec<EventId>,
     /// Sealed events whose content is not yet bound to their row id.
     pub events_with_unbound_content: Vec<EventId>,
+    /// Sealed events still using a retired account key after the account migrated; independent of row binding.
+    pub events_with_retired_account_key: Vec<EventId>,
     /// Trash entries whose events are not yet bound; a restore lists them above, and none may remain before the account is marked bound.
     pub trash_with_unbound_content: i64,
     /// Invitation copies the server still stores readable.
@@ -35,6 +37,8 @@ pub struct EncryptionMigrationStatus {
     pub mail_key_version: i32,
     pub mail_required: bool,
     pub migrated: bool,
+    /// Whether this deployment has enabled coordinated PQ-signing and 256-bit recovery-kit writers.
+    pub post_quantum_writers_enabled: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]

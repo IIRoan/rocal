@@ -73,6 +73,8 @@ async fn serve(env: &TestEnv) -> anyhow::Result<()> {
         .collect();
     let mut config = Config::from_lookup(|name| vars.get(name).cloned())?;
     config.calendar_sync = false;
+    // Only the guarded disposable harness enables unreleased writers; production keeps its explicit rollout gate.
+    config.post_quantum_writers_enabled = true;
     let db = solace_server::db::connect(&database_url, 8).await?;
     let state = AppState::new(config, db)?;
     println!("Disposable E2E API ready on loopback port {PORT}");
@@ -182,7 +184,9 @@ async fn verify(env: &TestEnv, calendar: bool, mail: bool) -> anyhow::Result<()>
              JOIN mail_directory_entry d ON d.user_id = u.id \
              JOIN mail_vault_backup v ON v.directory_entry_id = d.id \
              WHERE u.email IN ($1, $2) AND u.mailbox_approved_at IS NOT NULL \
-             AND p.wrapped_account_key <> '' AND v.wrapped_secret IS NOT NULL",
+             AND p.key_version = 2 AND p.wrapped_account_key <> '' AND v.wrapped_secret IS NOT NULL \
+             AND v.vault_version = 3 AND v.wrap_algorithm = 'e2ee-account-key-v2' \
+             AND d.key_algorithm = 'openpgp-mldsa65-ed25519-mlkem768-x25519'",
         )
         .bind(EMAIL)
         .bind(PEER_EMAIL)
@@ -190,7 +194,7 @@ async fn verify(env: &TestEnv, calendar: bool, mail: bool) -> anyhow::Result<()>
         .await?;
         ensure!(
             mail_accounts == 2,
-            "UI did not initialize two independently sealed mail accounts"
+            "UI did not initialize two independently sealed PQ-signing mail accounts"
         );
         println!("E2E mail postconditions passed: two independently sealed mail accounts");
     }

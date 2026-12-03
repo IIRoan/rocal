@@ -71,6 +71,8 @@ Native and web E2E jobs skip `master`, `main` and the repository's default branc
 
 ## Local execution
 
+The disposable API enables the coordinated PQ writers so current web/native builds exercise mail-v3 signatures and `SR2` recovery. Production keeps its explicit disabled-by-default flag. The web recovery journey resets only the separate invite account and signs in from a fresh browser context; it never changes the shared journey account.
+
 The helpers require `SOLACE_E2E=1` and an absolute `SOLACE_E2E_DIR` whose final directory is `solace-e2e`. Use a new temporary directory. Do not share it with another run. Ports 4001, 55432, 58080 and 59000 must be free; macOS also uses SMTP port 2525 and Android uses the isolated emulator port 5580.
 
 Use the repository's pinned Bun, Node and Rust. Linux needs Podman, Android SDK tools and Java 21. macOS needs Xcode 26.6 with iOS 26.5, CocoaPods, Java 21 and Homebrew `postgresql@18`. The workflow contains the reproducible setup sequence.
@@ -116,6 +118,8 @@ To add a journey, put a `*.spec.ts` in `e2e/web/tests/`, sign in with `signIn` f
 The Playwright output (traces, failure screenshots, page snapshots) goes to `private/playwright` and is never uploaded: traces record typed credentials. There is no HTML reporter, because it copies traces. CI uploads only `artifacts/web`: `junit.xml`, `results.json`, one `axe/<name>.json` per scan with rule ids, impact and node counts (no page content), and on failure the screenshots, which show only synthetic accounts.
 
 ## Local execution
+
+The disposable API enables the coordinated PQ writers so current web/native builds exercise mail-v3 signatures and `SR2` recovery. Production keeps its explicit disabled-by-default flag. The web recovery journey resets only the separate invite account and signs in from a fresh browser context; it never changes the shared journey account.
 
 Build the web app against the loopback API first; the suite refuses a build whose CSP allows any other API. Ports 4001 and 4100 must be free.
 

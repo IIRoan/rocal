@@ -66,8 +66,8 @@ final class NotificationService: UNNotificationServiceExtension {
     let rawKeys = SharedKeychain.read(SharedKeychain.notificationKeys)
       .flatMap { $0.data(using: .utf8) }
       .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String] }
-    var bytes = (rawKeys ?? []).prefix(2).compactMap { Base64URL.decode($0) }.filter { $0.count == 32 }
-    if bytes.isEmpty, let legacy = SharedKeychain.read(SharedKeychain.notificationKey).flatMap(Base64URL.decode), legacy.count == 32 {
+    var bytes = (rawKeys ?? []).prefix(2).compactMap { Base64URL.decode($0) }.filter { $0.count == SolaceCryptoPolicy.keyBytes }
+    if bytes.isEmpty, let legacy = SharedKeychain.read(SharedKeychain.notificationKey).flatMap(Base64URL.decode), legacy.count == SolaceCryptoPolicy.keyBytes {
       bytes = [legacy]
     }
     let keys = bytes.map { SymmetricKey(data: $0) }
@@ -236,16 +236,16 @@ enum NotificationTitleCipher {
   static func open(_ wire: String, aad: String, key: SymmetricKey) throws -> String {
     let parts = wire.split(separator: ".", omittingEmptySubsequences: false)
     guard
-      parts.count == 3, parts[0] == "v1",
-      let iv = Base64URL.decode(String(parts[1])), iv.count == 12,
-      let sealed = Base64URL.decode(String(parts[2])), sealed.count > 16
+      parts.count == 3, parts[0] == Substring(SolaceCryptoPolicy.notificationVersion),
+      let iv = Base64URL.decode(String(parts[1])), iv.count == SolaceCryptoPolicy.ivBytes,
+      let sealed = Base64URL.decode(String(parts[2])), sealed.count > SolaceCryptoPolicy.tagBytes
     else {
       throw Failure.malformed
     }
     let box = try AES.GCM.SealedBox(
       nonce: AES.GCM.Nonce(data: iv),
-      ciphertext: Data(sealed.prefix(sealed.count - 16)),
-      tag: Data(sealed.suffix(16)))
+      ciphertext: Data(sealed.prefix(sealed.count - SolaceCryptoPolicy.tagBytes)),
+      tag: Data(sealed.suffix(SolaceCryptoPolicy.tagBytes)))
     let plaintext = try AES.GCM.open(
       box, using: key, authenticating: Data(aad.utf8))
     guard let value = String(data: plaintext, encoding: .utf8), !value.isEmpty else {

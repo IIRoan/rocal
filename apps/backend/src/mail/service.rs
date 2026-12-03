@@ -363,13 +363,22 @@ async fn bootstrap_locked(
             "wrappedSecret",
         ));
     }
+    if request.vault_version >= 3
+        && super::rotation::post_quantum_key_version(&request.public_key_armored) < 3
+    {
+        return Err(AppError::field(
+            "The mailbox key and vault generations must match.",
+            "vaultVersion",
+        ));
+    }
     if super::rotation::is_post_quantum_key(&request.public_key_armored) {
         if crate::e2ee::service::account_key_version(&state.db, &user.id).await? < 2 {
             return Err(AppError::Conflict(
                 "Upgrade your account encryption key before your mail key.".into(),
             ));
         }
-        if request.vault_version != 2
+        if request.vault_version
+            != super::rotation::post_quantum_key_version(&request.public_key_armored)
             || request
                 .wrap_algorithm
                 .as_ref()
@@ -379,6 +388,11 @@ async fn bootstrap_locked(
             return Err(AppError::field(
                 "The mailbox key requires an upgraded encrypted vault.",
                 "wrapAlgorithm",
+            ));
+        }
+        if request.vault_version >= 3 && !state.config.post_quantum_writers_enabled {
+            return Err(AppError::Conflict(
+                "Post-quantum mail signatures are not enabled on this deployment yet.".into(),
             ));
         }
         if !super::rotation::is_usable_mail_key(&request.public_key_armored, &user.email) {
@@ -466,10 +480,10 @@ fn provisioning(
             "algorithm",
         ));
     }
-    let algorithm = if super::rotation::is_post_quantum_key(&public_key_armored) {
-        super::rotation::POST_QUANTUM_KEY_ALGORITHM.to_owned()
-    } else {
-        algorithm
+    let algorithm = match super::rotation::post_quantum_key_version(&public_key_armored) {
+        3 => super::rotation::POST_QUANTUM_SIGNED_KEY_ALGORITHM.to_owned(),
+        2 => super::rotation::POST_QUANTUM_KEY_ALGORITHM.to_owned(),
+        _ => algorithm,
     };
     key_created_at(&request.created_at)?;
     let created_at = super::rotation::key_created_at(&public_key_armored).ok_or_else(|| {
@@ -1231,7 +1245,9 @@ fn check_vault_replacement(
         return Err(vault_changed());
     }
     if current.is_some_and(|vault| vault.vault_version >= 2)
-        && (expected.is_none() || vault_version < 2)
+        && (expected.is_none()
+            || current
+                .is_some_and(|vault| i64::from(vault_version) < i64::from(vault.vault_version)))
     {
         return Err(AppError::Conflict(
             "This mail vault was upgraded by a newer version of Solace. Update the app to change it."

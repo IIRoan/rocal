@@ -32,6 +32,11 @@ pub async fn report(state: &AppState, user: &RouteUser) -> Result<EncryptionUpgr
     let db = &snapshot;
     let attributes = events_with_readable_attributes(db, &user.id).await?;
     let unbound = events_with_unbound_content(db, &user.id).await?;
+    let retired = if super::service::account_key_version(db, &user.id).await? >= 2 {
+        events_with_retired_account_key(db, &user.id).await?
+    } else {
+        Vec::new()
+    };
     let trashed = trash_with_unbound_content(db, &user.id).await?;
     let reminders = events_with_unsealed_reminders(db, &user.id).await?;
     let invitations = corpus_page(db, &user.id, None, true, 1, 0).await?;
@@ -46,12 +51,33 @@ pub async fn report(state: &AppState, user: &RouteUser) -> Result<EncryptionUpgr
         events_with_readable_attributes: attributes.into_iter().map(Into::into).collect(),
         events_with_unsealed_reminders: reminders.into_iter().map(Into::into).collect(),
         events_with_unbound_content: unbound.into_iter().map(Into::into).collect(),
+        events_with_retired_account_key: retired.into_iter().map(Into::into).collect(),
         trash_with_unbound_content: trashed,
         readable_invitations: i64::try_from(invitations.1).unwrap_or(i64::MAX),
         unsealed_settings: settings.is_some_and(|row| row.encrypted_preferences.is_none()),
         subscriptions_with_readable_names: feeds.into_iter().map(Into::into).collect(),
         subscriptions_with_readable_urls: urls.into_iter().map(Into::into).collect(),
     })
+}
+
+/// Ciphertext generation is separate from row binding; malformed legacy blobs stay untouched.
+async fn events_with_retired_account_key<C: ConnectionTrait>(
+    db: &C,
+    user_id: &str,
+) -> Result<Vec<String>, sea_orm::DbErr> {
+    db.query_all_raw(Statement::from_sql_and_values(
+        db.get_database_backend(),
+        r#"SELECT id FROM calendar_event WHERE user_id = $1 AND subscription_id IS NULL
+             AND encryption_state = 'encrypted'
+             AND CASE WHEN encrypted_content IS JSON OBJECT
+                 THEN encrypted_content::jsonb -> 'version' = '1'::jsonb ELSE false END
+             ORDER BY id LIMIT $2"#,
+        [user_id.into(), BATCH.into()],
+    ))
+    .await?
+    .into_iter()
+    .map(|row| row.try_get("", "id"))
+    .collect()
 }
 
 /// Feeds whose URL an older client stored readable.

@@ -30,7 +30,7 @@ jobs:
         id: binary
         with:
           path: target/debug/xtask
-          key: native-e2e-xtask-v1-${{ inputs.platform }}-${{ runner.arch }}-${{ env.SOLACE_E2E_API_HOST }}-${{ github.workspace }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', '.cargo/**', 'rust-toolchain.toml', 'apps/backend/**', 'crates/**', 'xtask/**', 'packages/calendar-ics/src/windows-zones.json', '.github/workflows/native-e2e-harness.yml') }}
+          key: native-e2e-xtask-v1-${{ inputs.platform }}-${{ runner.arch }}-${{ env.SOLACE_E2E_API_HOST }}-${{ github.workspace }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', '.cargo/**', 'rust-toolchain.toml', 'apps/backend/**', 'crates/**', 'xtask/**', 'packages/calendar-ics/src/windows-zones.json', 'packages/calendar-core/src/crypto-policy.json', '.github/workflows/native-e2e-harness.yml') }}
       - if: steps.binary.outputs.cache-hit != 'true'
         run: rustup toolchain install --profile minimal
       - uses: chainguard-actions/Swatinem-rust-cache@b83da835517599f3f42d100dde7195b7edfb9e30 # v2.9.3

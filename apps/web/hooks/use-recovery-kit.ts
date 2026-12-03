@@ -8,6 +8,8 @@ import { accountApiService } from "@/lib/api-clients";
 import { useSession } from "@/lib/auth-client";
 import { e2eeModule } from "@/lib/e2ee-crypto";
 import { getEncryptionSession } from "@/lib/e2ee-payloads";
+import { getActiveE2eeSession } from "@/lib/e2ee-session";
+import { calendarApiService } from "@/lib/calendar-api-service";
 
 export function useRecoveryKit() {
   const { data: session } = useSession();
@@ -29,10 +31,18 @@ export function useRecoveryKit() {
         "Your encrypted data is not open in this browser. Sign in again, then create a recovery kit.",
       );
     }
+    const isCurrent = () => getActiveE2eeSession() === keys;
+    const writerStatus = await calendarApiService.getEncryptionMigrationStatus({
+      isCurrent,
+    });
     return createRecoveryKit({
       api: {
-        putRecoveryKit: async (request) => {
-          const stored = await accountApiService.putRecoveryKit(request);
+        putRecoveryKit: async (request, options) => {
+          const stored = await accountApiService.putRecoveryKit(
+            request,
+            options,
+          );
+          if (!isCurrent()) throw new Error("Encryption session changed.");
           queryClient.setQueryData(queryKey, stored);
           return stored;
         },
@@ -41,6 +51,8 @@ export function useRecoveryKit() {
       keys,
       email,
       currentPassword,
+      writerStatus,
+      isCurrent,
     });
   };
 

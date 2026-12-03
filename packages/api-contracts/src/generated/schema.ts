@@ -1761,11 +1761,15 @@ export interface components {
             mailKeyVersion: number;
             mailRequired: boolean;
             migrated: boolean;
+            /** @description Whether this deployment has enabled coordinated PQ-signing and 256-bit recovery-kit writers. */
+            postQuantumWritersEnabled: boolean;
         };
         /** @description What the caller's account still stores in an older form, which the client re-seals in the background after unlock. */
         EncryptionUpgrades: {
             /** @description Sealed events whose colour or category still sits in a readable column. */
             eventsWithReadableAttributes: components["schemas"]["EventId"][];
+            /** @description Sealed events still using a retired account key after the account migrated; independent of row binding. */
+            eventsWithRetiredAccountKey: components["schemas"]["EventId"][];
             /** @description Sealed events whose content is not yet bound to their row id. */
             eventsWithUnboundContent: components["schemas"]["EventId"][];
             /** @description Events whose pending reminders lack a sealed title or lead. */

@@ -29,8 +29,9 @@ async function deleteEvent(page: Page, title: string, scanConfirm = false) {
   return page.getByRole("region", { name: /^Notifications/ }).getByRole("listitem").filter({ hasText: "Event moved to Trash" });
 }
 
-/** Sonner pauses a toast under the pointer, so the pointer leaves before waiting for toasts that would cover events. */
+/** Axe opens a helper tab and Sonner pauses while hidden or hovered, so restore focus before waiting for toasts. */
 async function settleToasts(page: Page) {
+  await page.bringToFront();
   await page.mouse.move(0, 0);
   await expect(page.getByRole("region", { name: /^Notifications/ }).getByRole("listitem")).toHaveCount(0, { timeout: 15_000 });
 }

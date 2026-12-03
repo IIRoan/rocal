@@ -260,9 +260,12 @@ it("keeps a bounded key history and rejects history entries it does not know", (
   if (!pin) throw new Error("No pin.");
   for (const previous of [
     { ...first, note: "unknown" },
-    { ...first, publicKeyArmored: "x".repeat(16_385) },
+    { ...first, publicKeyArmored: "x".repeat(131_073) },
   ])
     expect(() =>
-      parseMailTrustState({ ...state, pins: [{ ...pin, previous: [previous] }] }),
+      parseMailTrustState({
+        ...state,
+        pins: [{ ...pin, previous: [previous] }],
+      }),
     ).toThrow(MailTrustBlockedError);
 });

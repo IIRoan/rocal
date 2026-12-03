@@ -1,17 +1,29 @@
 import { MAIL_TRUST_MAX_PREVIOUS_KEYS } from "./mail-key-continuity";
 import type { Schema } from "@workspace/api-contracts";
 import type { MailVaultKdfParams } from "./mail-types";
+import { CRYPTO_POLICY } from "./crypto-policy";
 
 /** Vault version 2 holds a post-quantum current key and every earlier key, all under a fresh vault secret. */
 export const MAIL_PQ_VAULT_VERSION = 2;
+/** Version 3 adds ML-DSA-65+Ed25519 signatures without changing the account-root generation. */
+export const MAIL_PQ_SIGNED_VAULT_VERSION = 3;
+
+export function targetMailVaultVersion(status: {
+  postQuantumWritersEnabled?: boolean;
+}): 2 | 3 {
+  return status.postQuantumWritersEnabled === true
+    ? MAIL_PQ_SIGNED_VAULT_VERSION
+    : MAIL_PQ_VAULT_VERSION;
+}
 /** A version 2 vault secret is sealed under the version 2 account key, never the account key it replaced. */
 export const MAIL_PQ_VAULT_WRAP_ALGORITHM = "e2ee-account-key-v2";
 /** RFC 9980 ML-KEM-768+X25519, the same codepoint in every OpenPGP implementation. */
-export const ML_KEM_768_X25519 = 35;
+export const ML_KEM_768_X25519 = CRYPTO_POLICY.openPgp.mlKem768X25519;
 /** The vault secret is 256 random bits, so key stretching would only slow every unlock. */
 export const MAIL_VAULT_KEY_S2K_CONFIG = { s2kIterationCountByte: 0 } as const;
 /** RFC 9580 Ed25519, the signing-only primary of every generated mail key. */
-const ED25519 = 27;
+const ED25519 = CRYPTO_POLICY.openPgp.ed25519;
+const ML_DSA_65_ED25519 = CRYPTO_POLICY.openPgp.mlDsa65Ed25519;
 
 export type MailVaultPreviousKey = {
   publicKeyFingerprint: string;
@@ -49,7 +61,7 @@ export type OpenedMailVault<Vault> = {
 export type MailKeyRotationRequest = Schema<"MailKeyRotationRequest">;
 
 type KeyWithAlgorithm = { keyPacket: { algorithm: number } };
-type MailKeyShape = {
+export type MailKeyShape = {
   keyPacket: { algorithm: number; version: number };
   subkeys: KeyWithAlgorithm[];
 };
@@ -79,14 +91,32 @@ export function supportsPostQuantumMailKeys(provider: {
   return Object.values(provider.enums.publicKey).includes(ML_KEM_768_X25519);
 }
 
-/** Exactly the generated shape, as the server checks it: a v4 Ed25519 primary and one ML-KEM-768+X25519 subkey. */
+export function supportsPostQuantumMailSignatures(provider: {
+  enums: { publicKey: object };
+}): boolean {
+  return (
+    supportsPostQuantumMailKeys(provider) &&
+    Object.values(provider.enums.publicKey).includes(ML_DSA_65_ED25519)
+  );
+}
+
+/** Both supported generations encrypt only with ML-KEM-768+X25519; signatures are classified independently. */
 export function isPostQuantumMailKey(key: MailKeyShape): boolean {
   const [subkey, ...extra] = key.subkeys;
   return (
-    key.keyPacket.version === 4 &&
-    key.keyPacket.algorithm === ED25519 &&
+    ((key.keyPacket.version === 4 && key.keyPacket.algorithm === ED25519) ||
+      (key.keyPacket.version === 6 &&
+        key.keyPacket.algorithm === ML_DSA_65_ED25519)) &&
     subkey?.keyPacket.algorithm === ML_KEM_768_X25519 &&
     extra.length === 0
+  );
+}
+
+export function hasPostQuantumMailSignatures(key: MailKeyShape): boolean {
+  return (
+    isPostQuantumMailKey(key) &&
+    key.keyPacket.version === 6 &&
+    key.keyPacket.algorithm === ML_DSA_65_ED25519
   );
 }
 
@@ -130,10 +160,7 @@ export function assertMailVaultGeneration(
   recordVaultVersion: number,
   vault: { vaultVersion: number },
 ): void {
-  if (
-    recordVaultVersion >= MAIL_PQ_VAULT_VERSION !==
-    vault.vaultVersion >= MAIL_PQ_VAULT_VERSION
-  )
+  if (recordVaultVersion !== vault.vaultVersion)
     throw new Error("The stored mail vault does not match its version.");
 }
 
@@ -143,15 +170,21 @@ export function mailKeyRotationStep(input: {
   directoryFingerprint?: string | null;
   accountKeyVersion: number;
   canGenerate: boolean;
+  targetVaultVersion?: 2 | 3;
 }): "rotate" | "resume" | null {
   if (input.accountKeyVersion < 2) return null;
-  if (input.vault.vaultVersion >= MAIL_PQ_VAULT_VERSION) {
-    return input.directoryFingerprint &&
-      input.directoryFingerprint.toUpperCase() !==
-        input.vault.publicKeyFingerprint.toUpperCase()
-      ? "resume"
-      : null;
-  }
+  if (
+    input.vault.vaultVersion >= MAIL_PQ_VAULT_VERSION &&
+    input.directoryFingerprint &&
+    input.directoryFingerprint.toUpperCase() !==
+      input.vault.publicKeyFingerprint.toUpperCase()
+  )
+    return "resume";
+  if (
+    input.vault.vaultVersion >=
+    (input.targetVaultVersion ?? MAIL_PQ_VAULT_VERSION)
+  )
+    return null;
   return input.canGenerate ? "rotate" : null;
 }
 
@@ -165,28 +198,44 @@ type MailKeyGenerator = {
 /** An Ed25519 primary with one ML-KEM-768+X25519 encryption subkey, which OpenPGP.js calls "pqc" upstream and in its PQ releases. */
 const POST_QUANTUM_KEY_PROFILE = {
   type: "curve25519",
-  subkeys: [{ type: "pqc" }],
 } as const;
 
 /** RFC 9980 §7.1: the key prefers AES-256 (9) with OCB (2) and advertises SEIPDv2, which mail sealed to it alone then uses. */
 const POST_QUANTUM_KEY_CONFIG = {
   ...MAIL_VAULT_KEY_S2K_CONFIG,
   aeadProtect: true,
-  preferredSymmetricAlgorithm: 9,
-  preferredAEADAlgorithm: 2,
+  preferredSymmetricAlgorithm: CRYPTO_POLICY.openPgp.aes256,
+  preferredAEADAlgorithm: CRYPTO_POLICY.openPgp.ocb,
 };
 
 export async function generatePostQuantumMailKey(
-  input: { userIDs: { name: string; email: string }[]; passphrase: string },
+  input: {
+    userIDs: { name: string; email: string }[];
+    passphrase: string;
+    postQuantumSignatures?: boolean;
+  },
   provider: MailKeyGenerator,
 ): Promise<{ privateKey: string; publicKey: string }> {
   if (!supportsPostQuantumMailKeys(provider))
     throw new Error("This OpenPGP build cannot create post-quantum mail keys.");
+  if (
+    input.postQuantumSignatures &&
+    !supportsPostQuantumMailSignatures(provider)
+  )
+    throw new Error(
+      "This OpenPGP build cannot create post-quantum mail signatures.",
+    );
   const options = {
     ...POST_QUANTUM_KEY_PROFILE,
+    ...(input.postQuantumSignatures ? { type: "pqc" } : {}),
+    // OpenPGP mutates subkey options, including passphrases, so every generation needs its own descriptor.
+    subkeys: [{ type: "pqc" }],
     userIDs: input.userIDs,
     passphrase: input.passphrase,
-    config: POST_QUANTUM_KEY_CONFIG,
+    config: {
+      ...POST_QUANTUM_KEY_CONFIG,
+      ...(input.postQuantumSignatures ? { v6Keys: true } : {}),
+    },
     format: "armored",
   };
   // Typings of OpenPGP.js releases without ML-KEM lack the "pqc" type, and those builds stop above.
@@ -202,6 +251,7 @@ export async function rekeyMailKeys<
     passphrase: string;
     newPassphrase: string;
     userIDs: { name: string; email: string }[];
+    postQuantumSignatures?: boolean;
   },
   provider: MailKeyGenerator & {
     readPrivateKey: (input: { armoredKey: string }) => Promise<Key>;
@@ -247,7 +297,11 @@ export async function rekeyMailKeys<
     });
   }
   const generated = await generatePostQuantumMailKey(
-    { userIDs: input.userIDs, passphrase: input.newPassphrase },
+    {
+      userIDs: input.userIDs,
+      passphrase: input.newPassphrase,
+      postQuantumSignatures: input.postQuantumSignatures,
+    },
     provider,
   );
   const generatedKey = await provider.readPrivateKey({
@@ -261,6 +315,8 @@ export async function rekeyMailKeys<
     created = await created.signAllUsers([key]).catch(() => created);
   if (!isPostQuantumMailKey(created))
     throw new Error("The new mail key is not post-quantum.");
+  if (input.postQuantumSignatures && !hasPostQuantumMailSignatures(created))
+    throw new Error("The new mail key cannot produce post-quantum signatures.");
   return {
     publicKeyArmored: created.toPublic().armor(),
     privateKeyArmored: created.armor(),
@@ -295,6 +351,7 @@ export async function rotateMailVaultKey<
   Vault extends RotatableMailVault,
 >(input: {
   opened: OpenedMailVault<Vault>;
+  targetVaultVersion?: 2 | 3;
   isCurrent: () => boolean;
   generateSecret: () => string;
   sealSecret: (secret: string) => Promise<string | null>;
@@ -302,6 +359,7 @@ export async function rotateMailVaultKey<
     vault: Vault;
     passphrase: string;
     newPassphrase: string;
+    postQuantumSignatures?: boolean;
   }) => Promise<RekeyedMailKeys>;
   seal: (vault: Vault, passphrase: string) => Promise<SealedMailVault>;
   submit: (request: MailKeyRotationRequest) => Promise<unknown>;
@@ -310,6 +368,9 @@ export async function rotateMailVaultKey<
     if (!input.isCurrent()) throw new Error("Mail encryption session changed.");
   };
   const { opened } = input;
+  const vaultVersion = input.targetVaultVersion ?? MAIL_PQ_VAULT_VERSION;
+  if (vaultVersion < opened.vault.vaultVersion)
+    throw new Error("Mail encryption cannot downgrade its key generation.");
   assertCurrent();
   const secret = input.generateSecret();
   const wrappedSecret = await input.sealSecret(secret);
@@ -320,6 +381,9 @@ export async function rotateMailVaultKey<
     vault: opened.vault,
     passphrase: opened.passphrase,
     newPassphrase: secret,
+    ...(vaultVersion >= MAIL_PQ_SIGNED_VAULT_VERSION
+      ? { postQuantumSignatures: true }
+      : {}),
   });
   assertCurrent();
   const vault: Vault = {
@@ -328,14 +392,14 @@ export async function rotateMailVaultKey<
     publicKeyFingerprint: key.fingerprint,
     encryptedPrivateKeyArmored: key.privateKeyArmored,
     previousKeys: key.previousKeys,
-    vaultVersion: MAIL_PQ_VAULT_VERSION,
+    vaultVersion,
     createdAt: new Date().toISOString(),
   };
   const sealed = await input.seal(vault, secret);
   assertCurrent();
   const stored: StoredMailVault = {
     ...sealed,
-    vaultVersion: MAIL_PQ_VAULT_VERSION,
+    vaultVersion,
     wrappedSecret,
     wrapAlgorithm: MAIL_PQ_VAULT_WRAP_ALGORITHM,
   };

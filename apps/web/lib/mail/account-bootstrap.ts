@@ -1,8 +1,11 @@
 import { getAccountKeyVersion } from "@workspace/e2ee";
 import {
-  MAIL_PQ_VAULT_VERSION,
   MAIL_PQ_VAULT_WRAP_ALGORITHM,
+  targetMailVaultVersion,
+  MAIL_PQ_SIGNED_VAULT_VERSION,
 } from "@workspace/calendar-core/mail-key-rotation";
+import { ARGON2ID_DEFAULTS } from "@workspace/calendar-core/crypto-policy";
+import { calendarApiService } from "../calendar-api-service";
 import { authClient } from "../auth-client";
 import { getEncryptionSession } from "../e2ee-payloads";
 import { getActiveE2eeSession } from "../e2ee-session";
@@ -118,7 +121,11 @@ export async function bootstrapMailboxForAccount(input: {
   const postQuantum =
     getAccountKeyVersion(encryptionSession.accountKey) >= 2 &&
     (await mailCryptoWorkerClient.supportsPostQuantumMailKeys());
-  const vaultVersion = postQuantum ? MAIL_PQ_VAULT_VERSION : 1;
+  const migration = await calendarApiService.getEncryptionMigrationStatus({
+    isCurrent: () => getActiveE2eeSession() === encryptionSession,
+  });
+  assertCurrent();
+  const vaultVersion = postQuantum ? targetMailVaultVersion(migration) : 1;
   const vaultSecret = generateVaultSecret();
   const wrappedSecret = await wrapVaultSecret(vaultSecret);
   if (!wrappedSecret) {
@@ -133,6 +140,7 @@ export async function bootstrapMailboxForAccount(input: {
     email: authenticatedUser.email,
     privateKeyPassphrase: vaultSecret,
     postQuantum,
+    postQuantumSignatures: vaultVersion >= MAIL_PQ_SIGNED_VAULT_VERSION,
   });
   const vault: UserKeyVault = {
     userId: authenticatedUser.userId,
@@ -143,9 +151,9 @@ export async function bootstrapMailboxForAccount(input: {
     kdf: "argon2id",
     kdfParams: {
       saltB64: "",
-      memoryKiB: 65536,
-      iterations: 3,
-      parallelism: 4,
+      memoryKiB: ARGON2ID_DEFAULTS.memoryKiB,
+      iterations: ARGON2ID_DEFAULTS.passes,
+      parallelism: ARGON2ID_DEFAULTS.parallelism,
     },
     vaultVersion,
     createdAt,

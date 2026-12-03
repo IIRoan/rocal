@@ -1,12 +1,17 @@
 import type { CryptoProvider } from "./crypto-provider";
 import { hkdfSha256 } from "./hkdf";
 import {
-  RECOVERY_SECRET_BYTES,
+  recoverySecretVersion,
   formatRecoveryKey,
   generateRecoverySecret,
   parseRecoveryKey,
 } from "./recovery-kit";
 import { z } from "@workspace/calendar-core/zod";
+import {
+  AES_GCM_ALGORITHM,
+  ARGON2ID_DEFAULTS,
+  CRYPTO_POLICY,
+} from "@workspace/calendar-core/crypto-policy";
 import {
   getAccountKeyVersion,
   getLegacyAccountKeys,
@@ -24,26 +29,21 @@ const RSA_WRAP_ALGORITHM: RsaHashedKeyGenParams = {
   hash: "SHA-256",
 };
 
-const AES_GCM_ALGORITHM = { name: "AES-GCM", length: 256 } as const;
 const PBKDF2_ALGORITHM = { name: "PBKDF2" } as const;
 const HMAC_ALGORITHM = {
   name: "HMAC",
-  hash: "SHA-256",
-  length: 256,
+  hash: CRYPTO_POLICY.hmac.hash,
+  length: CRYPTO_POLICY.hmac.keyBits,
 } as const;
 
-const GCM_IV_BYTES = 12;
+const GCM_IV_BYTES = CRYPTO_POLICY.aesGcm.ivBytes;
 const MAX_BLIND_INDEX_TOKENS = 24;
-const PASSWORD_SALT_BYTES = 16;
+const PASSWORD_SALT_BYTES = CRYPTO_POLICY.passwordEnvelope.saltBytes;
 
 export const PASSWORD_KDF_ALGORITHM = "PBKDF2-SHA-256";
 export const PASSWORD_ARGON2ID_ALGORITHM = "Argon2id";
 /** RFC 9106's second recommended option, the same as the mail vault. */
-export const PASSWORD_ARGON2ID_PARAMS = {
-  memoryKiB: 65536,
-  passes: 3,
-  parallelism: 4,
-} as const;
+export const PASSWORD_ARGON2ID_PARAMS = ARGON2ID_DEFAULTS;
 export const PASSWORD_WRAP_ALGORITHM = "AES-GCM-256";
 /** Mirrors `apps/backend/src/auth/password.rs`; changing any of these locks every account out. */
 const AUTH_KEY_PREFIX = "solace-ak1:";
@@ -170,12 +170,15 @@ export function base64UrlToArrayBuffer(value: string): ArrayBuffer {
 // ---------------------------------------------------------------------------
 
 /** Mirrors `apps/backend/src/e2ee/service.rs`; anything else came from a server we must not trust. */
-const MIN_PASSWORD_KDF_ITERATIONS = 100_000;
-const MAX_PASSWORD_KDF_ITERATIONS = 5_000_000;
+const MIN_PASSWORD_KDF_ITERATIONS =
+  CRYPTO_POLICY.passwordEnvelope.pbkdf2MinIterations;
+const MAX_PASSWORD_KDF_ITERATIONS =
+  CRYPTO_POLICY.passwordEnvelope.pbkdf2MaxIterations;
+const passwordBounds = CRYPTO_POLICY.passwordEnvelope.argon2id;
 const ARGON2ID_BOUNDS = {
-  memoryKiB: [65_536, 131_072],
-  passes: [3, 10],
-  parallelism: [1, 4],
+  memoryKiB: [passwordBounds.minMemoryKiB, passwordBounds.maxMemoryKiB],
+  passes: [passwordBounds.minPasses, passwordBounds.maxPasses],
+  parallelism: [passwordBounds.minParallelism, passwordBounds.maxParallelism],
 } as const;
 
 function isIntegerIn(
@@ -331,7 +334,9 @@ export interface E2eeModule {
   /** What clients send instead of the password: unlike the envelope's random salt, this one is the email, so the server never sees the password or the envelope key. */
   deriveAuthKey(password: string, email: string): Promise<string>;
   /** A fresh recovery secret and the formatted key the user saves. */
-  generateRecoveryKey(): Promise<{ secret: Uint8Array; recoveryKey: string }>;
+  generateRecoveryKey(
+    version?: 1 | 2,
+  ): Promise<{ secret: Uint8Array; recoveryKey: string }>;
   /** The secret of a typed recovery key, or null on a typo. */
   parseRecoveryKey(value: string): Promise<Uint8Array | null>;
   /** What proves the recovery key to the server; a different HKDF output than the wrapping key, so the server cannot open the envelope. */
@@ -678,10 +683,9 @@ export function createE2eeModule(
     secret: Uint8Array,
     info: string,
   ): Promise<Uint8Array<ArrayBuffer>> {
-    if (secret.length !== RECOVERY_SECRET_BYTES) {
-      throw new Error("Recovery secret has the wrong length.");
-    }
-    return hkdfSha256(crypto, new Uint8Array(secret), info);
+    const version = recoverySecretVersion(secret);
+    const domain = version === 1 ? info : info.replace(/\/v1$/, "/v2");
+    return hkdfSha256(crypto, new Uint8Array(secret), domain);
   }
 
   async function deriveRecoveryWrappingKey(
@@ -726,11 +730,11 @@ export function createE2eeModule(
     );
   }
 
-  async function generateRecoveryKey(): Promise<{
+  async function generateRecoveryKey(version: 1 | 2 = 2): Promise<{
     secret: Uint8Array;
     recoveryKey: string;
   }> {
-    const secret = generateRecoverySecret(crypto);
+    const secret = generateRecoverySecret(crypto, version);
     return { secret, recoveryKey: await formatRecoveryKey(crypto, secret) };
   }
 

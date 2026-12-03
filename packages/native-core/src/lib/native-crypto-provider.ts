@@ -1,3 +1,4 @@
+import { AES_GCM_KEY_BYTES } from "@workspace/calendar-core/crypto-policy";
 /** Native CryptoProvider over react-native-quick-crypto's SubtleCrypto; expo-crypto supplies the CSPRNG. */
 import type { Argon2idDerive, CryptoProvider } from "@workspace/e2ee";
 import * as ExpoCrypto from "expo-crypto";
@@ -143,16 +144,22 @@ function createSubtleCryptoProvider(subtle: SubtleCrypto): CryptoProvider {
 }
 
 /** Password-envelope Argon2id in OpenSSL; there is no JS fallback, since 64 MiB of Argon2 in Hermes is far too slow. */
-export const nativeArgon2id: Argon2idDerive = async (password, salt, params) => {
+export const nativeArgon2id: Argon2idDerive = async (
+  password,
+  salt,
+  params,
+) => {
   const argon2Sync = loadQuickCrypto()?.argon2Sync;
   if (typeof argon2Sync !== "function") {
-    throw new Error("Argon2id is unavailable: rebuild the app with react-native-quick-crypto.");
+    throw new Error(
+      "Argon2id is unavailable: rebuild the app with react-native-quick-crypto.",
+    );
   }
   const derived = argon2Sync("argon2id", {
     message: password,
     nonce: salt,
     parallelism: params.parallelism,
-    tagLength: 32,
+    tagLength: AES_GCM_KEY_BYTES,
     memory: params.memoryKiB,
     passes: params.passes,
   });

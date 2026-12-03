@@ -6,6 +6,7 @@ pub mod auth;
 pub mod calendars;
 pub mod categories;
 pub mod config;
+pub mod crypto_policy;
 pub mod db;
 pub mod e2ee;
 pub mod email;

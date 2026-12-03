@@ -1,10 +1,13 @@
 import { MAIL_PGP_KEY_GENERATION_PROFILE } from "@workspace/calendar-core";
 import {
   generatePostQuantumMailKey,
-  MAIL_PQ_VAULT_VERSION,
   MAIL_PQ_VAULT_WRAP_ALGORITHM,
   supportsPostQuantumMailKeys,
+  targetMailVaultVersion,
+  MAIL_PQ_SIGNED_VAULT_VERSION,
 } from "@workspace/calendar-core/mail-key-rotation";
+import { ARGON2ID_DEFAULTS } from "@workspace/calendar-core/crypto-policy";
+import { calendarApiService } from "@workspace/native-core/lib/api";
 import { getAccountKeyVersion } from "@workspace/e2ee";
 import { getActiveE2eeSession } from "@workspace/native-core/lib/e2ee-session";
 import * as openpgp from "openpgp";
@@ -38,11 +41,18 @@ async function generateMailboxKeyPair(input: {
   displayName?: string | null;
   passphrase: string;
   postQuantum: boolean;
+  postQuantumSignatures: boolean;
 }) {
-  const userIDs = [{ name: input.displayName || input.email, email: input.email }];
+  const userIDs = [
+    { name: input.displayName || input.email, email: input.email },
+  ];
   const { privateKey, publicKey } = input.postQuantum
     ? await generatePostQuantumMailKey(
-        { userIDs, passphrase: input.passphrase },
+        {
+          userIDs,
+          passphrase: input.passphrase,
+          postQuantumSignatures: input.postQuantumSignatures,
+        },
         openpgp,
       )
     : await openpgp.generateKey({
@@ -98,7 +108,11 @@ export async function bootstrapMailboxForAccount(input: {
   const postQuantum =
     getAccountKeyVersion(session.accountKey) >= 2 &&
     supportsPostQuantumMailKeys(openpgp);
-  const vaultVersion = postQuantum ? MAIL_PQ_VAULT_VERSION : 1;
+  const migration = await calendarApiService.getEncryptionMigrationStatus({
+    isCurrent: () => getActiveE2eeSession() === session,
+  });
+  assertCurrent();
+  const vaultVersion = postQuantum ? targetMailVaultVersion(migration) : 1;
   const vaultSecret = generateVaultSecret();
   const wrappedSecret = await wrapVaultSecret(vaultSecret);
   if (!wrappedSecret) {
@@ -113,6 +127,7 @@ export async function bootstrapMailboxForAccount(input: {
     displayName,
     passphrase: vaultSecret,
     postQuantum,
+    postQuantumSignatures: vaultVersion >= MAIL_PQ_SIGNED_VAULT_VERSION,
   });
 
   const vault: UserKeyVault = {
@@ -124,9 +139,9 @@ export async function bootstrapMailboxForAccount(input: {
     kdf: "argon2id",
     kdfParams: {
       saltB64: "",
-      memoryKiB: 65536,
-      iterations: 3,
-      parallelism: 4,
+      memoryKiB: ARGON2ID_DEFAULTS.memoryKiB,
+      iterations: ARGON2ID_DEFAULTS.passes,
+      parallelism: ARGON2ID_DEFAULTS.parallelism,
     },
     vaultVersion,
     createdAt,
@@ -145,6 +160,8 @@ export async function bootstrapMailboxForAccount(input: {
     kdf: encryptedVault.kdf,
     kdfParams: encryptedVault.kdfParams,
     wrappedSecret,
-    wrapAlgorithm: postQuantum ? MAIL_PQ_VAULT_WRAP_ALGORITHM : VAULT_WRAP_ALGORITHM,
+    wrapAlgorithm: postQuantum
+      ? MAIL_PQ_VAULT_WRAP_ALGORITHM
+      : VAULT_WRAP_ALGORITHM,
   });
 }

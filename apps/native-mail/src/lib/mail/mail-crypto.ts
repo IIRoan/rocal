@@ -27,6 +27,7 @@ import { getActiveE2eeSession } from "@workspace/native-core/lib/e2ee-session";
 import { subscribeMailKeyMigration } from "@workspace/native-core/lib/account-mail-migration";
 import {
   assertMailVaultGeneration,
+  hasPostQuantumMailSignatures,
   mailVerificationKeys,
   updateMailVault,
 } from "@workspace/calendar-core/mail-key-rotation";
@@ -446,7 +447,11 @@ export async function encryptForRecipients(
     throw new Error("Mail vault is not loaded on this device.");
   }
   return encryptMailForRecipients(
-    input,
+    {
+      ...input,
+      requirePostQuantum:
+        hasPostQuantumMailSignatures(vault.privateKey) || input.requirePostQuantum,
+    },
     { signingKey: vault.privateKey, isCurrent: () => cachedVault === vault },
     openpgp,
   );

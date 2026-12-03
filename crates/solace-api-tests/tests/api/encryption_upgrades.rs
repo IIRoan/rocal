@@ -1,5 +1,6 @@
 //! `GET /api/e2ee/upgrades` and the writes that clear it: what an account still stores in an older form, by id, and the re-seals.
 
+use reqwest::Method;
 use serde_json::json;
 use solace_api_tests::seed::fake_envelope;
 use solace_api_types::e2ee::EncryptionUpgrades;
@@ -15,9 +16,18 @@ use crate::notifications::{lead_ciphertext, title_ciphertext};
 
 async fn upgrades(user: &mut TestUser) -> EncryptionUpgrades {
     ok(user
-        .get("/api/e2ee/upgrades")
+        .agent
+        .send(
+            Method::GET,
+            "/api/e2ee/upgrades",
+            None,
+            &[
+                ("x-solace-encryption-version", "2"),
+                ("x-solace-account-key-version", "2"),
+            ],
+        )
         .await
-        .expect_status(200)
+        .and_then(|r| r.expect_status(200))
         .and_then(|r| r.dto()))
 }
 
@@ -96,6 +106,98 @@ async fn anonymous_callers_are_refused() {
     expect_unauthorized(&ok(anon
         .put("/api/notifications/event/x/sealed", reminders_body())
         .await));
+}
+
+#[tokio::test]
+async fn migrated_accounts_list_retired_ciphertext_even_when_it_is_already_bound() {
+    let app = TestApp::spawn().await;
+    let mut owner = app.user().await;
+    let mut other = app.user().await;
+    let calendar = calendar_id(&mut owner, "Work").await;
+    let mut ids = Vec::new();
+    for _ in 0..3 {
+        ids.push(
+            create_event(
+                &mut owner,
+                &encrypted_event(&calendar, FUTURE_START, FUTURE_END),
+            )
+            .await
+            .id
+            .0,
+        );
+    }
+    let other_calendar = calendar_id(&mut other, "Work").await;
+    create_event(
+        &mut other,
+        &encrypted_event(&other_calendar, FUTURE_START, FUTURE_END),
+    )
+    .await;
+    let mut current: serde_json::Value =
+        serde_json::from_str(&fake_envelope()).expect("synthetic ciphertext");
+    current["version"] = json!(2);
+    sqlx::query("UPDATE calendar_event SET encrypted_content = $2 WHERE id = $1")
+        .bind(&ids[1])
+        .bind(current.to_string())
+        .execute(&app.db)
+        .await
+        .expect("current key content");
+    sqlx::query("UPDATE calendar_event SET encrypted_content = $2 WHERE id = $1")
+        .bind(&ids[2])
+        .bind("malformed legacy ciphertext")
+        .execute(&app.db)
+        .await
+        .expect("unreadable content");
+    assert!(
+        upgrades(&mut owner)
+            .await
+            .events_with_retired_account_key
+            .is_empty()
+    );
+    sqlx::query("INSERT INTO user_encryption_password (id, user_id, kdf_salt, wrapped_account_key, wrapped_search_key, key_version, updated_at) VALUES ($1, $2, 'salt', 'wrapped', 'wrapped', 2, now())")
+        .bind(hex(12)).bind(&owner.id).execute(&app.db).await.expect("migrated account metadata");
+    let report = upgrades(&mut owner).await;
+    assert_eq!(
+        report.events_with_retired_account_key,
+        vec![ids[0].clone().into()]
+    );
+    assert!(
+        report.events_with_unbound_content.is_empty(),
+        "row binding is already current"
+    );
+    let original = stored_content(&app.db, &ids[0])
+        .await
+        .0
+        .expect("old content");
+    let headers = [
+        ("x-solace-encryption-version", "2"),
+        ("x-solace-account-key-version", "2"),
+    ];
+    ok(owner
+        .agent
+        .send(
+            Method::POST,
+            &format!("/api/events/{}/seal-encryption", ids[0]),
+            Some(seal_body(&current.to_string(), &original)),
+            &headers,
+        )
+        .await
+        .and_then(|r| r.expect_status(200)));
+    assert!(
+        upgrades(&mut owner)
+            .await
+            .events_with_retired_account_key
+            .is_empty()
+    );
+    assert_eq!(
+        stored_content(&app.db, &ids[0]).await.0,
+        Some(current.to_string())
+    );
+    assert!(
+        upgrades(&mut other)
+            .await
+            .events_with_retired_account_key
+            .is_empty()
+    );
 }
 
 #[tokio::test]
@@ -179,6 +281,7 @@ async fn the_report_lists_what_an_older_client_left_readable_until_it_is_reseale
             events_with_readable_attributes: vec![],
             events_with_unsealed_reminders: vec![],
             events_with_unbound_content: vec![],
+            events_with_retired_account_key: vec![],
             trash_with_unbound_content: 0,
             readable_invitations: 0,
             unsealed_settings: false,

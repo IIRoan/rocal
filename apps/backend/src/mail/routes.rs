@@ -16,6 +16,7 @@ use utoipa_axum::routes;
 
 use super::service;
 use crate::auth::guard::{MaybeSession, RouteUser};
+use crate::crypto_policy as policy;
 use crate::error::{AppError, plain_error};
 use crate::http::client_ip::client_ip;
 use crate::http::extract::ValidJson;
@@ -33,15 +34,33 @@ const DIRECTORY_KEY_LIMIT: Limit = Limit {
 fn kdf_params() -> Schema {
     zod::object([
         ("saltB64", zod::string().min(1).max(512)),
-        ("memoryKiB", zod::number().int().min(8192).max(131_072)),
-        ("iterations", zod::number().int().min(1).max(4)),
-        ("parallelism", zod::number().int().min(1).max(4)),
+        (
+            "memoryKiB",
+            zod::number()
+                .int()
+                .min(policy::MAIL_MEMORY_MIN)
+                .max(policy::MAIL_MEMORY_MAX),
+        ),
+        (
+            "iterations",
+            zod::number()
+                .int()
+                .min(policy::MAIL_PASSES_MIN)
+                .max(policy::MAIL_PASSES_MAX),
+        ),
+        (
+            "parallelism",
+            zod::number()
+                .int()
+                .min(policy::MAIL_LANES_MIN)
+                .max(policy::MAIL_LANES_MAX),
+        ),
     ])
     .strict()
 }
 
 request_schema!(MailBootstrapRequest => zod::object([
-    ("publicKeyArmored", zod::string().min(1).max(131_072)),
+    ("publicKeyArmored", zod::string().min(1).max(policy::PUBLIC_KEY_MAX_CHARS)),
     ("fingerprint", zod::string().min(16).max(128)),
     ("algorithm", zod::string().min(1).max(32)),
     ("createdAt", zod::string().min(1).max(64)),
@@ -64,7 +83,7 @@ request_schema!(MailVaultBackupRequest => zod::object([
 ]).strict());
 
 request_schema!(MailKeyRotationRequest => zod::object([
-    ("publicKeyArmored", zod::string().min(1).max(131_072)),
+    ("publicKeyArmored", zod::string().min(1).max(policy::PUBLIC_KEY_MAX_CHARS)),
     ("fingerprint", zod::string().min(16).max(128)),
     ("createdAt", zod::string().min(1).max(64)),
     ("vaultVersion", zod::number().int().min(2).max(10)),

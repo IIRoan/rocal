@@ -1,3 +1,4 @@
+import { AES_GCM_ALGORITHM } from "@workspace/calendar-core/crypto-policy";
 import * as SecureStore from "expo-secure-store";
 import {
   getAccountKeyVersion,
@@ -355,9 +356,7 @@ export async function unwrapStoredDeviceKeys(
   const privateKey = await crypto.subtle.importKey(
     "jwk",
     jwk,
-    local
-      ? { name: "AES-GCM", length: 256 }
-      : { name: "RSA-OAEP", hash: "SHA-256" },
+    local ? AES_GCM_ALGORITHM : { name: "RSA-OAEP", hash: "SHA-256" },
     false,
     local ? ["encrypt", "decrypt"] : ["unwrapKey"],
   );
@@ -478,7 +477,12 @@ export async function putPasswordEnvelope({
       )),
       createOnly,
       ...(createOnly && enrollmentEmail
-        ? { enrollmentAuthKey: await e2ee.deriveAuthKey(password, enrollmentEmail) }
+        ? {
+            enrollmentAuthKey: await e2ee.deriveAuthKey(
+              password,
+              enrollmentEmail,
+            ),
+          }
         : {}),
     },
     isCurrent,

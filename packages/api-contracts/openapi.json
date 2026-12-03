@@ -4574,7 +4574,8 @@
           "accountKeyVersion",
           "mailKeyVersion",
           "mailRequired",
-          "migrated"
+          "migrated",
+          "postQuantumWritersEnabled"
         ],
         "properties": {
           "accountKeyVersion": {
@@ -4590,6 +4591,10 @@
           },
           "migrated": {
             "type": "boolean"
+          },
+          "postQuantumWritersEnabled": {
+            "type": "boolean",
+            "description": "Whether this deployment has enabled coordinated PQ-signing and 256-bit recovery-kit writers."
           }
         }
       },
@@ -4600,6 +4605,7 @@
           "eventsWithReadableAttributes",
           "eventsWithUnsealedReminders",
           "eventsWithUnboundContent",
+          "eventsWithRetiredAccountKey",
           "trashWithUnboundContent",
           "readableInvitations",
           "unsealedSettings",
@@ -4613,6 +4619,13 @@
               "$ref": "#/components/schemas/EventId"
             },
             "description": "Sealed events whose colour or category still sits in a readable column."
+          },
+          "eventsWithRetiredAccountKey": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EventId"
+            },
+            "description": "Sealed events still using a retired account key after the account migrated; independent of row binding."
           },
           "eventsWithUnboundContent": {
             "type": "array",

@@ -1,5 +1,6 @@
-const AES_GCM_ALGORITHM = "AES-GCM";
-const IV_BYTES = 12;
+import { AES_GCM_ALGORITHM, CRYPTO_POLICY } from "./crypto-policy";
+
+const IV_BYTES = CRYPTO_POLICY.aesGcm.ivBytes;
 
 export type EncryptedSearchShard = {
   version: 1;
@@ -49,7 +50,7 @@ export async function generateLocalSearchIndexKey(
   options: { extractable?: boolean } = {},
 ): Promise<CryptoKey> {
   return requireSubtle().generateKey(
-    { name: AES_GCM_ALGORITHM, length: 256 },
+    AES_GCM_ALGORITHM,
     options.extractable === true,
     ["encrypt", "decrypt"],
   );
@@ -69,7 +70,7 @@ export async function importLocalSearchIndexKey(
   return requireSubtle().importKey(
     "raw",
     base64UrlToBytes(raw),
-    { name: AES_GCM_ALGORITHM, length: 256 },
+    AES_GCM_ALGORITHM,
     options.extractable === true,
     ["encrypt", "decrypt"],
   );
@@ -84,7 +85,7 @@ export async function encryptSearchShard<T>(
   const encoded = textEncoder.encode(JSON.stringify(value));
   const ciphertext = await requireSubtle().encrypt(
     {
-      name: AES_GCM_ALGORITHM,
+      name: AES_GCM_ALGORITHM.name,
       iv,
       ...(options.additionalData
         ? { additionalData: textEncoder.encode(options.additionalData) }
@@ -109,13 +110,13 @@ export async function decryptSearchShard<T>(
   shard: EncryptedSearchShard,
   options: { additionalData?: string } = {},
 ): Promise<T> {
-  if (shard.algorithm !== AES_GCM_ALGORITHM || shard.version !== 1) {
+  if (shard.algorithm !== AES_GCM_ALGORITHM.name || shard.version !== 1) {
     throw new Error("Unsupported local search shard format.");
   }
 
   const plaintext = await requireSubtle().decrypt(
     {
-      name: AES_GCM_ALGORITHM,
+      name: AES_GCM_ALGORITHM.name,
       iv: base64UrlToBytes(shard.iv),
       ...(options.additionalData
         ? { additionalData: textEncoder.encode(options.additionalData) }

@@ -61,6 +61,7 @@ const pending: Schema<"EncryptionMigrationStatus"> = {
   mailKeyVersion: 1,
   mailRequired: true,
   migrated: false,
+  postQuantumWritersEnabled: false,
 };
 const complete = { ...pending, mailKeyVersion: 2, migrated: true };
 const status = jest.mocked(calendarApiService.getEncryptionMigrationStatus);
@@ -97,74 +98,81 @@ async function session(upgraded = true) {
   return { crypto, accountKey, oldRoot };
 }
 
-it("resumes an interrupted background migration without making another key or marking it complete early", async () => {
-  const { crypto, oldRoot, accountKey } = await session();
-  const sealed = await createEncryptedMailVault(
-    fixture.expectedVault,
-    fixture.passphrase,
-    { memoryKiB: 8192, iterations: 1, parallelism: 1 },
-  );
-  let stored: Schema<"MailVaultBackup"> = {
-    ...sealed,
-    email: fixture.expectedVault.email,
-    vaultVersion: 1,
-    wrappedSecret: JSON.stringify(
-      await crypto.encryptJsonPayload(
-        oldRoot,
-        { secret: fixture.passphrase },
-        "mail-vault-secret",
+it.each([2, 3])(
+  "resumes an interrupted v%i background migration without making another key or marking it complete early",
+  async (targetVersion) => {
+    const { crypto, oldRoot, accountKey } = await session();
+    const sealed = await createEncryptedMailVault(
+      fixture.expectedVault,
+      fixture.passphrase,
+      { memoryKiB: 8192, iterations: 1, parallelism: 1 },
+    );
+    let stored: Schema<"MailVaultBackup"> = {
+      ...sealed,
+      email: fixture.expectedVault.email,
+      vaultVersion: 1,
+      wrappedSecret: JSON.stringify(
+        await crypto.encryptJsonPayload(
+          oldRoot,
+          { secret: fixture.passphrase },
+          "mail-vault-secret",
+        ),
       ),
-    ),
-    wrapAlgorithm: "e2ee-account-key-v1",
-  };
-  let activated = false;
-  status.mockImplementation(async () => (activated ? complete : pending));
-  read.mockImplementation(async () => stored);
-  const requests: Schema<"MailKeyRotationRequest">[] = [];
-  submit.mockImplementation(async (_path, body) => {
-    const request = body as Schema<"MailKeyRotationRequest">;
-    requests.push(request);
-    stored = { ...stored, ...request };
-    if (requests.length === 1)
-      throw new Error("Synthetic interrupted activation");
-    activated = true;
-    return {};
-  });
-  const listener = jest.fn();
-  stop = subscribeMailKeyMigration(listener);
-  const first = migrateMailAccountInBackground();
-  expect(migrateMailAccountInBackground()).toBe(first);
-  await expect(first).rejects.toThrow("Synthetic interrupted activation");
-  expect(listener).not.toHaveBeenCalled();
-  expect(activated).toBe(false);
-  await migrateMailAccountInBackground();
-  expect(listener).toHaveBeenCalledTimes(1);
-  expect(requests).toHaveLength(2);
-  expect(requests[1]?.publicKeyArmored).toBe(requests[0]?.publicKeyArmored);
-  expect(requests[1]?.expectedEncryptedVaultB64).toBe(
-    requests[0]?.encryptedVaultB64,
-  );
-  const wrapped = parseEncryptedJsonPayload(stored.wrappedSecret);
-  if (!wrapped) throw new Error("Missing sealed vault secret.");
-  await expect(
-    crypto.decryptJsonPayload(oldRoot, wrapped, "mail-vault-secret"),
-  ).rejects.toThrow();
-  const opened = await crypto.decryptJsonPayload<{ secret: string }>(
-    accountKey,
-    wrapped,
-    "mail-vault-secret",
-  );
-  const vault = await unlockEncryptedMailVault(
-    stored.encryptedVaultB64,
-    opened.secret,
-    stored.kdfParams,
-  );
-  expect(vault.vaultVersion).toBe(2);
-  expect(vault.previousKeys).toHaveLength(1);
-  expect(vault.publicKeyFingerprint).not.toBe(
-    fixture.expectedVault.publicKeyFingerprint,
-  );
-}, 120_000);
+      wrapAlgorithm: "e2ee-account-key-v1",
+    };
+    let activated = false;
+    status.mockImplementation(async () => ({
+      ...(activated ? { ...complete, mailKeyVersion: targetVersion } : pending),
+      postQuantumWritersEnabled: targetVersion >= 3,
+    }));
+    read.mockImplementation(async () => stored);
+    const requests: Schema<"MailKeyRotationRequest">[] = [];
+    submit.mockImplementation(async (_path, body) => {
+      const request = body as Schema<"MailKeyRotationRequest">;
+      requests.push(request);
+      stored = { ...stored, ...request };
+      if (requests.length === 1)
+        throw new Error("Synthetic interrupted activation");
+      activated = true;
+      return {};
+    });
+    const listener = jest.fn();
+    stop = subscribeMailKeyMigration(listener);
+    const first = migrateMailAccountInBackground();
+    expect(migrateMailAccountInBackground()).toBe(first);
+    await expect(first).rejects.toThrow("Synthetic interrupted activation");
+    expect(listener).not.toHaveBeenCalled();
+    expect(activated).toBe(false);
+    await migrateMailAccountInBackground();
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(requests).toHaveLength(2);
+    expect(requests[1]?.publicKeyArmored).toBe(requests[0]?.publicKeyArmored);
+    expect(requests[1]?.expectedEncryptedVaultB64).toBe(
+      requests[0]?.encryptedVaultB64,
+    );
+    const wrapped = parseEncryptedJsonPayload(stored.wrappedSecret);
+    if (!wrapped) throw new Error("Missing sealed vault secret.");
+    await expect(
+      crypto.decryptJsonPayload(oldRoot, wrapped, "mail-vault-secret"),
+    ).rejects.toThrow();
+    const opened = await crypto.decryptJsonPayload<{ secret: string }>(
+      accountKey,
+      wrapped,
+      "mail-vault-secret",
+    );
+    const vault = await unlockEncryptedMailVault(
+      stored.encryptedVaultB64,
+      opened.secret,
+      stored.kdfParams,
+    );
+    expect(vault.vaultVersion).toBe(targetVersion);
+    expect(vault.previousKeys).toHaveLength(1);
+    expect(vault.publicKeyFingerprint).not.toBe(
+      fixture.expectedVault.publicKeyFingerprint,
+    );
+  },
+  120_000,
+);
 
 it("skips completed accounts before opening any mail key material", async () => {
   await session();

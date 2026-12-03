@@ -1,11 +1,23 @@
-import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  jest,
+} from "@jest/globals";
 import { registerAccountKeyRing } from "@workspace/e2ee";
 
 type FakeSession = { userId: string; accountKey: CryptoKey };
 let mockSession: FakeSession | null = null;
 
 jest.mock("@workspace/logger", () => ({
-  createLogger: () => ({ debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() }),
+  createLogger: () => ({
+    debug: jest.fn(),
+    info: jest.fn(),
+    warn: jest.fn(),
+    error: jest.fn(),
+  }),
 }));
 jest.mock("@/lib/e2ee-session", () => {
   const listeners: (() => void)[] = [];
@@ -35,14 +47,20 @@ jest.mock("@/lib/mail/vault-crypto", () => ({
   createEncryptedMailVault: jest.fn(async () => ({
     encryptedVaultB64: "sealed-v2",
     kdf: "argon2id",
-    kdfParams: { saltB64: "salt", memoryKiB: 8192, iterations: 1, parallelism: 1 },
+    kdfParams: {
+      saltB64: "salt",
+      memoryKiB: 8192,
+      iterations: 1,
+      parallelism: 1,
+    },
   })),
   unlockEncryptedMailVault: jest.fn(),
   unlockEncryptedMailVaultWithDerivedKey: jest.fn(),
 }));
 jest.mock("@/lib/mail/vault-secret", () => ({
   generateVaultSecret: () => "new-secret",
-  unwrapVaultSecret: async (wrapped: string) => wrapped.replace(/^wrapped:/, ""),
+  unwrapVaultSecret: async (wrapped: string) =>
+    wrapped.replace(/^wrapped:/, ""),
   wrapVaultSecret: async (secret: string) => `wrapped:${secret}`,
 }));
 jest.mock("@/lib/mail/vault-storage", () => ({
@@ -60,7 +78,12 @@ jest.mock("@/lib/mail/worker-client", () => ({
       publicKeyArmored: "pq-public",
       privateKeyArmored: "pq-private",
       fingerprint: "PQ-FINGERPRINT",
-      previousKeys: [{ publicKeyFingerprint: "OLD-FINGERPRINT", privateKeyArmored: "old-protected" }],
+      previousKeys: [
+        {
+          publicKeyFingerprint: "OLD-FINGERPRINT",
+          privateKeyArmored: "old-protected",
+        },
+      ],
     }),
   },
 }));
@@ -81,13 +104,32 @@ import {
 const { mockNotifySessionChange: notifySessionChange } = jest.requireMock<{
   mockNotifySessionChange: () => void;
 }>("@/lib/e2ee-session");
-const migrationStatus = jest.mocked(calendarApiService.getEncryptionMigrationStatus);
+const migrationStatus = jest.mocked(
+  calendarApiService.getEncryptionMigrationStatus,
+);
 const vaultBackup = jest.mocked(mailDemoApiService.getAccountVaultBackup);
 const rotate = jest.mocked(mailDemoApiService.rotateMailKey);
 const unlockVault = jest.mocked(unlockEncryptedMailVault);
-const kdfParams = { saltB64: "salt", memoryKiB: 8192, iterations: 1, parallelism: 1 };
-const pending = { accountKeyVersion: 2, mailKeyVersion: 1, mailRequired: true, migrated: false };
-const done = { accountKeyVersion: 2, mailKeyVersion: 2, mailRequired: true, migrated: true };
+const kdfParams = {
+  saltB64: "salt",
+  memoryKiB: 8192,
+  iterations: 1,
+  parallelism: 1,
+};
+const pending = {
+  accountKeyVersion: 2,
+  mailKeyVersion: 1,
+  mailRequired: true,
+  migrated: false,
+  postQuantumWritersEnabled: false,
+};
+const done = {
+  accountKeyVersion: 2,
+  mailKeyVersion: 2,
+  mailRequired: true,
+  migrated: true,
+  postQuantumWritersEnabled: false,
+};
 const backupV1 = {
   email: "owner@solace.test",
   vaultVersion: 1,
@@ -120,7 +162,12 @@ const vaultV2: UserKeyVault = {
   publicKeyFingerprint: "PQ-FINGERPRINT",
   encryptedPrivateKeyArmored: "pq-private",
   vaultVersion: 2,
-  previousKeys: [{ publicKeyFingerprint: "OLD-FINGERPRINT", privateKeyArmored: "old-protected" }],
+  previousKeys: [
+    {
+      publicKeyFingerprint: "OLD-FINGERPRINT",
+      privateKeyArmored: "old-protected",
+    },
+  ],
 };
 let retries: { run: () => void; delay: number }[] = [];
 
@@ -138,7 +185,10 @@ async function startSession(): Promise<FakeSession> {
 beforeEach(() => {
   jest.clearAllMocks();
   retries = [];
-  jest.spyOn(globalThis, "setTimeout").mockImplementation(((run: () => void, delay?: number) => {
+  jest.spyOn(globalThis, "setTimeout").mockImplementation(((
+    run: () => void,
+    delay?: number,
+  ) => {
     retries.push({ run, delay: delay ?? 0 });
     return retries.length;
   }) as typeof setTimeout);
@@ -221,10 +271,12 @@ describe("ensureMailKeyUpgraded", () => {
     const unsubscribe = subscribeMailKeyUpgrade(listener);
     rotate.mockRejectedValueOnce(new Error("Synthetic rejected rotation"));
     vaultBackup.mockReset();
-    vaultBackup.mockResolvedValueOnce(backupV1).mockImplementationOnce(async () => {
-      mockSession = { ...(mockSession as FakeSession), userId: "user-2" };
-      return backupV2;
-    });
+    vaultBackup
+      .mockResolvedValueOnce(backupV1)
+      .mockImplementationOnce(async () => {
+        mockSession = { ...(mockSession as FakeSession), userId: "user-2" };
+        return backupV2;
+      });
     await expect(ensureMailKeyUpgraded()).resolves.toBeNull();
     expect(unlockVault).toHaveBeenCalledTimes(1);
     expect(listener).not.toHaveBeenCalled();
@@ -239,14 +291,18 @@ describe("ensureMailKeyUpgraded", () => {
       .mockResolvedValueOnce(pending)
       .mockResolvedValueOnce(pending)
       .mockResolvedValue(done);
-    rotate.mockRejectedValueOnce(Object.assign(new Error("Mail server unavailable"), { statusCode: 503 }));
+    rotate.mockRejectedValueOnce(
+      Object.assign(new Error("Mail server unavailable"), { statusCode: 503 }),
+    );
     vaultBackup.mockResolvedValueOnce(backupV1).mockResolvedValue(backupV2);
     const listener = jest.fn();
     const unsubscribe = subscribeMailKeyUpgrade(listener);
 
     await expect(ensureMailKeyUpgraded()).resolves.toBeNull();
     expect(listener).toHaveBeenCalledTimes(1);
-    expect(listener.mock.calls[0]?.[0]).toMatchObject({ vault: { publicKeyFingerprint: "PQ-FINGERPRINT" } });
+    expect(listener.mock.calls[0]?.[0]).toMatchObject({
+      vault: { publicKeyFingerprint: "PQ-FINGERPRINT" },
+    });
     expect(retries.map((retry) => retry.delay)).toEqual([30_000]);
 
     retries[0]?.run();
@@ -306,7 +362,9 @@ describe("an inbox still on the classical key", () => {
   it("is told to reread the stored vault when a retry finds another device finished", async () => {
     await startSession();
     migrationStatus.mockReset();
-    migrationStatus.mockRejectedValueOnce(new Error("offline")).mockResolvedValue(done);
+    migrationStatus
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValue(done);
     const listener = jest.fn();
     const unsubscribe = subscribeMailKeyUpgrade(listener);
     await expect(ensureMailKeyUpgraded()).resolves.toBeNull();
@@ -329,7 +387,9 @@ describe("an inbox still on the classical key", () => {
       retries[retry]?.run();
       await ensureMailKeyUpgraded();
     }
-    expect(retries.map((retry) => retry.delay)).toEqual([30_000, 120_000, 600_000]);
+    expect(retries.map((retry) => retry.delay)).toEqual([
+      30_000, 120_000, 600_000,
+    ]);
     expect(migrationStatus).toHaveBeenCalledTimes(4);
 
     migrationStatus.mockResolvedValue(done);
@@ -371,26 +431,36 @@ describe("openNewerUpgradedVault", () => {
   it("opens the stored vault only when it moved past the one a mailbox holds", async () => {
     await startSession();
     vaultBackup.mockResolvedValue(backupV2);
-    await expect(openNewerUpgradedVault(backupV2, "user-1")).resolves.toBeNull();
-    expect(vaultBackup).not.toHaveBeenCalled();
-    await expect(openNewerUpgradedVault(backupV1, "user-1")).resolves.toMatchObject({
+    await expect(
+      openNewerUpgradedVault(backupV2, "user-1"),
+    ).resolves.toBeNull();
+    expect(vaultBackup).toHaveBeenCalledTimes(1);
+    await expect(
+      openNewerUpgradedVault(backupV1, "user-1"),
+    ).resolves.toMatchObject({
       passphrase: "new-secret",
       vault: { publicKeyFingerprint: "PQ-FINGERPRINT" },
     });
     vaultBackup.mockResolvedValue(backupV1);
-    await expect(openNewerUpgradedVault(backupV1, "user-1")).resolves.toBeNull();
+    await expect(
+      openNewerUpgradedVault(backupV1, "user-1"),
+    ).resolves.toBeNull();
   });
 
   it("never reloads another account's mailbox through the active session", async () => {
     await startSession();
     vaultBackup.mockResolvedValue(backupV2);
-    await expect(openNewerUpgradedVault(backupV1, "user-2")).resolves.toBeNull();
+    await expect(
+      openNewerUpgradedVault(backupV1, "user-2"),
+    ).resolves.toBeNull();
     expect(vaultBackup).not.toHaveBeenCalled();
     vaultBackup.mockImplementationOnce(async () => {
       mockSession = { ...(mockSession as FakeSession), userId: "user-2" };
       return backupV2;
     });
-    await expect(openNewerUpgradedVault(backupV1, "user-1")).resolves.toBeNull();
+    await expect(
+      openNewerUpgradedVault(backupV1, "user-1"),
+    ).resolves.toBeNull();
     expect(unlockVault).not.toHaveBeenCalled();
   });
 });
@@ -399,19 +469,25 @@ describe("openMailVaultBackup", () => {
   it("files the derived key only under the account whose session is still active", async () => {
     await startSession();
     const derivedKey = {} as CryptoKey;
-    unlockVault.mockImplementation(async (_encrypted, _passphrase, _kdf, onKey) => {
-      mockSession = { ...(mockSession as FakeSession), userId: "user-2" };
-      onKey?.(derivedKey);
-      return vaultV1;
-    });
-    await expect(openMailVaultBackup(backupV1, "user-1")).rejects.toThrow("session changed");
+    unlockVault.mockImplementation(
+      async (_encrypted, _passphrase, _kdf, onKey) => {
+        mockSession = { ...(mockSession as FakeSession), userId: "user-2" };
+        onKey?.(derivedKey);
+        return vaultV1;
+      },
+    );
+    await expect(openMailVaultBackup(backupV1, "user-1")).rejects.toThrow(
+      "session changed",
+    );
     expect(putStoredDerivedVaultKey).not.toHaveBeenCalled();
 
     await startSession();
-    unlockVault.mockImplementation(async (_encrypted, _passphrase, _kdf, onKey) => {
-      onKey?.(derivedKey);
-      return vaultV1;
-    });
+    unlockVault.mockImplementation(
+      async (_encrypted, _passphrase, _kdf, onKey) => {
+        onKey?.(derivedKey);
+        return vaultV1;
+      },
+    );
     await openMailVaultBackup(backupV1, "user-1");
     expect(putStoredDerivedVaultKey).toHaveBeenCalledWith("user-1", derivedKey);
   });

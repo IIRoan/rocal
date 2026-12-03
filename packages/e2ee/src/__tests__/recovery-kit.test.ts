@@ -5,6 +5,7 @@ import { bytesToBase64Url } from "../e2ee-module";
 import { hkdfSha256 } from "../hkdf";
 import { formatRecoveryKey, parseRecoveryKey } from "../recovery-kit";
 import { nodeCrypto, testE2eeModule as e2ee } from "./envelope-fixtures";
+import legacyKit from "./recovery-key-v1.json";
 
 const SECRET = Uint8Array.from({ length: 16 }, (_, i) => i * 7);
 
@@ -16,6 +17,73 @@ async function sessionKeys() {
 }
 
 describe("recovery kit", () => {
+  it("generates a versioned kit with 256 random bits", async () => {
+    const { secret, recoveryKey } = await e2ee.generateRecoveryKey();
+    expect(secret).toHaveLength(32);
+    expect(recoveryKey).toMatch(
+      /^SR2-(?:[0-9A-HJKMNP-TV-Z]{4}-){14}[0-9A-HJKMNP-TV-Z]{2}$/,
+    );
+    expect(await e2ee.parseRecoveryKey(recoveryKey)).toEqual(secret);
+  });
+
+  it("opens a frozen legacy kit and both generations of its account keys", async () => {
+    expect(legacyKit.syntheticOnly).toBe(true);
+    const secret = await e2ee.parseRecoveryKey(legacyKit.recoveryKey);
+    if (!secret) throw new Error("Legacy recovery fixture did not parse");
+    expect(secret).toHaveLength(16);
+    expect(await e2ee.deriveRecoveryAuthKey(secret)).toBe(legacyKit.authKey);
+    const opened = await e2ee.unwrapRecoveryEnvelope(
+      secret,
+      legacyKit.envelope,
+    );
+    await expect(
+      e2ee.decryptJsonPayload(opened.accountKey, {
+        ...legacyKit.oldContent,
+        algorithm: "AES-GCM",
+      }),
+    ).resolves.toBe("synthetic historical recovery content");
+    await expect(
+      e2ee.decryptJsonPayload(opened.accountKey, {
+        ...legacyKit.newContent,
+        algorithm: "AES-GCM",
+      }),
+    ).resolves.toBe("synthetic current recovery content");
+  });
+
+  it("refuses unknown versions, removed prefixes and noncanonical padding", async () => {
+    const secret = Uint8Array.from({ length: 32 }, (_, index) => index);
+    const key = await formatRecoveryKey(nodeCrypto, secret);
+    expect(
+      await parseRecoveryKey(nodeCrypto, key.replace(/^SR2/, "SR3")),
+    ).toBeNull();
+    expect(await parseRecoveryKey(nodeCrypto, key.slice(4))).toBeNull();
+    const alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    const final = alphabet.indexOf(key.slice(-1));
+    expect(
+      await parseRecoveryKey(
+        nodeCrypto,
+        `${key.slice(0, -1)}${alphabet.charAt(final + 1)}`,
+      ),
+    ).toBeNull();
+  });
+
+  it.each([0, 15, 17, 31, 33])(
+    "refuses a %i-byte recovery secret",
+    async (length) => {
+      const secret = new Uint8Array(length);
+      await expect(formatRecoveryKey(nodeCrypto, secret)).rejects.toThrow();
+      await expect(e2ee.deriveRecoveryAuthKey(secret)).rejects.toThrow();
+      const keys = await sessionKeys();
+      await expect(
+        e2ee.createRecoveryEnvelope(
+          keys.accountKey,
+          keys.blindIndexKey,
+          secret,
+        ),
+      ).rejects.toThrow();
+    },
+  );
+
   it("recovers both key generations with a new independent kit", async () => {
     const retired = await e2ee.generateAccountKey();
     const current = await e2ee.migrateAccountKey(retired);

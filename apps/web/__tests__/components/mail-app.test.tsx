@@ -210,6 +210,14 @@ jest.mock("../../lib/mail/api-service", () => ({
   },
 }));
 
+jest.mock("../../lib/calendar-api-service", () => ({
+  calendarApiService: {
+    getEncryptionMigrationStatus: jest.fn(async () => ({
+      postQuantumWritersEnabled: false,
+    })),
+  },
+}));
+
 const mockE2eeSession = { unlocked: true, listeners: new Set<() => void>() };
 let mockActiveE2eeSession: { userId: string; accountKey: object } = {
   userId: "user-1",
@@ -1311,6 +1319,7 @@ describe("MailApp", () => {
         email: "alice@solace.onl",
         privateKeyPassphrase: "sealed-secret",
         postQuantum: false,
+        postQuantumSignatures: false,
       });
     });
     expect(mockCreateEncryptedMailVault).toHaveBeenCalledWith(

@@ -29,6 +29,7 @@ import {
   mailVerificationKeys,
   rekeyMailKeys,
   supportsPostQuantumMailKeys,
+  supportsPostQuantumMailSignatures,
 } from "@workspace/calendar-core/mail-key-rotation";
 
 import {
@@ -45,11 +46,16 @@ async function handleGenerateKeyPair(payload: {
   email: string;
   privateKeyPassphrase: string;
   postQuantum?: boolean;
+  postQuantumSignatures?: boolean;
 }) {
   const userIDs = [{ name: payload.name, email: payload.email }];
   const { privateKey, publicKey } = payload.postQuantum
     ? await generatePostQuantumMailKey(
-        { userIDs, passphrase: payload.privateKeyPassphrase },
+        {
+          userIDs,
+          passphrase: payload.privateKeyPassphrase,
+          postQuantumSignatures: payload.postQuantumSignatures,
+        },
         openpgp,
       )
     : await openpgp.generateKey({
@@ -120,7 +126,10 @@ async function handleDecryptMessage(payload: {
   }
   const verificationKeys = mailVerificationKeys(
     payload.senderPublicKeyArmored
-      ? await readSenderPublicKeys(payload.senderPublicKeyArmored, openpgp.readKey)
+      ? await readSenderPublicKeys(
+          payload.senderPublicKeyArmored,
+          openpgp.readKey,
+        )
       : undefined,
     decryptionKeys,
     payload.senderIsSelf === true,
@@ -150,7 +159,11 @@ async function handleDecryptMessage(payload: {
       };
     },
   });
-  const signed = await resolveSignedMailContent<openpgp.Key, openpgp.Message<Uint8Array>, openpgp.Signature>(
+  const signed = await resolveSignedMailContent<
+    openpgp.Key,
+    openpgp.Message<Uint8Array>,
+    openpgp.Signature
+  >(
     {
       ...result,
       senderEmail: payload.senderEmail,
@@ -218,6 +231,7 @@ type MailCryptoWorkerRequest =
     }
   | { requestId: number; type: "CLEAR_ACTIVE_VAULT" }
   | { requestId: number; type: "SUPPORTS_PQ_MAIL_KEYS" }
+  | { requestId: number; type: "SUPPORTS_PQ_MAIL_SIGNATURES" }
   | {
       requestId: number;
       type: "REKEY_MAIL_VAULT";
@@ -266,6 +280,9 @@ self.onmessage = async (event: MessageEvent<MailCryptoWorkerRequest>) => {
         break;
       case "SUPPORTS_PQ_MAIL_KEYS":
         result = supportsPostQuantumMailKeys(openpgp);
+        break;
+      case "SUPPORTS_PQ_MAIL_SIGNATURES":
+        result = supportsPostQuantumMailSignatures(openpgp);
         break;
       case "REKEY_MAIL_VAULT":
         result = await rekeyMailKeys(request.payload, openpgp);
