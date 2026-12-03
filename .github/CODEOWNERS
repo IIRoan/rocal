@@ -2,5 +2,5 @@
 
 /.github/workflows/ @IIRoan
 /apps/stalwart/vps/ @IIRoan
-/apps/stalwart/stalwart/plan/ @IIRoan
+/.zeabur/solace-mail/stalwart-config/ @IIRoan
 /ssh/ @IIRoan

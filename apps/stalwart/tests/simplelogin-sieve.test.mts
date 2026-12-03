@@ -4,14 +4,14 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 
-import { planEntry, ROOT } from "./gate-helpers.mts";
+import { ROOT } from "./gate-helpers.mts";
+import { planEntry } from "./plan.mts";
 
-const PLAN = "30-mta.ndjson";
 const SOURCE = readFileSync(join(ROOT, "stalwart/sieve/solace-simplelogin.sieve"), "utf8");
 
 describe("SimpleLoginSieveTest", () => {
   it("plan contents match source", () => {
-    const { value } = planEntry<Record<string, { isActive: boolean; contents: string }>>(PLAN, "SieveSystemScript");
+    const { value } = planEntry<Record<string, { isActive: boolean; contents: string }>>("SieveSystemScript");
     const script = value["solace-simplelogin"];
     const source = SOURCE.trim();
     assert.equal(script.isActive, true);
@@ -27,7 +27,7 @@ describe("SimpleLoginSieveTest", () => {
   });
 
   it("script only runs for inbound smtp", () => {
-    const stage = planEntry<{ script: unknown }>(PLAN, "MtaStageData");
+    const stage = planEntry<{ script: unknown }>("MtaStageData");
     assert.equal(stage["@type"], "update");
     assert.deepEqual(stage.value.script, {
       else: "false",

@@ -32,6 +32,9 @@ jobs:
       - run: bun test scripts/tests/ios-no-camera.test.ts
       - run: bun test scripts/tests/native-fingerprint.test.ts
       - run: bun test scripts/tests/easignore.test.ts
-      - run: bun run --cwd packages/native-core lint && bun run --cwd apps/native-calendar lint && bun run --cwd apps/native-mail lint
-      - run: bun run typecheck:native
-      - run: bun run test:native
+      - name: Lint native apps and shared components
+        run: bun run --cwd packages/native-core lint && bun run --cwd apps/native-calendar lint && bun run --cwd apps/native-mail lint
+      - name: Typecheck native apps and shared components
+        run: bun run typecheck:native
+      - name: Run native unit tests
+        run: bun run test:native

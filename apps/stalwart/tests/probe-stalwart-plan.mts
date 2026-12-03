@@ -1,0 +1,71 @@
+/** Apply the settings plan twice, as production does, on a fresh, outbound-isolated Stalwart container. */
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { parseArgs } from "node:util";
+
+import { CONFIG_DIR, planEntry, readApiKey, readPlan } from "./plan.mts";
+import { CORE, MAIL, PASSWORD, withTarget } from "./probe-subject-search.mts";
+
+const FORBIDDEN = ["x:Account/get", "x:ApiKey/set", "x:Log/query", "x:Role/set", "Email/query", "Mailbox/get"];
+const [CLI_IMAGE = "", RELOAD_IMAGE] = readFileSync(join(CONFIG_DIR, "deployment.yaml"), "utf8").match(/(?<=image: ).+/g) ?? [];
+
+const { values } = parseArgs({ options: { image: { type: "string", default: "localhost/solace-test-stalwart" } } });
+
+await withTarget(values.image, async ({ base, network, server }) => {
+  const cli = (login: Record<string, string>, args: string[], input = "") => {
+    const variables = { HOME: "/tmp", STALWART_URL: `http://${server}:8080`, ...login };
+    const env = Object.entries(variables).flatMap(([key, value]) => ["-e", `${key}=${value}`]);
+    const sandbox = ["--rm", "-i", "--network", network, "--read-only", "--tmpfs=/tmp:mode=1777", "--cap-drop=all"];
+    const result = spawnSync("podman", ["run", ...sandbox, ...env, CLI_IMAGE, ...args], { input, encoding: "utf8", timeout: 120_000 });
+    assert.equal(result.status, 0, `${args[0]}: ${result.error?.message ?? result.stderr + result.stdout}`);
+    return result.stdout;
+  };
+  const apply = (login: Record<string, string>, plan: unknown[]) => {
+    const input = plan.map((operation) => JSON.stringify(operation)).join("\n");
+    const { done } = JSON.parse(cli(login, ["apply", "--stdin", "--json"], input).trim().split("\n").at(-1) ?? "");
+    console.log(done);
+    return done;
+  };
+
+  // Production already holds the Redis store and the DNS token that the plan leaves out.
+  const dns = planEntry<Record<string, object>>("DnsServer");
+  for (const [id, body] of Object.entries(dns.value)) dns.value[id] = { ...body, secret: { "@type": "Value", secret: PASSWORD } };
+  const credentials = { 0: { "@type": "Password", secret: PASSWORD } };
+  const operator = { "@type": "User", name: "operator", domainId: "#domain", roles: { "@type": "Admin" }, credentials };
+  apply({ STALWART_USER: "admin", STALWART_PASSWORD: PASSWORD }, [
+    { "@type": "update", object: "InMemoryStore", value: { "@type": "Redis", url: "redis://127.0.0.1:6379" } },
+    dns,
+    { "@type": "upsert", object: "Domain", matchOn: ["name"], value: { domain: { name: "solace.test" } } },
+    { "@type": "upsert", object: "Account", matchOn: ["name"], value: { operator } },
+  ]);
+
+  // The pod network in the key's definition is not the one podman uses.
+  const key = JSON.stringify({ ...readApiKey(), allowedIps: {} });
+  const administrator = { STALWART_USER: "operator@solace.test", STALWART_PASSWORD: PASSWORD };
+  const [STALWART_TOKEN] = cli(administrator, ["create", "ApiKey", "--stdin"], key).match(/(?<=Secret: )\S+/) ?? [""];
+
+  // Creating an ACME provider contacts Let's Encrypt.
+  const plan = readPlan().filter(({ object }) => object !== "AcmeProvider");
+  const domain = plan.find(({ object }) => object === "Domain");
+  for (const body of Object.values(domain?.value ?? {})) body.certificateManagement = { "@type": "Manual" };
+
+  assert.equal(CLI_IMAGE, RELOAD_IMAGE);
+  assert.equal(apply({ STALWART_TOKEN }, plan).failed, 0);
+  cli({ STALWART_TOKEN }, ["create", "Action/ReloadSettings", "--json", "{}"]);
+  const { created, destroyed, failed } = apply({ STALWART_TOKEN }, plan);
+  assert.deepEqual({ created, destroyed, failed }, { created: 0, destroyed: 0, failed: 0 }, "applying the plan again must change nothing");
+
+  for (const method of FORBIDDEN) {
+    const response = await fetch(`${base}/jmap/`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${STALWART_TOKEN}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ using: [CORE, MAIL, "urn:stalwart:jmap"], methodCalls: [[method, {}, "0"]] }),
+    });
+    const { methodResponses }: { methodResponses: [string, { type?: string }][] } = await response.json();
+    const [[name, result]] = methodResponses;
+    assert.deepEqual([name, result.type], ["error", "forbidden"], method);
+  }
+});
+console.log("The plan applies with its own key, and applying it again changes nothing.");

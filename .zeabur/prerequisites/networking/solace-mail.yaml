@@ -203,6 +203,21 @@ spec:
   sessionAffinity: None
   type: ClusterIP
 ---
+apiVersion: v1
+kind: Service
+metadata:
+  name: stalwart-management
+  namespace: solace-mail
+spec:
+  ports:
+    - name: http
+      port: 8080
+      protocol: TCP
+      targetPort: 8080
+  selector:
+    app: stalwart-production
+  type: ClusterIP
+---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

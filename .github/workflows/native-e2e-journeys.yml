@@ -21,6 +21,7 @@ permissions:
 
 jobs:
   journeys:
+    if: github.event_name == 'pull_request' || (github.ref_name != github.event.repository.default_branch && github.ref_name != 'master' && github.ref_name != 'main')
     name: ${{ inputs.diagnostic && 'Native E2E diagnostics' || format('Native E2E {0}', inputs.smoke && 'smoke' || 'full') }} (${{ inputs.platform }}${{ inputs.app && format(' {0}', inputs.app) || '' }})
     timeout-minutes: 180
     runs-on: ${{ inputs.platform == 'ios' && 'macos-latest' || 'ubuntu-latest' }}

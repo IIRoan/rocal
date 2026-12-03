@@ -8,7 +8,7 @@ import {
 describe("native build and update routing", () => {
   it.each([
     { event: "pull_request", branch: "123/merge", expected: "development" },
-    { event: "push", branch: "master", expected: "preview" },
+    { event: "push", branch: "master", expected: "production" },
     { event: "push", branch: "testing", expected: "testing" },
     { event: "workflow_dispatch", branch: "feature", requested: "testing", expected: "testing" },
     { event: "workflow_dispatch", branch: "master", requested: "production", expected: "production" },
@@ -17,12 +17,15 @@ describe("native build and update routing", () => {
     expect(resolveNativeReleaseProfile({ ...input, defaultBranch: "master", allowProduction: true })).toBe(expected);
   });
 
-  it("uses the repository's actual default branch", () => {
-    expect(resolveNativeReleaseProfile({ event: "push", branch: "release", defaultBranch: "release", allowProduction: false })).toBe("preview");
+  it.each(["master", "main", "release"])("publishes production updates and keeps internal builds on preview for %s", (branch) => {
+    const input = { event: "push", branch, defaultBranch: branch };
+    expect(resolveNativeReleaseProfile({ ...input, allowProduction: true })).toBe("production");
+    expect(resolveNativeReleaseProfile({ ...input, allowProduction: false })).toBe("preview");
   });
 
   it.each([
-    { event: "push", branch: "master", requested: "production", allowProduction: true, expected: "preview" },
+    { event: "push", branch: "master", requested: "production", allowProduction: false, expected: "preview" },
+    { event: "push", branch: "testing", requested: "production", allowProduction: true, expected: "testing" },
     { event: "pull_request", branch: "123/merge", requested: "production", allowProduction: true, expected: "development" },
   ])("ignores production overrides on $event", ({ expected, ...input }) => {
     expect(resolveNativeReleaseProfile({ ...input, defaultBranch: "master" })).toBe(expected);
@@ -41,6 +44,7 @@ describe("native build and update routing", () => {
     { event: "workflow_dispatch", branch: "master", requested: "testflight", allowProduction: false, dryRun: true },
     { event: "workflow_dispatch", branch: "master", requested: "unknown", allowProduction: true },
     { event: "push", branch: "feature", allowProduction: true },
+    { event: "push", branch: "feature", requested: "production", allowProduction: true, dryRun: true },
   ])("rejects unsupported or unsafe release requests: %p", (input) => {
     expect(() => resolveNativeReleaseProfile({ ...input, defaultBranch: "master" })).toThrow();
   });
