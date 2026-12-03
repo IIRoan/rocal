@@ -1,4 +1,4 @@
-/** Reads the settings plan and the API key of the CronJob that applies it. */
+/** Reads the settings plan and the API key that applies it. */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -17,7 +17,7 @@ export function planEntry<T>(object: string): Operation<T> {
   return entry;
 }
 
-/** The key an administrator creates for the CronJob, without its secret. */
+/** The key an administrator creates to apply the plan, without its secret. */
 export function readApiKey(): { permissions: { "@type": string; permissions: Record<string, boolean> } } {
   return JSON.parse(readFileSync(join(CONFIG_DIR, "api-key.json"), "utf8"));
 }

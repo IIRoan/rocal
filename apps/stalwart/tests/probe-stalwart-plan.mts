@@ -1,4 +1,4 @@
-/** Apply the settings plan twice, as its CronJob does, on a fresh, outbound-isolated Stalwart container. */
+/** Apply the settings plan twice, as production does, on a fresh, outbound-isolated Stalwart container. */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -9,7 +9,7 @@ import { CONFIG_DIR, planEntry, readApiKey, readPlan } from "./plan.mts";
 import { CORE, MAIL, PASSWORD, withTarget } from "./probe-subject-search.mts";
 
 const FORBIDDEN = ["x:Account/get", "x:ApiKey/set", "x:Log/query", "x:Role/set", "Email/query", "Mailbox/get"];
-const [CLI_IMAGE = "", RELOAD_IMAGE] = readFileSync(join(CONFIG_DIR, "cronjob.yaml"), "utf8").match(/(?<=image: ).+/g) ?? [];
+const [CLI_IMAGE = "", RELOAD_IMAGE] = readFileSync(join(CONFIG_DIR, "deployment.yaml"), "utf8").match(/(?<=image: ).+/g) ?? [];
 
 const { values } = parseArgs({ options: { image: { type: "string", default: "localhost/solace-test-stalwart" } } });
 

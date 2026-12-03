@@ -12,7 +12,7 @@ Frontend Build notifications and its `keel.sh/policy` annotation must be absent,
 
 ## Apply the Stalwart settings
 
-The [`stalwart-config`](../solace-mail/stalwart-config/) CronJob applies `plan.ndjson` through the `stalwart-management` Service every hour and then reloads the settings on both replicas. It has no rights in the cluster. Its Stalwart API key holds only the permissions in `api-key.json`, works only from the pod network and cannot read mail, accounts, roles or logs. Its pods wait until the `stalwart-config` Secret exists, so nothing is applied before then.
+The [`stalwart-config`](../solace-mail/stalwart-config/) Deployment applies `plan.ndjson`. When the plan changes, Flux replaces the Deployment's pod. The new pod applies the plan through the `stalwart-management` Service and reloads the settings on both replicas before it becomes ready. It has no rights in the cluster. Its Stalwart API key holds only the permissions in `api-key.json`, works only from the pod network and cannot read mail, accounts, roles or logs. The pod waits until the `stalwart-config` Secret exists, so nothing is applied before then.
 
 Compare the live settings with the plan before the first run. Each property in the plan replaces the live one completely, and listeners, webhooks and alerts that the plan does not list are deleted. With an administrator's API key in `STALWART_ADMIN_TOKEN`, save the live settings in the plan's format:
 
@@ -36,18 +36,19 @@ test -n "$key" && printf %s "$key" |
   kubectl apply --server-side -f -
 ```
 
-The same commands rotate the key; afterwards delete the previous one from the administrator's API keys in Stalwart, which allows five per account. A plan with a new object type needs more permissions: add them to `api-key.json` and rotate the key before merging.
+The same commands rotate the key; afterwards apply the plan again and delete the previous key from the administrator's API keys in Stalwart, which allows five per account. A plan with a new object type needs more permissions: add them to `api-key.json` and rotate the key before merging.
 
 ```sh
-# Apply now
-job=stalwart-config-$(date +%s)
-kubectl -n solace-mail create job --from=cronjob/stalwart-config "$job"
-kubectl -n solace-mail logs -f "job/$job" -c apply
-# Pause; Flux undoes a patch without this field manager
-kubectl -n solace-mail patch cronjob stalwart-config --field-manager=flux-client-side-apply -p '{"spec":{"suspend":true}}'
+# See whether the plan has been applied
+kubectl -n solace-mail rollout status deployment/stalwart-config
+kubectl -n solace-mail logs deployment/stalwart-config -c apply
+# Apply it again
+kubectl -n solace-mail delete pod -l app.kubernetes.io/name=stalwart-config
+# Pause; with one replica again it applies what was merged meanwhile
+kubectl -n solace-mail scale deployment stalwart-config --replicas=0
 ```
 
-A failed run shows only in `kubectl -n solace-mail get jobs`. It never reloads, but the settings before the failing one are already stored and take effect at the next reload or restart, so fix or revert the plan. Removing a property from the plan keeps its last value. Changed listeners and trusted proxy networks take effect after a restart of each replica.
+A plan that fails is retried, and after three minutes it counts as a failed deployment. It is never followed by a reload, but the settings before the failing one are already stored and take effect at the next reload or restart, so fix or revert the plan. A setting changed by hand stays until the plan is applied again. Removing a property from the plan keeps its last value. Changed listeners and trusted proxy networks take effect after a restart of each replica.
 
 ## Report completed production rollouts to GitHub
 

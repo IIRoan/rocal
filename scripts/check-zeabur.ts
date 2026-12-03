@@ -237,10 +237,11 @@ function checkGateway(deployment: Manifest, docs: Manifest[], volume: string): R
 }
 
 function checkStalwartConfig(network: Manifest[], docs: Manifest[]): void {
-  const { metadata, spec } = findResource(docs, "CronJob", "stalwart-config");
-  const job = { ...spec.jobTemplate, metadata };
-  checkStalwartSecurity(job);
-  const { containers, initContainers, volumes } = job.spec.template.spec;
+  const deployment = findResource(docs, "Deployment", "stalwart-config");
+  checkStalwartSecurity(deployment);
+  // Two plans must never be applied at the same time.
+  assert.deepEqual(deployment.spec.strategy, { type: "Recreate" });
+  const { containers, initContainers, volumes } = deployment.spec.template.spec;
   for (const { image, name } of [...initContainers, ...containers]) assert.match(image, PINNED_IMAGE, name);
   const { name } = volumes.find((entry: Manifest) => entry.name === "plan").configMap;
   const config = findResource(docs, "ConfigMap", name);

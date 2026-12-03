@@ -6,7 +6,7 @@ import { describe, it } from "node:test";
 
 import { CONFIG_DIR, planEntry, readApiKey, readPlan } from "./plan.mts";
 
-/** What the CLI needs for each repeatable operation; a plan that is applied every hour uses no other. */
+/** What the CLI needs for each repeatable operation; a plan that is applied again and again uses no other. */
 const VERBS: Record<string, string[]> = {
   update: ["Update"],
   upsert: ["Get", "Query", "Create", "Update"],
