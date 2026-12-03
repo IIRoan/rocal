@@ -95,7 +95,7 @@ jobs:
           eas config --platform ios --profile "$PROFILE" --json > "$RUNNER_TEMP/eas-config.json"
           bun ../../scripts/native-store-metadata.ts prepare "$APP" "$PROFILE" "$RUNNER_TEMP/eas-config.json" "$RUNNER_TEMP/release"
           # Signing credentials and the remote build number come from EAS; the archive is built on this runner.
-          eas build --platform ios --profile "$PROFILE" --local --non-interactive --output "$RUNNER_TEMP/solace.ipa" 2>&1 | sed -E -f "$GITHUB_WORKSPACE/scripts/eas-build-log.sed"
+          eas build --platform ios --profile "$PROFILE" --local --non-interactive --output "$RUNNER_TEMP/solace.ipa" 2>&1 | bun "$GITHUB_WORKSPACE/scripts/eas-build-log.ts"
       - uses: chainguard-actions/actions-upload-artifact@c91615377dcc230c6b156542d25044f9b8d80dd8 # v7.0.2
         with:
           name: ${{ matrix.app }}-ios-store-build
@@ -105,4 +105,4 @@ jobs:
         if: inputs.submit
         run: |
           set -o pipefail
-          eas submit --platform ios --profile production --path "$RUNNER_TEMP/solace.ipa" --non-interactive --wait 2>&1 | sed -E -f "$GITHUB_WORKSPACE/scripts/eas-build-log.sed"
+          eas submit --platform ios --profile production --path "$RUNNER_TEMP/solace.ipa" --non-interactive --wait 2>&1 | bun "$GITHUB_WORKSPACE/scripts/eas-build-log.ts"
