@@ -4,7 +4,7 @@ This directory contains Solace's Kubernetes configuration for Zeabur OSS. It inc
 
 | Path | Purpose |
 | --- | --- |
-| [solace-mail/](solace-mail/) | Application workloads, databases, mail gateways and storage |
+| [solace-mail/](solace-mail/) | Application workloads, databases, mail gateways, Stalwart settings and storage |
 | [prerequisites/](prerequisites/) | Solace namespace, networking, Build definitions and application RBAC |
 
 ## Configuration and recovery

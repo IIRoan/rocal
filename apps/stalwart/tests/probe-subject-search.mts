@@ -6,7 +6,7 @@ import { parseArgs } from "node:util";
 
 const MARKER = "zivhltjjiztavuxvdhhhncfflylqx";
 const SUBJECT = `calm morning river ${MARKER}`;
-const PASSWORD = "solace-test-subject-probe";
+export const PASSWORD = "solace-test-subject-probe";
 export const CORE = "urn:ietf:params:jmap:core";
 export const MAIL = "urn:ietf:params:jmap:mail";
 
@@ -89,7 +89,7 @@ async function removeOwned(command: string[]): Promise<void> {
   }
 }
 
-type Target = { base: string; database: string; server: string };
+type Target = { base: string; database: string; network: string; server: string };
 
 /** Runs `use` against a fresh mail server and database, then removes everything it created. */
 export async function withTarget<T>(image: string, use: (target: Target) => Promise<T>): Promise<T> {
@@ -129,6 +129,7 @@ export async function withTarget<T>(image: string, use: (target: Target) => Prom
         SOLACE_TEST_ADMIN_PASSWORD: PASSWORD,
         SOLACE_TEST_PROVISIONER_PASSWORD: PASSWORD,
         SOLACE_TEST_NOREPLY_PASSWORD: PASSWORD,
+        STALWART_WEBHOOK_SECRET: PASSWORD,
       },
       "--memory=1g",
       "--publish=127.0.0.1::8080",
@@ -140,7 +141,7 @@ export async function withTarget<T>(image: string, use: (target: Target) => Prom
       throw new Error("Refusing a target without an exclusive loopback binding");
     }
     await waitUntil(() => podman("exec", server, "test", "-f", "/tmp/solace-test-ready"), 180_000);
-    const result = await use({ base: `http://127.0.0.1:${bindings[0].HostPort}`, database, server });
+    const result = await use({ base: `http://127.0.0.1:${bindings[0].HostPort}`, database, network, server });
     finished = true;
     return result;
   } finally {

@@ -9,7 +9,7 @@ import {
 
 export const SCHEDULED_SEND_KEYWORD_PREFIX = "$solace-scheduled-";
 export const MIN_SCHEDULE_LEAD_MS = 120_000;
-/** Stalwart's MTA enforces a 7-day FUTURERELEASE limit (pinned in `30-mta.ndjson`) even where JMAP advertises more. */
+/** Stalwart's MTA enforces a 7-day FUTURERELEASE limit (pinned in its settings plan) even where JMAP advertises more. */
 export const MAX_SEALED_HOLD_MS = 7 * 86_400_000;
 /** Plaintext for outside recipients waits readable in the queue, so it is held at most a day. */
 export const MAX_EXTERNAL_HOLD_MS = 86_400_000;
