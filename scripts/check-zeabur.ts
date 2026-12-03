@@ -177,6 +177,7 @@ function checkFrontend(network: Manifest[], workloads: Manifest[]): void {
   assert.ok(!("initContainers" in pod));
   assert.deepEqual(pod.containers.map((container: Manifest) => container.name), ["frontend"]);
   assert.match(pod.containers[0].image, PINNED_IMAGE);
+  assert.deepEqual(pod.containers[0].lifecycle.preStop, { sleep: { seconds: 5 } });
 }
 
 function checkServiceTargets(network: Manifest[], workload: Manifest, ...services: string[]): void {

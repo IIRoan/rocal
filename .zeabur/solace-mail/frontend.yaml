@@ -59,7 +59,7 @@ spec:
             - {name: STALWART_ADMIN_URL, value: "https://mail.solace.onl/admin/"}
           lifecycle:
             preStop:
-              exec: {command: ["/bin/sleep", "5"]}
+              sleep: {seconds: 5}
           startupProbe:
             httpGet: {path: /login, port: http}
             periodSeconds: 2
