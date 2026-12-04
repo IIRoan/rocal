@@ -7,7 +7,7 @@ use solace_api_types::e2ee::{
     E2eeBootstrap, EncryptionDevice, EncryptionMigrationStatus, EncryptionUpgrades,
     MigrateAccountKeysRequest, PasswordEnvelope, PasswordEnvelopeRequest, RecoveryKitRequest,
     RecoveryKitStatus, RegisterDeviceRequest, ResealRetainedContentRequest, ResetSnapshot,
-    RetainedContentInventory,
+    RetainedContentEnvelope, RetainedContentInventory,
 };
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -64,12 +64,19 @@ request_schema!(MigrateAccountKeysRequest => zod::object([
     ("passwordEnvelope", PasswordEnvelopeRequest::schema().clone()),
 ]).strict());
 
+request_schema!(RetainedContentEnvelope => zod::object([
+    ("version", zod::number().int().min(2).max(2)),
+    ("algorithm", zod::enumeration(&["AES-GCM"])),
+    ("iv", zod::string().min(1).max(65_536)),
+    ("ciphertext", zod::string().min(1).max(65_536)),
+]).strict());
+
 request_schema!(ResealRetainedContentRequest => zod::object([
     ("kind", zod::enumeration(&["calendarName", "categoryName", "appSettings", "mailSettings", "recentContacts"])),
     ("id", zod::string().min(1).max(128)),
     ("expectedEncryptedContent", zod::string().min(1).max(65_536)),
     ("encryptionKeyVersion", zod::number().int().min(1).max(1000)),
-    ("encryptedContent", zod::string().min(1).max(65_536)),
+    ("encryptedContent", RetainedContentEnvelope::schema().clone()),
 ]).strict());
 
 pub fn routes() -> OpenApiRouter<AppState> {

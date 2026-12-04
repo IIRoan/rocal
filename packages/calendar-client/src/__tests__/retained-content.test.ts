@@ -87,7 +87,7 @@ async function setup() {
       const row = batch.find((row) => row.id === request.id);
       if (!row || row.encryptedContent !== request.expectedEncryptedContent)
         throw new Error("conflict");
-      row.encryptedContent = request.encryptedContent;
+      row.encryptedContent = JSON.stringify(request.encryptedContent);
       return { success: true } as never;
     });
   return {
@@ -188,13 +188,11 @@ describe("retained content resealing", () => {
 
   it("checks cancellation after async authentication headers and before issuing a write", async () => {
     const { provider, batch, cancel } = await setup();
-    const fetch = jest
-      .spyOn(globalThis, "fetch")
-      .mockResolvedValue(
-        new Response(JSON.stringify({ accountKeyVersion: 2, batch }), {
-          headers: { "content-type": "application/json" },
-        }),
-      );
+    const fetch = jest.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ accountKeyVersion: 2, batch }), {
+        headers: { "content-type": "application/json" },
+      }),
+    );
     let headersRead = 0;
     const client = new HttpClient({
       baseURL: "http://api.test",
@@ -269,4 +267,29 @@ it("does not retry a dispatched write after its unlock instance ends", async () 
   } finally {
     fetch.mockRestore();
   }
+});
+
+it("sends typed ciphertext fields while keeping the expected stored envelope byte-for-byte", async () => {
+  const { service, provider, batch, put } = await setup();
+  const row = batch[0];
+  if (!row) throw new Error("Missing retained row");
+  row.encryptedContent = ` \n${row.encryptedContent}\t`;
+  const expected = row.encryptedContent;
+  const encrypt = provider.encryptJson.bind(provider);
+  const sealed: string[] = [];
+  jest.spyOn(provider, "encryptJson").mockImplementation(async (value, aad) => {
+    const result = await encrypt(value, aad);
+    sealed.push(result);
+    return result;
+  });
+  await service.resealRetainedContent();
+  const request = put.mock
+    .calls[0]?.[1] as Schema<"ResealRetainedContentRequest">;
+  const payload = sealed[0] ? parseEncryptedJsonPayload(sealed[0]) : null;
+  expect(payload).not.toBeNull();
+  expect(request.expectedEncryptedContent).toBe(expected);
+  expect(request.encryptionKeyVersion).toBe(1);
+  expect(request.encryptedContent).toEqual(payload);
+  expect(request.encryptedContent.version).toBe(2);
+  expect(row.encryptedContent).toBe(sealed[0]);
 });

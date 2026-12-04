@@ -1,7 +1,6 @@
 //! Owner-scoped historical ciphertext inventory and identity-preserving compare-and-replace.
 
 use sea_orm::{AccessMode, ConnectionTrait, IsolationLevel, Statement, TransactionTrait};
-use serde::Deserialize;
 use solace_api_types::SuccessMessage;
 use solace_api_types::e2ee::{
     ResealRetainedContentRequest, RetainedContent, RetainedContentCount, RetainedContentInventory,
@@ -54,9 +53,7 @@ fn target(kind: RetainedContentKind) -> (&'static str, &'static str, &'static st
 
 /// Invalid JSON remains unclassified instead of turning a malformed blob into an empty backlog.
 fn generation(column: &str) -> String {
-    format!(
-        "CASE WHEN {column} IS JSON OBJECT THEN CASE WHEN {column}::jsonb ->> 'algorithm' = 'AES-GCM' AND jsonb_typeof({column}::jsonb -> 'iv') = 'string' AND {column}::jsonb ->> 'iv' <> '' AND jsonb_typeof({column}::jsonb -> 'ciphertext') = 'string' AND {column}::jsonb ->> 'ciphertext' <> '' THEN {column}::jsonb -> 'version' ELSE NULL END ELSE NULL END"
-    )
+    format!("public.solace_retained_content_generation({column})")
 }
 
 async fn count<C: ConnectionTrait>(
@@ -147,29 +144,6 @@ pub async fn inventory(
 
 const MAX_ENVELOPE_BYTES: usize = 65_536;
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CiphertextEnvelope {
-    version: i64,
-    algorithm: String,
-    iv: String,
-    ciphertext: String,
-}
-
-fn is_generation(content: &str, expected: i64) -> bool {
-    if content.len() > MAX_ENVELOPE_BYTES {
-        return false;
-    }
-    serde_json::from_str::<CiphertextEnvelope>(content)
-        .ok()
-        .is_some_and(|envelope| {
-            envelope.version == expected
-                && envelope.algorithm == "AES-GCM"
-                && !envelope.iv.is_empty()
-                && !envelope.ciphertext.is_empty()
-        })
-}
-
 pub async fn reseal(
     state: &AppState,
     user: &RouteUser,
@@ -180,16 +154,18 @@ pub async fn reseal(
             "Migrate the account key before resealing content.".into(),
         ));
     }
-    if !is_generation(&request.expected_encrypted_content, 1)
-        || !is_generation(&request.encrypted_content, 2)
+    let encrypted_content = serde_json::to_string(&request.encrypted_content)
+        .map_err(|_| AppError::internal("Ciphertext envelope unavailable"))?;
+    if encrypted_content.len() > MAX_ENVELOPE_BYTES
+        || request.expected_encrypted_content.len() > MAX_ENVELOPE_BYTES
     {
         return Err(AppError::validation(
-            "Expected historical and current ciphertext envelopes.",
+            "Ciphertext envelope exceeds its byte limit.",
         ));
     }
     let (_, table, column, version) = target(request.kind);
     // Table and column names come only from the closed enum; every caller value is a bound parameter.
-    let changed = state.db.execute_raw(Statement::from_sql_and_values(state.db.get_database_backend(), format!("UPDATE {table} SET {column} = $1 WHERE id = $2 AND user_id = $3 AND {column} = $4 AND {version} = $5"), [request.encrypted_content.into(), request.id.into(), user.id.as_str().into(), request.expected_encrypted_content.into(), request.encryption_key_version.into()])).await?.rows_affected();
+    let changed = state.db.execute_raw(Statement::from_sql_and_values(state.db.get_database_backend(), format!("UPDATE {table} SET {column} = $1 WHERE id = $2 AND user_id = $3 AND {column} = $4 AND {version} = $5 AND {} = '1'::jsonb", generation(column)), [encrypted_content.into(), request.id.into(), user.id.as_str().into(), request.expected_encrypted_content.into(), request.encryption_key_version.into()])).await?.rows_affected();
     if changed == 0 {
         return Err(AppError::Conflict(
             "Content changed or is no longer available.".into(),
@@ -199,55 +175,4 @@ pub async fn reseal(
         success: true,
         message: "Content resealed".into(),
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{MAX_ENVELOPE_BYTES, is_generation};
-    use serde_json::json;
-
-    fn envelope(ciphertext: &str) -> serde_json::Value {
-        json!({"version": 2, "algorithm": "AES-GCM", "iv": "a".repeat(16), "ciphertext": ciphertext})
-    }
-
-    #[test]
-    fn current_writer_fields_are_closed_and_scalar() {
-        let valid = envelope("ciphertext");
-        assert!(is_generation(&valid.to_string(), 2));
-        assert!(!is_generation(&valid.to_string(), 1));
-        for field in ["version", "algorithm", "iv", "ciphertext"] {
-            let mut missing = valid.clone();
-            if let Some(object) = missing.as_object_mut() {
-                object.remove(field);
-            }
-            assert!(!is_generation(&missing.to_string(), 2));
-            let mut nested = valid.clone();
-            nested[field] = json!({"nested": ["unexpected"]});
-            assert!(!is_generation(&nested.to_string(), 2));
-        }
-        let mut unknown = valid;
-        unknown["unexpected"] = json!(["field"]);
-        assert!(!is_generation(&unknown.to_string(), 2));
-        assert!(!is_generation("{", 2));
-        assert!(!is_generation("[]", 2));
-    }
-
-    #[test]
-    fn byte_limit_is_inclusive_and_precedes_deserialization() {
-        let overhead = envelope("").to_string().len();
-        let at_limit = envelope(&"a".repeat(MAX_ENVELOPE_BYTES - overhead)).to_string();
-        assert_eq!(at_limit.len(), MAX_ENVELOPE_BYTES);
-        assert!(is_generation(&at_limit, 2));
-        assert!(!is_generation(&format!("{at_limit} "), 2));
-        let utf8 = envelope(&"é".repeat(MAX_ENVELOPE_BYTES / 2)).to_string();
-        assert!(utf8.chars().count() < MAX_ENVELOPE_BYTES);
-        assert!(utf8.len() > MAX_ENVELOPE_BYTES);
-        assert!(!is_generation(&utf8, 2));
-        let nested = format!(
-            "{}{}",
-            "[".repeat(MAX_ENVELOPE_BYTES),
-            "]".repeat(MAX_ENVELOPE_BYTES)
-        );
-        assert!(!is_generation(&nested, 2));
-    }
 }

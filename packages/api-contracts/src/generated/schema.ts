@@ -2694,7 +2694,7 @@ export interface components {
             token: string;
         };
         ResealRetainedContentRequest: {
-            encryptedContent: string;
+            encryptedContent: components["schemas"]["RetainedContentEnvelope"];
             /** Format: int32 */
             encryptionKeyVersion: number;
             expectedEncryptedContent: string;
@@ -2720,6 +2720,8 @@ export interface components {
             id: string;
             kind: components["schemas"]["RetainedContentKind"];
         };
+        /** @enum {string} */
+        RetainedContentAlgorithm: "AES-GCM";
         /** @description Counts describe public envelope metadata, not proof that the ciphertext opens. */
         RetainedContentCount: {
             /** Format: int64 */
@@ -2729,6 +2731,14 @@ export interface components {
             total: number;
             /** Format: int64 */
             unclassified: number;
+        };
+        /** @description Public ciphertext metadata, validated with the request; decrypted JSON remains opaque to the server. */
+        RetainedContentEnvelope: {
+            algorithm: components["schemas"]["RetainedContentAlgorithm"];
+            ciphertext: string;
+            iv: string;
+            /** Format: int32 */
+            version: number;
         };
         /** @description A bounded resumable batch and owner-only aggregate inventory; unmeasured domains prevent retirement claims. */
         RetainedContentInventory: {

@@ -7936,7 +7936,7 @@
         ],
         "properties": {
           "encryptedContent": {
-            "type": "string"
+            "$ref": "#/components/schemas/RetainedContentEnvelope"
           },
           "encryptionKeyVersion": {
             "type": "integer",
@@ -8022,6 +8022,12 @@
           }
         }
       },
+      "RetainedContentAlgorithm": {
+        "type": "string",
+        "enum": [
+          "AES-GCM"
+        ]
+      },
       "RetainedContentCount": {
         "type": "object",
         "description": "Counts describe public envelope metadata, not proof that the ciphertext opens.",
@@ -8048,6 +8054,34 @@
             "format": "int64"
           }
         }
+      },
+      "RetainedContentEnvelope": {
+        "type": "object",
+        "description": "Public ciphertext metadata, validated with the request; decrypted JSON remains opaque to the server.",
+        "required": [
+          "version",
+          "algorithm",
+          "iv",
+          "ciphertext"
+        ],
+        "properties": {
+          "algorithm": {
+            "$ref": "#/components/schemas/RetainedContentAlgorithm"
+          },
+          "ciphertext": {
+            "type": "string"
+          },
+          "iv": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 2,
+            "minimum": 2
+          }
+        },
+        "additionalProperties": false
       },
       "RetainedContentInventory": {
         "type": "object",

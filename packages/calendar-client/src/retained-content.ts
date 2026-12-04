@@ -48,12 +48,9 @@ export async function resealRetainedContent(
     const opened = await provider.decryptJson(record.encryptedContent, context);
     if (opened === null || opened === undefined || !isCurrent()) return;
     // Preserve the entire JSON value, including fields this client does not know.
-    const encryptedContent = await provider.encryptJson(opened, context);
-    if (
-      !isCurrent() ||
-      parseEncryptedJsonPayload(encryptedContent)?.version !== 2
-    )
-      return;
+    const sealed = await provider.encryptJson(opened, context);
+    const encryptedContent = parseEncryptedJsonPayload(sealed);
+    if (!isCurrent() || encryptedContent?.version !== 2) return;
     await client.put<Schema<"SuccessMessage">>(
       "/api/e2ee/retained-content",
       {
@@ -61,7 +58,12 @@ export async function resealRetainedContent(
         id: record.id,
         encryptionKeyVersion: record.encryptionKeyVersion,
         expectedEncryptedContent: record.encryptedContent,
-        encryptedContent,
+        encryptedContent: {
+          version: encryptedContent.version,
+          algorithm: encryptedContent.algorithm,
+          iv: encryptedContent.iv,
+          ciphertext: encryptedContent.ciphertext,
+        },
       } satisfies Schema<"ResealRetainedContentRequest">,
       { isCurrent },
     );

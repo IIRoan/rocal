@@ -81,13 +81,30 @@ pub struct RetainedContentInventory {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub enum RetainedContentAlgorithm {
+    #[serde(rename = "AES-GCM")]
+    AesGcm,
+}
+
+/// Public ciphertext metadata, validated with the request; decrypted JSON remains opaque to the server.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RetainedContentEnvelope {
+    #[schema(minimum = 2, maximum = 2)]
+    pub version: i32,
+    pub algorithm: RetainedContentAlgorithm,
+    pub iv: String,
+    pub ciphertext: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ResealRetainedContentRequest {
     pub kind: RetainedContentKind,
     pub id: String,
     pub expected_encrypted_content: String,
     pub encryption_key_version: i32,
-    pub encrypted_content: String,
+    pub encrypted_content: RetainedContentEnvelope,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]

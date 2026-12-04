@@ -23,10 +23,10 @@ async fn inventory(user: &mut TestUser) -> RetainedContentInventory {
         .and_then(|r| r.dto()))
 }
 
-fn current() -> String {
+fn current() -> Value {
     let mut envelope: Value = serde_json::from_str(&fake_envelope()).expect("synthetic ciphertext");
     envelope["version"] = json!(2);
-    envelope.to_string()
+    envelope
 }
 
 async fn migrate(app: &TestApp, user: &TestUser) {
@@ -109,6 +109,19 @@ async fn all_five_kinds_reseal_without_changing_identity_aad_format_or_metadata(
             .send(Method::PUT, PATH, Some(body(row)), &HEADERS)
             .await
             .and_then(|r| r.expect_status(409)));
+        let current: String =
+            sqlx::query_scalar(&format!("SELECT {column} FROM {table} WHERE id = $1"))
+                .bind(&row.id)
+                .fetch_one(&app.db)
+                .await
+                .expect("current generation");
+        let mut request = body(row);
+        request["expectedEncryptedContent"] = json!(current);
+        ok(user
+            .agent
+            .send(Method::PUT, PATH, Some(request), &HEADERS)
+            .await
+            .and_then(|r| r.expect_status(409)));
     }
     let report = inventory(&mut user).await;
     assert!(report.batch.is_empty());
@@ -169,7 +182,8 @@ async fn bounded_batches_resume_and_invalid_envelopes_remain_visible() {
     }
     assert_eq!(inventory(&mut owner).await.batch.len(), 1);
     let mut request = body(&inventory(&mut owner).await.batch[0]);
-    request["encryptedContent"] = json!(fake_envelope());
+    request["encryptedContent"] =
+        serde_json::from_str(&fake_envelope()).expect("historical envelope");
     ok(owner
         .agent
         .send(Method::PUT, PATH, Some(request), &HEADERS)
@@ -287,28 +301,35 @@ async fn obsolete_writers_and_ciphertext_or_aad_mismatches_cannot_replace_conten
 }
 
 #[tokio::test]
-async fn malformed_unknown_or_oversized_envelopes_never_change_stored_ciphertext() {
+async fn strict_typed_envelopes_preserve_ciphertext_and_enforce_serialized_byte_limits() {
     let app = TestApp::spawn().await;
     let mut owner = app.user().await;
-    create_calendar(&mut owner, "blue").await;
+    let calendar = create_calendar(&mut owner, "blue").await;
     migrate(&app, &owner).await;
     let row = inventory(&mut owner).await.batch.remove(0);
     let original = body(&row);
-    let envelope: Value = serde_json::from_str(&current()).expect("current envelope");
+    let envelope = current();
     let mut extra = envelope.clone();
     extra["unexpected"] = json!({"nested": ["field"]});
     let mut nested = envelope.clone();
     nested["ciphertext"] = json!(["unexpected"]);
-    let mut oversized_utf8 = envelope.clone();
-    oversized_utf8["ciphertext"] = json!("é".repeat(40_000));
-    for value in [
-        "{".into(),
-        extra.to_string(),
-        nested.to_string(),
-        oversized_utf8.to_string(),
-    ] {
+    let mut old = envelope.clone();
+    old["version"] = json!(1);
+    let mut empty = envelope.clone();
+    empty["iv"] = json!("");
+    for value in [json!("{"), extra, nested, old, empty] {
         let mut request = original.clone();
-        request["encryptedContent"] = json!(value);
+        request["encryptedContent"] = value;
+        ok(owner
+            .agent
+            .send(Method::PUT, PATH, Some(request), &HEADERS)
+            .await
+            .and_then(|r| r.expect_status(400)));
+        assert_eq!(inventory(&mut owner).await.batch, vec![row.clone()]);
+    }
+    for ciphertext in ["é".repeat(40_000), "\"".repeat(40_000)] {
+        let mut request = original.clone();
+        request["encryptedContent"]["ciphertext"] = json!(ciphertext);
         let response = ok(owner
             .agent
             .send(Method::PUT, PATH, Some(request), &HEADERS)
@@ -316,54 +337,182 @@ async fn malformed_unknown_or_oversized_envelopes_never_change_stored_ciphertext
         ok(response.expect_error(
             400,
             "Validation Error",
-            "Expected historical and current ciphertext envelopes.",
+            "Ciphertext envelope exceeds its byte limit.",
         ));
         assert_eq!(inventory(&mut owner).await.batch, vec![row.clone()]);
     }
-    let mut original_envelope: Value =
-        serde_json::from_str(&row.encrypted_content).expect("historical envelope");
-    original_envelope["unexpected"] = json!(true);
-    let unknown = original_envelope.to_string();
-    sqlx::query("UPDATE calendar SET encrypted_name = $2 WHERE id = $1")
-        .bind(&row.id)
-        .bind(&unknown)
-        .execute(&app.db)
-        .await
-        .expect("retained unknown envelope");
-    let mut request = original.clone();
-    request["expectedEncryptedContent"] = json!(unknown);
-    ok(owner
-        .agent
-        .send(Method::PUT, PATH, Some(request), &HEADERS)
-        .await
-        .and_then(|r| r.expect_status(400)));
-    assert_eq!(
-        inventory(&mut owner).await.batch[0].encrypted_content,
-        unknown
-    );
-    sqlx::query("UPDATE calendar SET encrypted_name = $2 WHERE id = $1")
-        .bind(&row.id)
-        .bind(&row.encrypted_content)
-        .execute(&app.db)
-        .await
-        .expect("restore synthetic fixture");
     let overhead =
         envelope.to_string().len() - envelope["ciphertext"].as_str().expect("ciphertext").len();
     let mut at_limit = envelope;
     at_limit["ciphertext"] = json!("a".repeat(65_536 - overhead));
-    let at_limit = at_limit.to_string();
-    assert_eq!(at_limit.len(), 65_536);
+    assert_eq!(at_limit.to_string().len(), 65_536);
     let mut request = original;
-    request["encryptedContent"] = json!(at_limit);
+    request["encryptedContent"] = at_limit.clone();
     ok(owner
         .agent
         .send(Method::PUT, PATH, Some(request), &HEADERS)
         .await
         .and_then(|r| r.expect_status(200)));
-    let stored: String = sqlx::query_scalar("SELECT encrypted_name FROM calendar WHERE id = $1")
-        .bind(&row.id)
-        .fetch_one(&app.db)
-        .await
-        .expect("resealed envelope");
+    let (stored, aad): (String, i32) =
+        sqlx::query_as("SELECT encrypted_name, encryption_key_version FROM calendar WHERE id = $1")
+            .bind(&calendar.id.0)
+            .fetch_one(&app.db)
+            .await
+            .expect("resealed envelope");
+    let stored: Value = serde_json::from_str(&stored).expect("stored envelope");
     assert_eq!(stored, at_limit);
+    assert_eq!(
+        aad, 1,
+        "AAD format stays independent of payload generation 2"
+    );
+}
+
+#[tokio::test]
+async fn malformed_stored_metadata_is_unclassified_and_cannot_pass_cas() {
+    let app = TestApp::spawn().await;
+    let mut owner = app.user().await;
+    let bad = create_calendar(&mut owner, "blue").await.id.0;
+    let good = create_calendar(&mut owner, "violet").await.id.0;
+    migrate(&app, &owner).await;
+    let row = inventory(&mut owner)
+        .await
+        .batch
+        .into_iter()
+        .find(|row| row.id == bad)
+        .expect("bad row candidate");
+    let mut extra: Value =
+        serde_json::from_str(&row.encrypted_content).expect("historical envelope");
+    extra["extra"] = json!(true);
+    let cases = [
+        ("syntax", "{".into(), 409),
+        (
+            "nul",
+            r#"{"version":1,"algorithm":"AES-GCM","iv":"iv","ciphertext":"\u0000"}"#.into(),
+            409,
+        ),
+        (
+            "surrogate",
+            r#"{"version":1,"algorithm":"AES-GCM","iv":"iv","ciphertext":"\ud800"}"#.into(),
+            409,
+        ),
+        (
+            "numeric",
+            r#"{"version":1e1000000000,"algorithm":"AES-GCM","iv":"iv","ciphertext":"ct"}"#.into(),
+            409,
+        ),
+        (
+            "duplicate",
+            r#"{"version":1,"version":1,"algorithm":"AES-GCM","iv":"iv","ciphertext":"ct"}"#.into(),
+            409,
+        ),
+        ("unknown", extra.to_string(), 409),
+        (
+            "unsupported generation",
+            r#"{"version":3,"algorithm":"AES-GCM","iv":"iv","ciphertext":"ct"}"#.into(),
+            409,
+        ),
+        (
+            "wrong scalar",
+            r#"{"version":1,"algorithm":"AES-GCM","iv":true,"ciphertext":"ct"}"#.into(),
+            409,
+        ),
+        (
+            "missing scalar",
+            r#"{"version":1,"algorithm":"AES-GCM","iv":"iv"}"#.into(),
+            409,
+        ),
+        (
+            "nested",
+            format!(
+                r#"{{"version":1,"algorithm":"AES-GCM","iv":"iv","ciphertext":{}0{}}}"#,
+                "[".repeat(20_000),
+                "]".repeat(20_000)
+            ),
+            409,
+        ),
+        ("oversized", "[".repeat(65_537), 400),
+    ];
+    for (label, raw, status) in cases {
+        sqlx::query("UPDATE calendar SET encrypted_name = $2 WHERE id = $1")
+            .bind(&bad)
+            .bind(&raw)
+            .execute(&app.db)
+            .await
+            .expect("malformed stored metadata");
+        let report = inventory(&mut owner).await;
+        assert_eq!(report.batch.len(), 1, "{label}");
+        assert_eq!(report.batch[0].id, good, "{label}");
+        let count = report
+            .counts
+            .iter()
+            .find(|count| count.kind == "calendarName")
+            .expect("calendar count");
+        assert_eq!(
+            (count.total, count.generation_one, count.unclassified),
+            (2, 1, 1),
+            "{label}"
+        );
+        let mut request = body(&row);
+        request["expectedEncryptedContent"] = json!(raw);
+        ok(owner
+            .agent
+            .send(Method::PUT, PATH, Some(request), &HEADERS)
+            .await
+            .and_then(|r| r.expect_status(status)));
+        let stored: String =
+            sqlx::query_scalar("SELECT encrypted_name FROM calendar WHERE id = $1")
+                .bind(&bad)
+                .fetch_one(&app.db)
+                .await
+                .expect("unchanged malformed row");
+        assert_eq!(stored, raw, "{label}");
+    }
+    let mut boundary: Value =
+        serde_json::from_str(&row.encrypted_content).expect("historical envelope");
+    let overhead =
+        boundary.to_string().len() - boundary["ciphertext"].as_str().expect("ciphertext").len();
+    boundary["ciphertext"] = json!("a".repeat(65_536 - overhead));
+    let boundary = boundary.to_string();
+    assert_eq!(boundary.len(), 65_536);
+    sqlx::query("UPDATE calendar SET encrypted_name = $2 WHERE id = $1")
+        .bind(&bad)
+        .bind(&boundary)
+        .execute(&app.db)
+        .await
+        .expect("boundary stored metadata");
+    let mut request = body(&row);
+    request["expectedEncryptedContent"] = json!(boundary);
+    ok(owner
+        .agent
+        .send(Method::PUT, PATH, Some(request), &HEADERS)
+        .await
+        .and_then(|r| r.expect_status(200)));
+}
+
+#[tokio::test]
+async fn metadata_validation_does_not_swallow_statement_cancellation() {
+    let app = TestApp::spawn().await;
+    let mut transaction = app.db.begin().await.expect("transaction");
+    sqlx::query("SET LOCAL statement_timeout = '10ms'")
+        .execute(&mut *transaction)
+        .await
+        .expect("local timeout");
+    let result = sqlx::query_scalar::<_, i64>("SELECT count(public.solace_retained_content_generation($1 || repeat(' ', n % 32))) FROM generate_series(1, 10000000) n")
+        .bind(fake_envelope()).fetch_one(&mut *transaction).await;
+    let error = result.expect_err("cancellation must propagate");
+    assert_eq!(
+        error
+            .as_database_error()
+            .and_then(|error| error.code())
+            .as_deref(),
+        Some("57014")
+    );
+    transaction
+        .rollback()
+        .await
+        .expect("rollback cancelled query");
+    let (invoker, settings): (bool, Vec<String>) = sqlx::query_as("SELECT NOT prosecdef, proconfig FROM pg_proc WHERE oid = 'public.solace_retained_content_generation(text)'::regprocedure")
+        .fetch_one(&app.db).await.expect("function security");
+    assert!(invoker);
+    assert_eq!(settings, vec!["search_path=pg_catalog"]);
 }
