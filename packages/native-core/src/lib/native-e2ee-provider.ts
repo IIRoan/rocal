@@ -642,6 +642,11 @@ export function createNativeE2eeProvider({
       return (await waitForSession()) !== null;
     },
 
+    async captureSessionGuard(): Promise<() => boolean> {
+      const session = await waitForSession();
+      return () => session !== null && getSession() === session;
+    },
+
     async hydrateEncryptedEvent(event: CalendarEvent): Promise<CalendarEvent> {
       const session = event.encryptedContent ? await waitForSession() : null;
       const e2ee = session ? await getModule().catch(() => null) : null;

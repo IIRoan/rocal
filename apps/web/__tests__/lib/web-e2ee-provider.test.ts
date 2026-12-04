@@ -117,3 +117,19 @@ it("rechecks the event binding marker after a failed read and after a new encryp
   mockStoredDevice.mockResolvedValueOnce({ eventContentBound: true } as never);
   await expect(provider.refusesUnboundContent()).resolves.toBe(true);
 });
+
+it("binds background writes to one web unlock instance", async () => {
+  const { getActiveE2eeSession, setActiveE2eeSession, clearActiveE2eeSession } = await import("../../lib/e2ee-session");
+  const session = { userId: "synthetic-user", deviceId: "synthetic-device", accountKey: {} as CryptoKey, blindIndexKey: {} as CryptoKey, activatedAt: new Date() };
+  setActiveE2eeSession(session);
+  mockSession.mockImplementation(async () => getActiveE2eeSession());
+  const provider = new WebE2eeProvider();
+  const isCurrent = await provider.captureSessionGuard();
+  expect(isCurrent()).toBe(true);
+  setActiveE2eeSession({ ...session });
+  expect(isCurrent()).toBe(false);
+  const next = await provider.captureSessionGuard();
+  expect(next()).toBe(true);
+  clearActiveE2eeSession();
+  expect(next()).toBe(false);
+});

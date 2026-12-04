@@ -1,4 +1,5 @@
 import type { Schema } from "@workspace/api-contracts";
+import { resealRetainedContent } from "./retained-content";
 import { HttpClient, type ApiResponse, type RequestOptions } from "./http-client";
 import {
   NoopE2eeProvider,
@@ -573,6 +574,12 @@ export class CalendarApiService {
     } catch (error) {
       throw this.transformError(error, "Failed to load encryption upgrades");
     }
+  }
+
+  /** Re-seals historical names and settings without crossing an unlock or provider change. */
+  async resealRetainedContent(): Promise<void> {
+    const generation = this.providerGeneration;
+    return resealRetainedContent(this.client, this.e2ee, () => generation === this.providerGeneration);
   }
 
   /** The stored content opened, or null when it does not open on this device. */

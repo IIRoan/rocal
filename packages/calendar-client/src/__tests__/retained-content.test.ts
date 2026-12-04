@@ -1,0 +1,272 @@
+import { describe, expect, it, jest } from "@jest/globals";
+import { webcrypto } from "node:crypto";
+import type { Schema } from "@workspace/api-contracts";
+import {
+  createE2eeModule,
+  NoopE2eeProvider,
+  parseEncryptedJsonPayload,
+  type CryptoProvider,
+} from "@workspace/e2ee";
+import { CalendarApiService } from "../calendar-api-service";
+import { HttpClient } from "../http-client";
+
+// Node WebCrypto has the same implementation with different DOM declarations.
+const crypto = createE2eeModule(webcrypto as unknown as CryptoProvider);
+const kinds = [
+  "calendarName",
+  "categoryName",
+  "appSettings",
+  "mailSettings",
+  "recentContacts",
+] as const;
+const contexts = [
+  "calendar-name:v1",
+  "category-name:v1",
+  "user-settings:v1",
+  "mail-settings:v1",
+  "recent-contacts:v1",
+];
+
+async function setup() {
+  const oldKey = await crypto.generateAccountKey();
+  const currentKey = await crypto.migrateAccountKey(oldKey);
+  let active = true;
+  class Provider extends NoopE2eeProvider {
+    async captureSessionGuard() {
+      return () => active;
+    }
+    async decryptJson(value: string, aad: string) {
+      const payload = parseEncryptedJsonPayload(value);
+      return payload
+        ? crypto.decryptJsonPayload(currentKey, payload, aad).catch(() => null)
+        : null;
+    }
+    async encryptJson(value: unknown, aad: string) {
+      return JSON.stringify(
+        await crypto.encryptJsonPayload(currentKey, value, aad),
+      );
+    }
+  }
+  const provider = new Provider();
+  const client = new HttpClient({ baseURL: "http://api.test", retries: 0 });
+  const batch: Schema<"RetainedContent">[] = [];
+  for (const [index, kind] of kinds.entries()) {
+    const context = contexts[index];
+    if (!context) throw new Error("Missing test context");
+    batch.push({
+      kind,
+      id: `row-${index}`,
+      encryptionKeyVersion: 1,
+      encryptedContent: JSON.stringify(
+        await crypto.encryptJsonPayload(
+          oldKey,
+          { name: "Invented", futureSetting: { keep: [1, false, "value"] } },
+          context,
+        ),
+      ),
+    });
+  }
+  const get = jest.spyOn(client, "get").mockImplementation(
+    async () =>
+      ({
+        accountKeyVersion: 2,
+        counts: [],
+        unmeasured: ["mailMessages"],
+        batch: batch
+          .filter(
+            (row) =>
+              parseEncryptedJsonPayload(row.encryptedContent)?.version === 1,
+          )
+          .map((row) => ({ ...row })),
+      }) as never,
+  );
+  const put = jest
+    .spyOn(client, "put")
+    .mockImplementation(async (_path, body) => {
+      const request = body as Schema<"ResealRetainedContentRequest">;
+      const row = batch.find((row) => row.id === request.id);
+      if (!row || row.encryptedContent !== request.expectedEncryptedContent)
+        throw new Error("conflict");
+      row.encryptedContent = request.encryptedContent;
+      return { success: true } as never;
+    });
+  return {
+    client,
+    get,
+    put,
+    provider,
+    batch,
+    oldKey,
+    currentKey,
+    service: new CalendarApiService(client, provider),
+    cancel: () => {
+      active = false;
+    },
+  };
+}
+
+describe("retained content resealing", () => {
+  it("moves all five kinds to the current root, preserving unknown JSON fields and their original AAD", async () => {
+    const { service, batch, put, oldKey, currentKey } = await setup();
+    await service.resealRetainedContent();
+    expect(put).toHaveBeenCalledTimes(5);
+    for (const [index, row] of batch.entries()) {
+      const payload = parseEncryptedJsonPayload(row.encryptedContent);
+      if (!payload) throw new Error("Missing payload");
+      expect(payload.version).toBe(2);
+      expect(row.encryptionKeyVersion).toBe(1);
+      const context = contexts[index];
+      expect(
+        await crypto.decryptJsonPayload(currentKey, payload, context),
+      ).toEqual({
+        name: "Invented",
+        futureSetting: { keep: [1, false, "value"] },
+      });
+      await expect(
+        crypto.decryptJsonPayload(oldKey, payload, context),
+      ).rejects.toThrow();
+    }
+    await service.resealRetainedContent();
+    expect(put).toHaveBeenCalledTimes(5);
+  });
+
+  it("resumes after an offline failure without rewriting committed rows", async () => {
+    const { service, put } = await setup();
+    put.mockRejectedValueOnce(new Error("offline"));
+    await service.resealRetainedContent();
+    expect(put).toHaveBeenCalledTimes(5);
+    await service.resealRetainedContent();
+    expect(put).toHaveBeenCalledTimes(6);
+    expect(
+      (put.mock.calls[5]?.[1] as Schema<"ResealRetainedContentRequest">).id,
+    ).toBe("row-0");
+  });
+
+  it("leaves unopenable content untouched and does not overwrite a concurrent edit", async () => {
+    const { service, provider, batch, put } = await setup();
+    const decrypt = jest.spyOn(provider, "decryptJson");
+    const open = decrypt.getMockImplementation();
+    decrypt.mockImplementation(async (value, aad) => {
+      if (aad === "category-name:v1") return null;
+      if (aad === "calendar-name:v1" && batch[0])
+        batch[0].encryptedContent = "concurrent edit";
+      return open ? open(value, aad) : null;
+    });
+    await service.resealRetainedContent();
+    expect(put).toHaveBeenCalledTimes(4);
+    expect(batch[0]?.encryptedContent).toBe("concurrent edit");
+    expect(
+      parseEncryptedJsonPayload(batch[1]?.encryptedContent ?? "")?.version,
+    ).toBe(1);
+  });
+
+  it.each(["decrypt", "encrypt"])(
+    "cancels after %s if the unlock instance changes",
+    async (phase) => {
+      const { service, provider, cancel, put } = await setup();
+      const method = phase === "decrypt" ? "decryptJson" : "encryptJson";
+      const original = provider[method].bind(provider);
+      jest.spyOn(provider, method).mockImplementation(async (value, aad) => {
+        const result = await original(value as never, aad);
+        cancel();
+        return result as never;
+      });
+      await service.resealRetainedContent();
+      expect(put).not.toHaveBeenCalled();
+    },
+  );
+
+  it("cancels when the API service replaces its provider during a read", async () => {
+    const { service, get, put } = await setup();
+    get.mockImplementationOnce(async () => {
+      service.setE2eeProvider(new NoopE2eeProvider());
+      return { accountKeyVersion: 2, batch: [] } as never;
+    });
+    await service.resealRetainedContent();
+    expect(put).not.toHaveBeenCalled();
+  });
+
+  it("checks cancellation after async authentication headers and before issuing a write", async () => {
+    const { provider, batch, cancel } = await setup();
+    const fetch = jest
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(
+        new Response(JSON.stringify({ accountKeyVersion: 2, batch }), {
+          headers: { "content-type": "application/json" },
+        }),
+      );
+    let headersRead = 0;
+    const client = new HttpClient({
+      baseURL: "http://api.test",
+      retries: 0,
+      getHeaders: async () => {
+        if (++headersRead === 2) cancel();
+        return {};
+      },
+    });
+    await new CalendarApiService(client, provider).resealRetainedContent();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    fetch.mockRestore();
+  });
+});
+
+it("opens both historical and resealed content from a fresh device restored through SR2", async () => {
+  const { service, batch, currentKey } = await setup();
+  const old = batch[0]?.encryptedContent;
+  if (!old) throw new Error("Missing historical fixture");
+  const { secret, recoveryKey } = await crypto.generateRecoveryKey();
+  const envelope = await crypto.createRecoveryEnvelope(
+    currentKey,
+    await crypto.generateBlindIndexKey(),
+    secret,
+  );
+  await service.resealRetainedContent();
+  // A different module/device receives only the saved recovery kit and sealed keyring.
+  const secondDevice = createE2eeModule(webcrypto as unknown as CryptoProvider);
+  const recoveredSecret = await secondDevice.parseRecoveryKey(recoveryKey);
+  if (!recoveredSecret) throw new Error("Invalid synthetic kit");
+  const restored = await secondDevice.unwrapRecoveryEnvelope(
+    recoveredSecret,
+    envelope,
+  );
+  for (const raw of [old, batch[0]?.encryptedContent]) {
+    const payload = raw ? parseEncryptedJsonPayload(raw) : null;
+    if (!payload) throw new Error("Invalid synthetic content");
+    expect(
+      await secondDevice.decryptJsonPayload(
+        restored.accountKey,
+        payload,
+        "calendar-name:v1",
+      ),
+    ).toEqual({
+      name: "Invented",
+      futureSetting: { keep: [1, false, "value"] },
+    });
+  }
+});
+
+it("does not retry a dispatched write after its unlock instance ends", async () => {
+  const { provider, batch, cancel } = await setup();
+  const fetch = jest
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(
+      new Response(JSON.stringify({ accountKeyVersion: 2, batch }), {
+        headers: { "content-type": "application/json" },
+      }),
+    )
+    .mockImplementationOnce(async () => {
+      cancel();
+      return new Response("{}", { status: 503 });
+    });
+  try {
+    const client = new HttpClient({
+      baseURL: "http://api.test",
+      retries: 1,
+      retryDelay: 1,
+    });
+    await new CalendarApiService(client, provider).resealRetainedContent();
+    expect(fetch).toHaveBeenCalledTimes(2);
+  } finally {
+    fetch.mockRestore();
+  }
+});

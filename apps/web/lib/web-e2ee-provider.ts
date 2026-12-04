@@ -1,5 +1,6 @@
 /** Web E2EE modules wrapped for the platform-agnostic E2eeProvider interface from @workspace/calendar-client. */
 import type { E2eeProvider } from "@workspace/calendar-client";
+import { getActiveE2eeSession } from "./e2ee-session";
 import type {
   Calendar,
   CalendarEvent,
@@ -85,6 +86,11 @@ export class WebE2eeProvider implements E2eeProvider {
 
   async hasActiveSession(): Promise<boolean> {
     return (await getE2eeSession()) !== null;
+  }
+
+  async captureSessionGuard(): Promise<() => boolean> {
+    const session = await getE2eeSession();
+    return () => session !== null && getActiveE2eeSession() === session;
   }
 
   private refusesUnboundContentFor(

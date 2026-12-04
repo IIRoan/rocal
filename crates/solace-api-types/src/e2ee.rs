@@ -39,6 +39,57 @@ pub struct EncryptionMigrationStatus {
     pub migrated: bool,
 }
 
+/// Mutable account ciphertext supported by the historical-content compare-and-replace endpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum RetainedContentKind {
+    CalendarName,
+    CategoryName,
+    AppSettings,
+    MailSettings,
+    RecentContacts,
+}
+
+/// Counts describe public envelope metadata, not proof that the ciphertext opens.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RetainedContentCount {
+    pub kind: String,
+    pub total: i64,
+    pub generation_one: i64,
+    pub unclassified: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RetainedContent {
+    pub kind: RetainedContentKind,
+    pub id: String,
+    pub encrypted_content: String,
+    /// The stored AAD format, which resealing preserves independently of the payload key generation.
+    pub encryption_key_version: i32,
+}
+
+/// A bounded resumable batch and owner-only aggregate inventory; unmeasured domains prevent retirement claims.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RetainedContentInventory {
+    pub account_key_version: i32,
+    pub counts: Vec<RetainedContentCount>,
+    pub batch: Vec<RetainedContent>,
+    pub unmeasured: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ResealRetainedContentRequest {
+    pub kind: RetainedContentKind,
+    pub id: String,
+    pub expected_encrypted_content: String,
+    pub encryption_key_version: i32,
+    pub encrypted_content: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct E2eeBootstrap {

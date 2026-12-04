@@ -333,6 +333,7 @@ fn checked() -> Vec<(String, Vec<String>)> {
         check::<mail::MailSyncQuery>(),
         check::<mail::MailVaultBackupRequest>(),
         check::<e2ee::PasswordEnvelopeRequest>(),
+        check::<e2ee::ResealRetainedContentRequest>(),
         check::<e2ee::MigrateAccountKeysRequest>(),
         check::<recurring::PreviewRecurrenceRequest>(),
         check::<profiles::ProfileLookupRequest>(),

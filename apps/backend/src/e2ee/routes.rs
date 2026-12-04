@@ -6,7 +6,8 @@ use solace_api_types::SuccessMessage;
 use solace_api_types::e2ee::{
     E2eeBootstrap, EncryptionDevice, EncryptionMigrationStatus, EncryptionUpgrades,
     MigrateAccountKeysRequest, PasswordEnvelope, PasswordEnvelopeRequest, RecoveryKitRequest,
-    RecoveryKitStatus, RegisterDeviceRequest, ResetSnapshot,
+    RecoveryKitStatus, RegisterDeviceRequest, ResealRetainedContentRequest, ResetSnapshot,
+    RetainedContentInventory,
 };
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -63,6 +64,14 @@ request_schema!(MigrateAccountKeysRequest => zod::object([
     ("passwordEnvelope", PasswordEnvelopeRequest::schema().clone()),
 ]).strict());
 
+request_schema!(ResealRetainedContentRequest => zod::object([
+    ("kind", zod::enumeration(&["calendarName", "categoryName", "appSettings", "mailSettings", "recentContacts"])),
+    ("id", zod::string().min(1).max(128)),
+    ("expectedEncryptedContent", zod::string().min(1).max(65_536)),
+    ("encryptionKeyVersion", zod::number().int().min(1).max(1000)),
+    ("encryptedContent", zod::string().min(1).max(65_536)),
+]).strict());
+
 pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(bootstrap))
@@ -70,6 +79,7 @@ pub fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(migration_status))
         .routes(routes!(reset_snapshot))
         .routes(routes!(encryption_upgrades))
+        .routes(routes!(retained_content, reseal_retained_content))
         .routes(routes!(register_device))
         .routes(routes!(delete_device))
         .routes(routes!(store_password_envelope))
@@ -78,6 +88,27 @@ pub fn routes() -> OpenApiRouter<AppState> {
             store_recovery_kit,
             delete_recovery_kit
         ))
+}
+
+/// Owner-only inventory and a bounded batch of historical ciphertext for on-device resealing.
+#[utoipa::path(get, path = "/api/e2ee/retained-content", operation_id = "getRetainedContent", tag = "E2EE", responses((status = 200, body = RetainedContentInventory)))]
+#[tracing::instrument(skip_all)]
+pub async fn retained_content(
+    user: RouteUser,
+    State(state): State<AppState>,
+) -> Result<Json<RetainedContentInventory>, AppError> {
+    Ok(Json(super::retained::inventory(&state, &user).await?))
+}
+
+/// Replaces only the ciphertext read by this client; row identity, AAD format and unrelated fields stay unchanged.
+#[utoipa::path(put, path = "/api/e2ee/retained-content", operation_id = "resealRetainedContent", tag = "E2EE", request_body = ResealRetainedContentRequest, responses((status = 200, body = SuccessMessage), (status = 409, description = "Content changed or account not migrated")))]
+#[tracing::instrument(skip_all)]
+pub async fn reseal_retained_content(
+    user: RouteUser,
+    State(state): State<AppState>,
+    ValidJson(body): ValidJson<ResealRetainedContentRequest>,
+) -> Result<Json<SuccessMessage>, AppError> {
+    Ok(Json(super::retained::reseal(&state, &user, body).await?))
 }
 
 /// The caller's devices, password envelope and calendars, for unlocking on a device.

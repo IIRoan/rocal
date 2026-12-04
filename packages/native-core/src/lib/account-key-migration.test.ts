@@ -241,3 +241,21 @@ it.each([false, true])(
     }
   },
 );
+
+it("binds background writes to one native unlock instance", async () => {
+  const { createNativeE2eeProvider } = await import("./native-e2ee-provider");
+  const e2ee = createE2eeModule(createNativeCryptoProvider());
+  const accountKey = await e2ee.generateAccountKey();
+  const blindIndexKey = await e2ee.generateBlindIndexKey();
+  const original = { userId: "synthetic-user", deviceId: "synthetic-device", apiBaseUrl: "https://api.solace.test", accountKey, blindIndexKey };
+  let session: typeof original | null = original;
+  const provider = createNativeE2eeProvider({ getSession: () => session, getPendingBootstrap: () => null, getModule: async () => e2ee });
+  const isCurrent = await provider.captureSessionGuard();
+  expect(isCurrent()).toBe(true);
+  session = { ...original };
+  expect(isCurrent()).toBe(false);
+  const next = await provider.captureSessionGuard();
+  expect(next()).toBe(true);
+  session = null;
+  expect(next()).toBe(false);
+});
