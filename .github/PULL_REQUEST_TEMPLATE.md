@@ -18,4 +18,4 @@ Describe relevant encrypted-data, API, recovery, native-runtime or deployment ef
 - [ ] Tests cover the changed behavior and the relevant checks pass.
 - [ ] Commits are signed and contain no attribution trailers.
 - [ ] The diff, examples, screenshots and diagnostics contain no real user information or secrets.
-- [ ] Existing content and released clients remain supported, or the compatibility plan is explicit.
+- [ ] Superseded pre-release paths are removed; required native rebuilds and development-data migration/reset steps are explicit.

@@ -7,6 +7,11 @@ use serde_json::Value;
 
 use crate::{Error, Result};
 
+const CURRENT_ENCRYPTION_HEADERS: [(&str, &str); 2] = [
+    ("x-solace-encryption-version", "2"),
+    ("x-solace-account-key-version", "2"),
+];
+
 /// Which client the agent behaves like: a browser sends `Origin`, the Expo apps send `expo-origin`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClientKind {
@@ -101,23 +106,28 @@ impl Agent {
     }
 
     pub async fn get(&mut self, path: &str) -> Result<ApiResponse> {
-        self.send(Method::GET, path, None, &[]).await
+        self.send(Method::GET, path, None, &CURRENT_ENCRYPTION_HEADERS)
+            .await
     }
 
     pub async fn delete(&mut self, path: &str) -> Result<ApiResponse> {
-        self.send(Method::DELETE, path, None, &[]).await
+        self.send(Method::DELETE, path, None, &CURRENT_ENCRYPTION_HEADERS)
+            .await
     }
 
     pub async fn post(&mut self, path: &str, body: Value) -> Result<ApiResponse> {
-        self.send(Method::POST, path, Some(body), &[]).await
+        self.send(Method::POST, path, Some(body), &CURRENT_ENCRYPTION_HEADERS)
+            .await
     }
 
     pub async fn put(&mut self, path: &str, body: Value) -> Result<ApiResponse> {
-        self.send(Method::PUT, path, Some(body), &[]).await
+        self.send(Method::PUT, path, Some(body), &CURRENT_ENCRYPTION_HEADERS)
+            .await
     }
 
     pub async fn patch(&mut self, path: &str, body: Value) -> Result<ApiResponse> {
-        self.send(Method::PATCH, path, Some(body), &[]).await
+        self.send(Method::PATCH, path, Some(body), &CURRENT_ENCRYPTION_HEADERS)
+            .await
     }
 
     /// Sends one request with this agent's cookies and identity headers, then stores the returned cookies.

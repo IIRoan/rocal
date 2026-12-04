@@ -1,14 +1,14 @@
 import { MAIL_PQ_VAULT_VERSION } from "@workspace/calendar-core/mail-key-rotation";
 import { mailVaultKdfParamsSchema } from "@workspace/calendar-core/mail-vault-kdf";
+import {
+  ARGON2ID_DEFAULTS,
+  CRYPTO_POLICY,
+} from "@workspace/calendar-core/crypto-policy";
 import type {
   EncryptedMailVaultRecord,
   MailVaultKdfParams,
   UserKeyVault,
 } from "./types";
-
-const DEFAULT_VAULT_MEMORY_KIB = 65536;
-const DEFAULT_VAULT_ITERATIONS = 3;
-const DEFAULT_VAULT_PARALLELISM = 4;
 
 /** Version 2 envelopes hold version 2 vaults, which apps that only read version 1 refuse instead of half-loading. */
 type VaultEnvelope = {
@@ -96,14 +96,14 @@ function createKdfParams(
   overrides?: Partial<MailVaultKdfParams>,
 ): MailVaultKdfParams {
   const cryptoRef = getCryptoRef();
-  const salt = new Uint8Array(16);
+  const salt = new Uint8Array(CRYPTO_POLICY.mailVault.saltBytes);
   cryptoRef.getRandomValues(salt);
 
   return {
     saltB64: overrides?.saltB64 || bytesToBase64(salt),
-    memoryKiB: overrides?.memoryKiB ?? DEFAULT_VAULT_MEMORY_KIB,
-    iterations: overrides?.iterations ?? DEFAULT_VAULT_ITERATIONS,
-    parallelism: overrides?.parallelism ?? DEFAULT_VAULT_PARALLELISM,
+    memoryKiB: overrides?.memoryKiB ?? ARGON2ID_DEFAULTS.memoryKiB,
+    iterations: overrides?.iterations ?? ARGON2ID_DEFAULTS.passes,
+    parallelism: overrides?.parallelism ?? ARGON2ID_DEFAULTS.parallelism,
   };
 }
 
@@ -120,7 +120,7 @@ export async function createEncryptedMailVault(
     kdfParams,
   };
   const key = await deriveVaultKey(passphrase, kdfParams);
-  const iv = new Uint8Array(12);
+  const iv = new Uint8Array(CRYPTO_POLICY.aesGcm.ivBytes);
   cryptoRef.getRandomValues(iv);
   const ciphertext = await cryptoRef.subtle.encrypt(
     { name: "AES-GCM", iv },
@@ -191,7 +191,7 @@ function parseUserKeyVault(raw: string, envelope: VaultEnvelope): UserKeyVault {
   const parsed: unknown = JSON.parse(raw);
   if (
     !isUserKeyVault(parsed) ||
-    (parsed.vaultVersion >= MAIL_PQ_VAULT_VERSION) !== (envelope.version === 2)
+    parsed.vaultVersion >= MAIL_PQ_VAULT_VERSION !== (envelope.version === 2)
   ) {
     throw new Error("Invalid mail vault content");
   }
@@ -245,7 +245,10 @@ export async function unlockEncryptedMailVault(
       toBufferSource(base64ToBytes(envelope.ciphertextB64)),
     );
 
-    const vault = parseUserKeyVault(decodeUtf8(new Uint8Array(plaintext)), envelope);
+    const vault = parseUserKeyVault(
+      decodeUtf8(new Uint8Array(plaintext)),
+      envelope,
+    );
     onDerivedKey?.(key);
     return vault;
   } catch {

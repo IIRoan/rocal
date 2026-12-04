@@ -13,6 +13,7 @@ COPY crates crates
 COPY xtask xtask
 # The ICS reader compiles in the Windows zone table shared with the on-device import.
 COPY packages/calendar-ics/src/windows-zones.json packages/calendar-ics/src/windows-zones.json
+COPY packages/calendar-core/src/crypto-policy.json packages/calendar-core/src/crypto-policy.json
 ENV RUSTFLAGS="-C target-cpu=x86-64-v3"
 RUN cargo build --release --locked -p solace-server \
  && cp target/release/solace-server /solace-server

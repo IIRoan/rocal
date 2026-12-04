@@ -27,6 +27,7 @@ import { getActiveE2eeSession } from "@workspace/native-core/lib/e2ee-session";
 import { subscribeMailKeyMigration } from "@workspace/native-core/lib/account-mail-migration";
 import {
   assertMailVaultGeneration,
+  hasPostQuantumMailSignatures,
   mailVerificationKeys,
   updateMailVault,
 } from "@workspace/calendar-core/mail-key-rotation";
@@ -445,8 +446,10 @@ export async function encryptForRecipients(
   if (!vault) {
     throw new Error("Mail vault is not loaded on this device.");
   }
+  if (!hasPostQuantumMailSignatures(vault.privateKey))
+    throw new Error("Upgrade your mail encryption before sending.");
   return encryptMailForRecipients(
-    input,
+    { ...input, requirePostQuantum: true },
     { signingKey: vault.privateKey, isCurrent: () => cachedVault === vault },
     openpgp,
   );
@@ -458,6 +461,8 @@ export function signDetached(input: { data: string }): Promise<{ armoredSignatur
   if (!vault) {
     return Promise.reject(new Error("Mail vault is not loaded on this device."));
   }
+  if (!hasPostQuantumMailSignatures(vault.privateKey))
+    return Promise.reject(new Error("Upgrade your mail encryption before signing."));
   return signMailDetached(
     input,
     { signingKey: vault.privateKey, isCurrent: () => cachedVault === vault },

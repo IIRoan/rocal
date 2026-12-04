@@ -132,7 +132,7 @@ describe("post-quantum mail key rotation with the shipped OpenPGP build", () => 
 
     const [request] = submitted;
     expect(request).toMatchObject({
-      vaultVersion: 2,
+      vaultVersion: 3,
       wrapAlgorithm: "e2ee-account-key-v2",
       expectedEncryptedVaultB64: fixture.encryptedVaultB64,
       fingerprint: rotated.vault.publicKeyFingerprint,
@@ -168,7 +168,9 @@ describe("post-quantum mail key rotation with the shipped OpenPGP build", () => 
     ).rejects.toThrow();
 
     await startSession(oldRoot);
-    await expect(unwrapVaultSecret(request.wrappedSecret, 2)).resolves.toBeNull();
+    await expect(
+      unwrapVaultSecret(request.wrappedSecret, 2),
+    ).resolves.toBeNull();
 
     await loadActiveMailVault({
       privateKeyArmored: reopened.encryptedPrivateKeyArmored,
@@ -218,7 +220,9 @@ describe("post-quantum mail key rotation with the shipped OpenPGP build", () => 
     const key = await openpgp.readKey({ armoredKey: publicKey });
     expect(key.keyPacket.version).toBe(4);
     expect(key.keyPacket.algorithm).toBe(openpgp.enums.publicKey.ed25519);
-    expect(key.subkeys.map((subkey) => subkey.keyPacket.algorithm)).toEqual([35]);
+    expect(key.subkeys.map((subkey) => subkey.keyPacket.algorithm)).toEqual([
+      35,
+    ]);
     expect(isPostQuantumMailKey(key)).toBe(true);
   });
 
@@ -239,7 +243,8 @@ describe("post-quantum mail key rotation with the shipped OpenPGP build", () => 
     const retiredWrap = await wrapVaultSecret(secret);
     await startSession(newRoot);
     const currentWrap = await wrapVaultSecret(secret);
-    if (!retiredWrap || !currentWrap) throw new Error("No vault secret was sealed.");
+    if (!retiredWrap || !currentWrap)
+      throw new Error("No vault secret was sealed.");
     const sealed = await createEncryptedMailVault(
       { ...fixture.expectedVault, vaultVersion: 2 },
       secret,
@@ -260,7 +265,10 @@ describe("post-quantum mail key rotation with the shipped OpenPGP build", () => 
       wrappedSecret,
     });
     const userId = fixture.expectedVault.userId;
-    const relabeled = JSON.stringify({ ...JSON.parse(retiredWrap), version: 2 });
+    const relabeled = JSON.stringify({
+      ...JSON.parse(retiredWrap),
+      version: 2,
+    });
 
     await expect(unwrapVaultSecret(retiredWrap)).resolves.toBe(secret);
     await expect(unwrapVaultSecret(retiredWrap, 2)).resolves.toBeNull();
@@ -276,7 +284,10 @@ describe("post-quantum mail key rotation with the shipped OpenPGP build", () => 
     ).rejects.toThrow("does not match");
     await expect(
       openMailVaultBackup(backup(2, currentWrap), userId),
-    ).resolves.toMatchObject({ passphrase: secret, vault: { vaultVersion: 2 } });
+    ).resolves.toMatchObject({
+      passphrase: secret,
+      vault: { vaultVersion: 2 },
+    });
 
     await startSession(oldRoot);
     await expect(
@@ -306,28 +317,45 @@ describe("post-quantum mail key rotation with the shipped OpenPGP build", () => 
     ]);
     const ownKeys = [currentKey, oldKey];
     const sentBeforeRotation = await openpgp.encrypt({
-      message: await openpgp.createMessage({ text: "signed before the rotation" }),
+      message: await openpgp.createMessage({
+        text: "signed before the rotation",
+      }),
       encryptionKeys: oldKey.toPublic(),
       signingKeys: oldKey,
     });
-    const verify = async (verificationKeys: openpgp.Key | openpgp.Key[] | undefined) => {
+    const verify = async (
+      verificationKeys: openpgp.Key | openpgp.Key[] | undefined,
+    ) => {
       const { signatures } = await openpgp.decrypt({
-        message: await openpgp.readMessage({ armoredMessage: sentBeforeRotation }),
+        message: await openpgp.readMessage({
+          armoredMessage: sentBeforeRotation,
+        }),
         decryptionKeys: ownKeys,
         verificationKeys,
       });
-      return signatures[0]?.verified.then(() => true, () => false);
+      return signatures[0]?.verified.then(
+        () => true,
+        () => false,
+      );
     };
     const selfSender = await openpgp.readKey({ armoredKey: current.publicKey });
-    const otherSender = await openpgp.readKey({ armoredKey: stranger.publicKey });
+    const otherSender = await openpgp.readKey({
+      armoredKey: stranger.publicKey,
+    });
 
     await expect(verify(selfSender)).resolves.toBe(false);
-    await expect(verify(mailVerificationKeys(selfSender, ownKeys, true))).resolves.toBe(true);
+    await expect(
+      verify(mailVerificationKeys(selfSender, ownKeys, true)),
+    ).resolves.toBe(true);
     // A sender that is not this account keeps the one key it is pinned to, even when that key is ours.
     expect(mailVerificationKeys(selfSender, ownKeys, false)).toBe(selfSender);
-    await expect(verify(mailVerificationKeys(selfSender, ownKeys, false))).resolves.toBe(false);
+    await expect(
+      verify(mailVerificationKeys(selfSender, ownKeys, false)),
+    ).resolves.toBe(false);
     expect(mailVerificationKeys(otherSender, ownKeys, true)).toBe(otherSender);
-    await expect(verify(mailVerificationKeys(otherSender, ownKeys, true))).resolves.toBe(false);
+    await expect(
+      verify(mailVerificationKeys(otherSender, ownKeys, true)),
+    ).resolves.toBe(false);
     expect(mailVerificationKeys(undefined, ownKeys, true)).toBeUndefined();
   }, 60_000);
 

@@ -2,7 +2,6 @@ import { describe, expect, it, jest } from "@jest/globals";
 import { registerAccountKeyRing } from "../account-key-ring";
 import {
   lockWithoutDeviceKeys,
-  isUnchangedLegacyEnvelope,
   resolveDeviceEnvelopeSalt,
   shouldUpgradePasswordEnvelope,
   unwrapSignInPasswordEnvelope,
@@ -16,7 +15,11 @@ async function envelopeFor(password: string) {
   ]);
   return {
     accountKey,
-    envelope: await e2ee.createPasswordEnvelope(accountKey, blindIndexKey, password),
+    envelope: await e2ee.createPasswordEnvelope(
+      accountKey,
+      blindIndexKey,
+      password,
+    ),
   };
 }
 
@@ -112,7 +115,9 @@ describe("unwrapSignInPasswordEnvelope", () => {
   it("opens a version 1 envelope an earlier web client wrapped with the trimmed password", async () => {
     const { accountKey, envelope } = await envelopeFor(SPACED.trim());
     expect(envelope.keyVersion).toBe(1);
-    await expect(e2ee.unwrapPasswordEnvelope(SPACED, envelope)).rejects.toThrow();
+    await expect(
+      e2ee.unwrapPasswordEnvelope(SPACED, envelope),
+    ).rejects.toThrow();
     const opened = await unwrapSignInPasswordEnvelope(e2ee, SPACED, envelope);
     await expect(sameKey(accountKey, opened.accountKey)).resolves.toBe("probe");
     await expect(
@@ -150,7 +155,11 @@ describe("unwrapSignInPasswordEnvelope", () => {
         Promise.reject(new Error("wrong password")),
       );
       await expect(
-        unwrapSignInPasswordEnvelope({ unwrapPasswordEnvelope }, password, envelope),
+        unwrapSignInPasswordEnvelope(
+          { unwrapPasswordEnvelope },
+          password,
+          envelope,
+        ),
       ).rejects.toThrow("wrong password");
       expect(unwrapPasswordEnvelope).toHaveBeenCalledTimes(1);
     },
@@ -161,14 +170,36 @@ describe("shouldUpgradePasswordEnvelope", () => {
   const legacy = { kdfSalt: "salt", kdfAlgorithm: "PBKDF2-SHA-256" };
 
   it.each([
-    ["rewraps a PBKDF2 envelope that holds this device's key", legacy, "salt", true],
-    ["rewraps a legacy envelope that names no KDF", { kdfSalt: "salt" }, "salt", true],
-    ["leaves an envelope that may hold another key", legacy, "other-salt", false],
+    [
+      "rewraps a PBKDF2 envelope that holds this device's key",
+      legacy,
+      "salt",
+      true,
+    ],
+    [
+      "rewraps a legacy envelope that names no KDF",
+      { kdfSalt: "salt" },
+      "salt",
+      true,
+    ],
+    [
+      "leaves an envelope that may hold another key",
+      legacy,
+      "other-salt",
+      false,
+    ],
     ["leaves an envelope no remembered salt vouches for", legacy, null, false],
-    ["leaves an Argon2id envelope", { ...legacy, kdfAlgorithm: "Argon2id" }, "salt", false],
+    [
+      "leaves an Argon2id envelope",
+      { ...legacy, kdfAlgorithm: "Argon2id" },
+      "salt",
+      false,
+    ],
     ["has nothing to rewrap without an envelope", null, "salt", false],
   ])("%s", (_case, envelope, deviceEnvelopeSalt, expected) => {
-    expect(shouldUpgradePasswordEnvelope({ envelope, deviceEnvelopeSalt })).toBe(expected);
+    expect(
+      shouldUpgradePasswordEnvelope({ envelope, deviceEnvelopeSalt }),
+    ).toBe(expected);
   });
 });
 
@@ -176,28 +207,32 @@ describe("lockWithoutDeviceKeys", () => {
   const base = { hasEnvelope: true, hasOtherDevices: true, opened: false };
 
   it("keeps a device whose envelope opened", () => {
-    expect(lockWithoutDeviceKeys({ ...base, password: "sign-in", opened: true })).toBeNull();
+    expect(
+      lockWithoutDeviceKeys({ ...base, password: "sign-in", opened: true }),
+    ).toBeNull();
   });
 
   it("asks for a sign-in when no password was at hand", () => {
-    expect(lockWithoutDeviceKeys({ ...base, password: "none" })).toBe("sign-in-again");
+    expect(lockWithoutDeviceKeys({ ...base, password: "none" })).toBe(
+      "sign-in-again",
+    );
   });
 
   it("reports an envelope the password the server just accepted cannot open", () => {
-    expect(lockWithoutDeviceKeys({ ...base, password: "sign-in" })).toBe("cannot-open");
+    expect(lockWithoutDeviceKeys({ ...base, password: "sign-in" })).toBe(
+      "cannot-open",
+    );
   });
 
   it("reports keys that live only on other devices, and lets a new account mint", () => {
-    const noEnvelope = { ...base, hasEnvelope: false, password: "sign-in" as const };
+    const noEnvelope = {
+      ...base,
+      hasEnvelope: false,
+      password: "sign-in" as const,
+    };
     expect(lockWithoutDeviceKeys(noEnvelope)).toBe("cannot-open");
-    expect(lockWithoutDeviceKeys({ ...noEnvelope, hasOtherDevices: false })).toBeNull();
+    expect(
+      lockWithoutDeviceKeys({ ...noEnvelope, hasOtherDevices: false }),
+    ).toBeNull();
   });
-});
-
-it("treats omitted legacy KDF parameters as the null values returned by the API", async () => {
-  const { envelope } = await envelopeFor("synthetic-password");
-  const legacy = { ...envelope, kdfMemoryKiB: undefined, kdfParallelism: undefined };
-  const stored = { ...legacy, kdfMemoryKiB: null, kdfParallelism: null };
-  expect(isUnchangedLegacyEnvelope(legacy, stored)).toBe(true);
-  expect(isUnchangedLegacyEnvelope(envelope, { ...stored, wrappedAccountKey: "different" })).toBe(false);
 });

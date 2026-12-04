@@ -1766,6 +1766,8 @@ export interface components {
         EncryptionUpgrades: {
             /** @description Sealed events whose colour or category still sits in a readable column. */
             eventsWithReadableAttributes: components["schemas"]["EventId"][];
+            /** @description Sealed events still using a retired account key after the account migrated; independent of row binding. */
+            eventsWithRetiredAccountKey: components["schemas"]["EventId"][];
             /** @description Sealed events whose content is not yet bound to their row id. */
             eventsWithUnboundContent: components["schemas"]["EventId"][];
             /** @description Events whose pending reminders lack a sealed title or lead. */
@@ -2554,7 +2556,7 @@ export interface components {
             currentPassword: string;
             /** Format: int32 */
             keyVersion?: number;
-            /** @description `rk1:` and the base64url HKDF output of the recovery key. */
+            /** @description `rk2:` and the base64url HKDF output of the recovery key. */
             recoveryAuthKey: string;
             wrappedAccountKey: string;
             wrappedSearchKey: string;

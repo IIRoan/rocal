@@ -1282,7 +1282,11 @@ async fn account_key_migration_is_owned_compare_and_replace_and_cannot_be_downgr
         .and_then(|r| r.dto()));
     assert_eq!(first, retry);
     assert_eq!(first.key_version, 2);
-    ok(owner.get("/api/e2ee/bootstrap").await.expect_status(409));
+    ok(owner
+        .agent
+        .send(Method::GET, "/api/e2ee/bootstrap", None, &[])
+        .await
+        .and_then(|r| r.expect_status(409)));
     ok(owner
         .put("/api/e2ee/password", json_body(&old))
         .await

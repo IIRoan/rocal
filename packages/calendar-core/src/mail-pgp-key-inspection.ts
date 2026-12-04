@@ -1,4 +1,8 @@
-import { isPostQuantumMailKey } from "./mail-key-rotation";
+import {
+  isPostQuantumMailKey,
+  hasPostQuantumMailSignatures,
+} from "./mail-key-rotation";
+import { CRYPTO_POLICY } from "./crypto-policy";
 import { normalizeEmailAddress } from "./mail-addresses";
 import {
   MAIL_TRUST_MAX_PREVIOUS_KEYS,
@@ -79,6 +83,8 @@ async function isCertifiedSuccessor<Key extends InspectablePublicKey<Key>>(
 ): Promise<boolean> {
   await known.verifyPrimaryKey();
   if (isPostQuantumMailKey(known) && !isPostQuantumMailKey(key)) return false;
+  if (hasPostQuantumMailSignatures(known) && !hasPostQuantumMailSignatures(key))
+    return false;
   const [own, vouched] = await Promise.all([
     key.verifyAllUsers(),
     key.verifyAllUsers([known]),
@@ -115,7 +121,7 @@ export async function inspectMailPublicKey<
 ): Promise<MailTrustInspectedKey> {
   const read = async (armoredKey: string) => {
     if (
-      armoredKey.length > 16_384 ||
+      armoredKey.length > CRYPTO_POLICY.openPgp.maxPublicKeyChars ||
       !armoredKey.trimStart().startsWith(PUBLIC_KEY_BEGIN)
     )
       throw new Error("Invalid public mail key.");

@@ -4600,6 +4600,7 @@
           "eventsWithReadableAttributes",
           "eventsWithUnsealedReminders",
           "eventsWithUnboundContent",
+          "eventsWithRetiredAccountKey",
           "trashWithUnboundContent",
           "readableInvitations",
           "unsealedSettings",
@@ -4613,6 +4614,13 @@
               "$ref": "#/components/schemas/EventId"
             },
             "description": "Sealed events whose colour or category still sits in a readable column."
+          },
+          "eventsWithRetiredAccountKey": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EventId"
+            },
+            "description": "Sealed events still using a retired account key after the account migrated; independent of row binding."
           },
           "eventsWithUnboundContent": {
             "type": "array",
@@ -5968,7 +5976,8 @@
           "vaultVersion": {
             "type": "integer",
             "format": "int32",
-            "minimum": 0
+            "maximum": 3,
+            "minimum": 3
           },
           "wrapAlgorithm": {
             "type": [
@@ -6210,7 +6219,8 @@
           "vaultVersion": {
             "type": "integer",
             "format": "int32",
-            "minimum": 0
+            "maximum": 3,
+            "minimum": 3
           },
           "wrapAlgorithm": {
             "type": "string"
@@ -6631,7 +6641,8 @@
           "vaultVersion": {
             "type": "integer",
             "format": "int32",
-            "minimum": 0
+            "maximum": 3,
+            "minimum": 3
           },
           "wrapAlgorithm": {
             "type": [
@@ -7473,7 +7484,7 @@
           },
           "recoveryAuthKey": {
             "type": "string",
-            "description": "`rk1:` and the base64url HKDF output of the recovery key."
+            "description": "`rk2:` and the base64url HKDF output of the recovery key."
           },
           "wrappedAccountKey": {
             "type": "string"

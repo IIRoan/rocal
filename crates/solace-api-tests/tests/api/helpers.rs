@@ -141,6 +141,7 @@ async fn serve_rust(
 }
 
 pub struct TestUser {
+    pub db: PgPool,
     pub agent: Agent,
     pub id: String,
     pub email: String,
@@ -374,6 +375,7 @@ impl TestApp {
             .expect("user id")
             .to_owned();
         TestUser {
+            db: self.db.clone(),
             agent,
             id,
             email,

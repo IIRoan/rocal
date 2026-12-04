@@ -1,4 +1,5 @@
 import type { Argon2idParams } from "@workspace/e2ee";
+import { AES_GCM_KEY_BYTES } from "@workspace/calendar-core/crypto-policy";
 import { mailVaultKdfParamsSchema } from "@workspace/calendar-core/mail-vault-kdf";
 import { argon2id } from "hash-wasm";
 import type { MailVaultKdfParams } from "./types";
@@ -36,7 +37,7 @@ export function argon2idBytes(
     iterations: params.passes,
     parallelism: params.parallelism,
     memorySize: params.memoryKiB,
-    hashLength: 32,
+    hashLength: AES_GCM_KEY_BYTES,
     outputType: "binary",
   });
 }

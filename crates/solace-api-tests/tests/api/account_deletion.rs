@@ -20,7 +20,7 @@ use crate::helpers::{
     TestApp, TestUser, expect_invalid, expect_unauthorized, expect_unknown_field, hex, json_body,
     ok,
 };
-use crate::mail_support::bootstrap_request;
+use crate::mail_support::{bootstrap, bootstrap_request};
 use crate::passkeys::sha256_base64url;
 use crate::profiles::{stored_objects_exist, upload_fixture};
 
@@ -112,11 +112,8 @@ async fn stalwart_account_exists(app: &TestApp, account_id: &str) -> bool {
 
 /// Provisions the user's Stalwart mailbox the way the apps do; the PGP fixtures may be shared between users.
 async fn bootstrap_mailbox(app: &TestApp, user: &mut TestUser) -> String {
-    let request = json_body(&bootstrap_request(rand::random_range(0..4)));
-    ok(user
-        .post("/api/mail/account/bootstrap", request)
-        .await
-        .expect_status(200));
+    let request = bootstrap_request(rand::random_range(0..4));
+    ok(bootstrap(user, &request).await.expect_status(200));
     sqlx::query_scalar("SELECT stalwart_account_id FROM mail_directory_entry WHERE user_id = $1")
         .bind(&user.id)
         .fetch_one(&app.db)
@@ -311,7 +308,7 @@ async fn fill_account(app: &TestApp, user: &mut TestUser) -> String {
             "/api/e2ee/recovery-kit",
             json!({
                 "currentPassword": user.password,
-                "recoveryAuthKey": format!("rk1:{}", fake_token()),
+                "recoveryAuthKey": format!("rk2:{}", fake_token()),
                 "wrappedAccountKey": fake_envelope(),
                 "wrappedSearchKey": fake_envelope(),
             }),

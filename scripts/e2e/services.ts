@@ -108,7 +108,7 @@ async function startMacos(): Promise<void> {
 
 export async function waitApi(): Promise<void> {
   if (backendPid() === null) throw new Error("The disposable backend did not start");
-  await host.waitUrl("http://127.0.0.1:4001/api/health");
+  await host.waitUrl(`http://127.0.0.1:${process.env.SOLACE_E2E_API_PORT || "4001"}/api/health`);
 }
 
 async function cleanup(): Promise<void> {

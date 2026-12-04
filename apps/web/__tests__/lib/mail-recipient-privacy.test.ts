@@ -88,8 +88,14 @@ beforeAll(async () => {
   for (const name of ["sender", "to", "cc", "bcc", "unrelated"]) {
     const email = `${name}@solace.test`;
     const generated = await openpgp.generateKey({
-      type: "ecc",
-      curve: "curve25519Legacy",
+      type: "pqc",
+      subkeys: [{ type: "pqc" }],
+      config: {
+        v6Keys: true,
+        aeadProtect: true,
+        preferredSymmetricAlgorithm: 9,
+        preferredAEADAlgorithm: 2,
+      },
       userIDs: [{ email }],
       format: "object",
     });

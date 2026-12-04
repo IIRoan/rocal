@@ -3,6 +3,8 @@ const fs = require("node:fs") as typeof import("node:fs");
 const path = require("node:path") as typeof import("node:path");
 const settings =
   require("../../expo-apps.json") as typeof import("../../expo-apps.json");
+const notificationServiceSource =
+  require("./source.cts") as () => Promise<string>;
 const { withDangerousMod, withEntitlementsPlist, withXcodeProject } =
   require("expo/config-plugins") as typeof import("expo/config-plugins");
 
@@ -112,9 +114,9 @@ function withExtensionFiles(config: ExpoConfig, props: ExtensionProps) {
         TARGET_NAME,
       );
       await fs.promises.mkdir(targetDir, { recursive: true });
-      await fs.promises.copyFile(
-        require.resolve(`./${SWIFT_FILE}`),
+      await fs.promises.writeFile(
         path.join(targetDir, SWIFT_FILE),
+        await notificationServiceSource(),
       );
       await fs.promises.copyFile(
         require.resolve(`./${PRIVACY_FILE}`),

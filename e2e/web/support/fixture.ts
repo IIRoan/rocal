@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 
-export const APP_URL = "http://localhost:4100";
-export const API_URL = "http://localhost:4001";
+export const APP_URL = `http://localhost:${process.env.SOLACE_E2E_APP_PORT || "4100"}`;
+export const API_URL = `http://localhost:${process.env.SOLACE_E2E_API_PORT || "4001"}`;
 
 type Fixture = {
   email: string;

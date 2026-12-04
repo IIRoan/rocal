@@ -1,9 +1,17 @@
 //! Synthetic test data created through a running backend, so auth rows are exactly what that backend writes.
 
 use std::path::Path;
+use std::sync::LazyLock;
 
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use pgp::composed::{
+    ArmorOptions, EncryptionCaps, KeyType, SecretKeyParamsBuilder, SignedSecretKey,
+    SubkeyParamsBuilder,
+};
+use pgp::crypto::{aead::AeadAlgorithm, hash::HashAlgorithm, sym::SymmetricKeyAlgorithm};
+use pgp::packet::UserId;
+use pgp::types::{KeyDetails, KeyVersion, PacketHeaderVersion, Password, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection};
@@ -107,7 +115,7 @@ pub async fn seed(config: &SeedConfig<'_>) -> Result<SeedManifest> {
         if index < 2 {
             user.passkey = Some(register_passkey(&mut agent, config.origin, index == 1).await?);
         }
-        seed_e2ee(&mut agent).await?;
+        seed_e2ee(&mut agent, &email, &password).await?;
         seed_calendar_data(&mut agent, &mut user).await?;
         seed_settings_and_push(&mut agent, index).await?;
         if index == 0 {
@@ -118,7 +126,7 @@ pub async fn seed(config: &SeedConfig<'_>) -> Result<SeedManifest> {
                 .expect_status(200)?;
         }
         if index < 2 {
-            bootstrap_mailbox(&mut agent, config.fixtures_dir, index + 1).await?;
+            bootstrap_mailbox(&mut agent, &email, index).await?;
             user.has_mailbox = true;
         }
         users.push(user);
@@ -142,13 +150,14 @@ pub async fn seed(config: &SeedConfig<'_>) -> Result<SeedManifest> {
         .post(
             "/api/events",
             json!({
+                "id": hex(16),
                 "start": "2026-11-02T09:00:00.000Z",
                 "end": "2026-11-02T10:00:00.000Z",
                 "calendarId": calendar_id,
                 "timezone": "Europe/Amsterdam",
                 "encryptedContent": fake_envelope(),
-                "blindIndexTokens": [fake_token(), fake_token()],
-                "encryptionKeyVersion": 1,
+                "attributesEncrypted": true,
+                "encryptionKeyVersion": 2,
                 "participants": [{"email": users[1].email, "role": "attendee"}],
                 "invitationContent": {"title": "Planning sync"},
             }),
@@ -257,34 +266,40 @@ pub async fn passkey_sign_in(
         .value()
 }
 
-async fn seed_e2ee(agent: &mut Agent) -> Result<()> {
+async fn seed_e2ee(agent: &mut Agent, email: &str, password: &str) -> Result<()> {
+    let salt = format!("solace-auth-key-v1:{}", email.trim().to_lowercase());
+    let proof = pbkdf2::pbkdf2_hmac_array::<sha2::Sha256, 32>(
+        password.as_bytes(),
+        salt.as_bytes(),
+        600_000,
+    );
     agent
         .put(
-            "/api/e2ee/device",
+            "/api/e2ee/password",
             json!({
-                "deviceId": format!("seed-device-{}", hex(6)),
-                "deviceLabel": "Seed device",
-                "publicKey": fake_blob(550),
-                "publicKeyAlgorithm": "RSA-OAEP-256",
-                "wrappedAccountKey": fake_blob(512),
-                "wrappedSearchKey": fake_blob(512),
-                "wrapAlgorithm": "RSA-OAEP-256",
-                "keyVersion": 1,
+                "kdfAlgorithm": "Argon2id",
+                "kdfSalt": fake_blob(16),
+                "kdfIterations": 3,
+                "kdfMemoryKiB": 65536,
+                "kdfParallelism": 1,
+                "wrappedAccountKey": fake_blob(60),
+                "wrappedSearchKey": fake_blob(60),
+                "wrapAlgorithm": "AES-GCM-256",
+                "keyVersion": 2,
+                "enrollmentAuthKey": format!("solace-ak1:{}", URL_SAFE_NO_PAD.encode(proof)),
             }),
         )
         .await?
         .expect_status(200)?;
     agent
         .put(
-            "/api/e2ee/password",
+            "/api/e2ee/device",
             json!({
-                "kdfAlgorithm": "PBKDF2-SHA-256",
-                "kdfSalt": fake_blob(16),
-                "kdfIterations": 310_000,
-                "wrappedAccountKey": fake_blob(60),
-                "wrappedSearchKey": fake_blob(60),
-                "wrapAlgorithm": "AES-GCM-256",
-                "keyVersion": 1,
+                "deviceId": format!("seed-device-{}", hex(6)),
+                "publicKey": "local-device-key-v2",
+                "publicKeyAlgorithm": "AES-GCM-256-LOCAL-v2",
+                "wrapAlgorithm": "AES-GCM-256-LOCAL-v2",
+                "keyVersion": 2,
             }),
         )
         .await?
@@ -323,14 +338,12 @@ async fn seed_calendar_data(agent: &mut Agent, user: &mut SeededUser) -> Result<
     ];
     for mut event in events {
         if let Some(fields) = event.as_object_mut() {
+            fields.insert("id".into(), json!(hex(16)));
             fields.insert("calendarId".into(), json!(calendar_id));
             fields.insert("timezone".into(), json!("Europe/Amsterdam"));
             fields.insert("encryptedContent".into(), json!(fake_envelope()));
-            fields.insert(
-                "blindIndexTokens".into(),
-                json!([fake_token(), fake_token()]),
-            );
-            fields.insert("encryptionKeyVersion".into(), json!(1));
+            fields.insert("attributesEncrypted".into(), json!(true));
+            fields.insert("encryptionKeyVersion".into(), json!(2));
         }
         let created = agent
             .post("/api/events", event)
@@ -346,8 +359,8 @@ async fn seed_calendar_data(agent: &mut Agent, user: &mut SeededUser) -> Result<
             &format!("/api/notifications/event/{reminder_event}"),
             json!({
                 "notifications": [
-                    {"notificationType": "email", "minutesBefore": 30, "isEnabled": true},
-                    {"notificationType": "browser", "minutesBefore": 10, "isEnabled": true},
+                    {"notificationType": "email", "minutesBefore": 30, "isEnabled": true, "encryptedLead": format!("v1.{}.{}", fake_b64url(12), fake_b64url(40))},
+                    {"notificationType": "browser", "minutesBefore": 10, "isEnabled": true, "encryptedLead": format!("v1.{}.{}", fake_b64url(12), fake_b64url(40))},
                 ],
                 "encryptedDisplayTitle": format!("v1.{}.{}", fake_b64url(12), fake_b64url(40)),
             }),
@@ -361,7 +374,7 @@ async fn seed_settings_and_push(agent: &mut Agent, index: usize) -> Result<()> {
     agent
         .put(
             "/api/settings",
-            json!({"timezone": "Europe/Amsterdam", "weekStartDay": 1, "defaultView": "week"}),
+            json!({"timezone": "Europe/Amsterdam", "encryptedPreferences": fake_envelope()}),
         )
         .await?
         .expect_status(200)?;
@@ -380,27 +393,87 @@ async fn seed_settings_and_push(agent: &mut Agent, index: usize) -> Result<()> {
     Ok(())
 }
 
-async fn bootstrap_mailbox(agent: &mut Agent, fixtures_dir: &Path, key: usize) -> Result<()> {
-    let keys: Value = serde_json::from_str(&std::fs::read_to_string(
-        fixtures_dir.join("pgp/keys.json"),
-    )?)?;
-    let entry = &keys[key - 1];
-    let file = entry["file"].as_str().unwrap_or_default();
-    let armored = std::fs::read_to_string(fixtures_dir.join("pgp").join(file))?;
+/// Fresh test-only keys cached in memory for this process; private keys never come from Git.
+pub fn current_mail_key(index: usize) -> Result<&'static SignedSecretKey> {
+    static KEYS: LazyLock<Result<Vec<SignedSecretKey>, &'static str>> = LazyLock::new(|| {
+        (0..4)
+            .map(|_| {
+                // Stable fixture dates preserve timestamp assertions while every key is freshly random.
+                let created_at = Timestamp::from_secs(1_796_040_000);
+                let subkey = SubkeyParamsBuilder::default()
+                    .version(KeyVersion::V6)
+                    .created_at(created_at)
+                    .key_type(KeyType::MlKem768X25519)
+                    .can_encrypt(EncryptionCaps::All)
+                    .build()
+                    .map_err(|_| "invalid synthetic mail subkey parameters")?;
+                SecretKeyParamsBuilder::default()
+                    .version(KeyVersion::V6)
+                    .created_at(created_at)
+                    .key_type(KeyType::MlDsa65Ed25519)
+                    .can_certify(true)
+                    .can_sign(true)
+                    .primary_user_id("Synthetic Fixture <fixture@solace.test>".into())
+                    .feature_seipd_v1(false)
+                    .feature_seipd_v2(true)
+                    .preferred_symmetric_algorithms(vec![SymmetricKeyAlgorithm::AES256].into())
+                    .preferred_hash_algorithms(vec![HashAlgorithm::Sha512].into())
+                    .preferred_aead_algorithms(
+                        vec![(SymmetricKeyAlgorithm::AES256, AeadAlgorithm::Ocb)].into(),
+                    )
+                    .subkey(subkey)
+                    .build()
+                    .map_err(|_| "invalid synthetic mail key parameters")?
+                    .generate(rand08::thread_rng())
+                    .map_err(|_| "synthetic mail key generation failed")
+            })
+            .collect()
+    });
+    KEYS.as_ref()
+        .map(|keys| &keys[index % keys.len()])
+        .map_err(|message| Error::Unexpected((*message).into()))
+}
+
+/// A synthetic current-profile certificate self-certified for a disposable test account.
+pub fn current_mail_public_key(index: usize, email: &str) -> Result<(String, String)> {
+    let secret = current_mail_key(index)?;
+    let mut public = secret.to_public_key();
+    let id = UserId::from_str(PacketHeaderVersion::New, email)
+        .map_err(|_| Error::Unexpected("invalid synthetic mail address".into()))?;
+    public.details.users.push(
+        id.sign(
+            rand08::thread_rng(),
+            &secret.primary_key,
+            &public.primary_key,
+            &Password::empty(),
+        )
+        .map_err(|_| Error::Unexpected("synthetic mail certification failed".into()))?,
+    );
+    let armor = public
+        .to_armored_string(ArmorOptions::default())
+        .map_err(|_| Error::Unexpected("synthetic mail armor failed".into()))?;
+    Ok((
+        armor,
+        public.primary_key.fingerprint().to_string().to_uppercase(),
+    ))
+}
+
+async fn bootstrap_mailbox(agent: &mut Agent, email: &str, key: usize) -> Result<()> {
+    let (armored, fingerprint) = current_mail_public_key(key, email)?;
     agent
         .post(
             "/api/mail/account/bootstrap",
             json!({
                 "publicKeyArmored": armored,
-                "fingerprint": entry["fingerprint"],
-                "algorithm": entry["algorithm"],
-                "createdAt": entry["createdAt"],
-                "vaultVersion": 1,
+                "fingerprint": fingerprint,
+                "algorithm": "openpgp",
+                "createdAt": "2026-11-30T12:00:00.000Z",
+                "vaultVersion": 3,
                 "encryptedVaultB64": fake_blob(800),
                 "kdf": "argon2id",
                 "kdfParams": {"saltB64": fake_blob(16), "memoryKiB": 65536, "iterations": 3, "parallelism": 1},
                 "wrappedSecret": fake_envelope(),
-                "wrapAlgorithm": "AES-GCM-256",
+                "wrapAlgorithm": "e2ee-account-key-v2",
             }),
         )
         .await?

@@ -4,6 +4,7 @@ import {
   type MailRecipientEncryptionInput,
 } from "@workspace/calendar-core/mail-pgp-encryption";
 import { signMailDetached } from "@workspace/calendar-core/mail-pgp-signature";
+import { hasPostQuantumMailSignatures } from "@workspace/calendar-core/mail-key-rotation";
 
 let activePrivateKey: openpgp.PrivateKey | null = null;
 let previousPrivateKeys: openpgp.PrivateKey[] = [];
@@ -57,8 +58,10 @@ export function encryptForRecipients(payload: MailRecipientEncryptionInput) {
   if (!signingKey) {
     throw new Error("Mail vault is not loaded on this device.");
   }
+  if (!hasPostQuantumMailSignatures(signingKey))
+    throw new Error("Upgrade your mail encryption before sending.");
   return encryptMailForRecipients(
-    payload,
+    { ...payload, requirePostQuantum: true },
     {
       signingKey,
       isCurrent: () => generation === vaultGeneration,
@@ -73,6 +76,8 @@ export function signDetached(payload: { data: string }) {
   if (!signingKey) {
     throw new Error("Mail vault is not loaded on this device.");
   }
+  if (!hasPostQuantumMailSignatures(signingKey))
+    throw new Error("Upgrade your mail encryption before signing.");
   return signMailDetached(
     payload,
     { signingKey, isCurrent: () => generation === vaultGeneration },

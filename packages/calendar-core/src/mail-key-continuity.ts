@@ -1,10 +1,14 @@
 import { z } from "./zod";
+import { CRYPTO_POLICY } from "./crypto-policy";
 import {
   isValidEmailAddress,
   normalizeEmailAddress,
   parseRecipientString,
 } from "./mail-addresses";
-import { isVerifiedMailSignature, type PgpSignatureVerificationState } from "./mail-pgp-layers";
+import {
+  isVerifiedMailSignature,
+  type PgpSignatureVerificationState,
+} from "./mail-pgp-layers";
 
 export const MAIL_KEY_CONTINUITY_ENABLED = true;
 export const MAIL_TRUST_MAX_RECORDS = 256;
@@ -17,9 +21,15 @@ export const mailTrustQueryKeys = {
 };
 
 const fingerprintSchema = z.string().regex(/^(?:[A-F0-9]{40}|[A-F0-9]{64})$/);
-const publicKeyArmoredSchema = z.string().min(1).max(16_384);
+const publicKeyArmoredSchema = z
+  .string()
+  .min(1)
+  .max(CRYPTO_POLICY.openPgp.maxPublicKeyChars);
 const previousKeySchema = z
-  .object({ fingerprint: fingerprintSchema, publicKeyArmored: publicKeyArmoredSchema })
+  .object({
+    fingerprint: fingerprintSchema,
+    publicKeyArmored: publicKeyArmoredSchema,
+  })
   .strict();
 const pinSchema = z
   .object({
@@ -181,7 +191,10 @@ export function observeMailTrustKey(
   const previous =
     pin && pin.fingerprint !== key.fingerprint
       ? [
-          { fingerprint: pin.fingerprint, publicKeyArmored: pin.publicKeyArmored },
+          {
+            fingerprint: pin.fingerprint,
+            publicKeyArmored: pin.publicKeyArmored,
+          },
           ...(pin.previous ?? []).filter(
             (earlier) => earlier.fingerprint !== key.fingerprint,
           ),
@@ -348,7 +361,8 @@ export function getMailSignatureVerificationLabel(
       ? "Signature does not match saved key"
       : "Signature verification failed";
   if (signature === "unverified") return "Signature not verified";
-  if (signature === "attached_key") return "Signed with a key attached to the message";
+  if (signature === "attached_key")
+    return "Signed with a key attached to the message";
   if (!isVerifiedMailSignature(signature)) return null;
   const previous = signature === "verified_previous";
   if (trust?.kind === "self")

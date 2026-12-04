@@ -24,6 +24,7 @@
   },
   "exports": {
     ".": "./src/index.ts",
+    "./crypto-policy": "./src/crypto-policy.ts",
     "./report-redaction": "./src/report-redaction.ts",
     "./product-info": "./src/product-info.ts",
     "./zod": "./src/zod.ts",

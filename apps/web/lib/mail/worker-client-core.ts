@@ -163,7 +163,6 @@ export class MailCryptoWorkerClient {
     name: string;
     email: string;
     privateKeyPassphrase: string;
-    postQuantum?: boolean;
   }): Promise<GenerateKeyPairResult> {
     return this.call<GenerateKeyPairResult>("GENERATE_PGP_KEYPAIR", input);
   }
@@ -179,8 +178,12 @@ export class MailCryptoWorkerClient {
     const generation = ++this.vaultGeneration;
     this.verificationContext = null;
     const { ownAddresses, ownerUserId, ...payload } = input;
-    const result = await this.call<{ fingerprint: string }>("LOAD_ACTIVE_VAULT", payload);
-    if (generation !== this.vaultGeneration) throw new Error("Mail encryption session changed.");
+    const result = await this.call<{ fingerprint: string }>(
+      "LOAD_ACTIVE_VAULT",
+      payload,
+    );
+    if (generation !== this.vaultGeneration)
+      throw new Error("Mail encryption session changed.");
     this.verificationContext = Object.freeze({
       ownerUserId,
       publicKeyArmored: input.publicKeyArmored,
@@ -197,8 +200,12 @@ export class MailCryptoWorkerClient {
     certifiedAddress?: string;
   }): Promise<MailTrustInspectedKey> {
     const generation = this.vaultGeneration;
-    const result = await this.call<MailTrustInspectedKey>("INSPECT_PUBLIC_KEY", input);
-    if (generation !== this.vaultGeneration) throw new Error("Mail encryption session changed.");
+    const result = await this.call<MailTrustInspectedKey>(
+      "INSPECT_PUBLIC_KEY",
+      input,
+    );
+    if (generation !== this.vaultGeneration)
+      throw new Error("Mail encryption session changed.");
     return result;
   }
 
@@ -221,8 +228,12 @@ export class MailCryptoWorkerClient {
     editable?: boolean;
   }): Promise<MailDecryptResult> {
     const generation = this.vaultGeneration;
-    const result = await this.call<MailDecryptResult>("DECRYPT_PGP_MESSAGE", input);
-    if (generation !== this.vaultGeneration) throw new Error("Mail encryption session changed.");
+    const result = await this.call<MailDecryptResult>(
+      "DECRYPT_PGP_MESSAGE",
+      input,
+    );
+    if (generation !== this.vaultGeneration)
+      throw new Error("Mail encryption session changed.");
     return result;
   }
 
@@ -236,8 +247,13 @@ export class MailCryptoWorkerClient {
     );
   }
 
-  signDetached(input: { data: string }): Promise<{ armoredSignature: string; micalg: string }> {
-    return this.call<{ armoredSignature: string; micalg: string }>("SIGN_DETACHED", input);
+  signDetached(input: {
+    data: string;
+  }): Promise<{ armoredSignature: string; micalg: string }> {
+    return this.call<{ armoredSignature: string; micalg: string }>(
+      "SIGN_DETACHED",
+      input,
+    );
   }
 
   clear(): Promise<{ cleared: boolean }> {
@@ -263,8 +279,8 @@ export class MailCryptoWorkerClient {
     return this.call<{ keyB64: string }>("DERIVE_VAULT_KEY", input);
   }
 
-  supportsPostQuantumMailKeys(): Promise<boolean> {
-    return this.call<boolean>("SUPPORTS_PQ_MAIL_KEYS");
+  supportsPostQuantumMailSignatures(): Promise<boolean> {
+    return this.call<boolean>("SUPPORTS_PQ_MAIL_SIGNATURES");
   }
 
   rekeyMailVault(input: {
