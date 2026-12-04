@@ -149,7 +149,7 @@ describe("PostgreSQL TLS gateway", { skip: HAPROXY ? false : "set HAPROXY_TEST_B
                 ALPNProtocols: ["postgresql"],
               },
               (socket) => {
-                protocol.push(`${socket.getProtocol()}/${socket.alpnProtocol}`);
+                socket.once("data", () => protocol.push(`${socket.getProtocol()}/${socket.alpnProtocol}`));
                 receive(socket);
               },
             );
@@ -173,6 +173,12 @@ describe("PostgreSQL TLS gateway", { skip: HAPROXY ? false : "set HAPROXY_TEST_B
         port,
       );
       t.after(() => stopGate(gate));
+      if (scenario === "valid") {
+        const handshake = once(upstream, "secureConnection");
+        const readiness = net.connect(port, "127.0.0.1");
+        await handshake;
+        readiness.destroy();
+      }
       const socket = net.connect(port, "127.0.0.1");
       const data: Buffer[] = [];
       socket.on("error", () => {});
