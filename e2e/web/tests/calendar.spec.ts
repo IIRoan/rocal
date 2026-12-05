@@ -2,7 +2,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { expectNoSeriousViolations } from "../support/axe";
 import { readFixture } from "../support/fixture";
-import { signIn, waitForWorkspace } from "../support/session";
+import { openSettingsPage, signIn, waitForWorkspace } from "../support/session";
 
 function eventButton(page: Page, title: string) {
   return page.getByRole("main").getByRole("button", { name: new RegExp(`^${title},`) });
@@ -41,10 +41,7 @@ async function settleToasts(page: Page) {
 }
 
 async function openTrash(page: Page) {
-  await page.getByRole("button", { name: "Search" }).click();
-  await page.getByRole("dialog", { name: "Command Palette" }).getByRole("option", { name: /^Calendar Management/ }).click();
-  await page.getByRole("dialog", { name: "Calendar Management" }).getByRole("button", { name: "Trash" }).click();
-  return page.getByRole("dialog", { name: "Trash" });
+  return openSettingsPage(page, /^Trash/);
 }
 
 function trashRow(trash: Locator, title: string) {
@@ -123,4 +120,11 @@ test("create, edit and delete events; the edit survives a reload; deletes undo a
   await page.keyboard.press("Escape");
   await expect(eventButton(page, "Playwright deleted event")).toHaveCount(0);
   await expect(eventButton(page, "Playwright kept event")).toBeVisible();
+
+  await page.getByRole("button", { name: "Search" }).click();
+  await page.getByRole("combobox", { name: "Search events and mail" }).fill("kept");
+  await page.getByRole("dialog", { name: "Enable on-device search?" }).getByRole("button", { name: "Not now" }).click();
+  await expectNoSeriousViolations(page, "calendar-search");
+  await page.getByRole("option", { name: /^Playwright kept event/ }).click();
+  await expect(eventSheet(page, "Event details")).toBeVisible();
 });

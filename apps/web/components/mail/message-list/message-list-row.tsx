@@ -359,7 +359,7 @@ function MessageListRowThreadChildren({
   if (!visible) return null;
   // Lined up under the row's text; each line names who wrote it, since a thread shares one subject.
   return (
-    <div className="mb-1.5 pl-[58px] max-md:pl-[68px]">
+    <div className="mb-1.5 flex flex-col gap-1 pl-[58px] max-md:pl-[68px]">
       {messages.map((threadMsg) => {
         const threadRead = threadMsg.keywords?.["$seen"];
         const preview = getListPreviewSnippet(threadMsg);

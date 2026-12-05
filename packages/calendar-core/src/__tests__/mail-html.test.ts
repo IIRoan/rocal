@@ -28,7 +28,9 @@ describe("buildEmailHtmlDocument", () => {
 
     expect(buildEmailHtmlDocument(options)).toContain("padding:16px 20px!important");
     expect(buildEmailHtmlDocument({ ...options, padding: "20px" })).toContain("padding:20px!important");
-    expect(buildEmailHtmlDocument(options)).toMatch(/Hello<\/p><\/div><style>html,html body\{/);
+    expect(buildEmailHtmlDocument(options)).toMatch(/Hello<\/p><\/div><style>html:root\{color-scheme:light!important\}html,html body\{/);
+    // A style tag behind the last paragraph must not bring its bottom margin back.
+    expect(buildEmailHtmlDocument(options)).toContain("p:has(+style:last-child){margin:0}");
   });
 
   it("scrolls a wide mail sideways on the web and leaves scaling to the native host", () => {
@@ -318,14 +320,15 @@ describe("processEmailHtml", () => {
     expect(processed).not.toContain("prefers-color-scheme");
   });
 
-  it("keeps the mail's own dark styles in dark mode", () => {
+  it("applies the mail's own dark styles in dark mode, whatever the system's scheme", () => {
     const processed = processEmailHtml({
-      html: `<style>@media (prefers-color-scheme: dark){.t{color:#fff}}</style><p class="t">Hi</p>`,
+      html: `<style>@media (prefers-color-scheme: dark){.t{color:#fff}}@media (prefers-color-scheme: light){.t{color:#000}}</style><p class="t">Hi (prefers-color-scheme: dark)</p>`,
       isDark: true,
       blockTrackingPixels: false,
     });
 
-    expect(processed).toContain("prefers-color-scheme: dark");
+    expect(processed).toContain("@media (min-width:0px){.t{color:#fff}}@media (max-width:0px){.t{color:#000}}");
+    expect(processed).toContain("Hi (prefers-color-scheme: dark)</p>");
   });
 
   it("strips 1x1 tracking pixels when enabled", () => {

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect } from "react";
+import React, { useEffect, useState } from "react";
 import {
   EventCalendar,
   SelectedEventProvider,
@@ -18,6 +18,7 @@ import { useCommandPalette } from "./command-palette-context";
 import { RecurringScopeModal } from "./command-palette/recurring-scope-modal";
 import { EventConfirmDialog } from "./event-editor/event-confirm-dialog";
 import { useCalendarWorkspaceReady } from "@/components/calendar-workspace-ready";
+import { CalendarSearchCard } from "./calendar-search";
 import {
   FORCE_LOADING_DESIGN_PREVIEW,
   PageLoadingOverlay,
@@ -28,8 +29,8 @@ export function CalendarWithData() {
   const { isCalendarVisible, currentDate, currentView } = useCalendarContext();
   const { settings, loading: settingsLoading } = useSettings();
   const timeFormat = useUserTimeFormat();
-  const { openEventEditor, openSearchPalette, panelEvent, previewEvent } =
-    useCommandPalette();
+  const { openEventEditor, panelEvent, previewEvent } = useCommandPalette();
+  const [searchOpen, setSearchOpen] = useState(false);
   const calendarData = useSharedCalendarData();
   const { openNewEventEditor } = useDashboardUserActions({
     defaultCalendarId: settings?.defaultCalendarId,
@@ -73,7 +74,7 @@ export function CalendarWithData() {
 
   // Stays mounted under the workspace overlay so the view paints in parallel; the shell hides chrome until markReady().
   return (
-    <div className="@container/calendar relative flex min-h-0 min-w-0 flex-1 gap-3">
+    <div className="@container/calendar relative flex min-h-0 min-w-0 flex-1 gap-3 overflow-x-clip">
       <SelectedEventProvider value={panelEvent?.id ?? null}>
         <EventCalendar
           className="isolate h-full min-w-0 flex-1"
@@ -104,7 +105,11 @@ export function CalendarWithData() {
           onPrefetchRange={calendarData.prefetchRange}
           keyboardShortcuts={settings?.keyboardShortcuts !== false}
           onCreateShortcut={openNewEventEditor}
-          onSearchShortcut={openSearchPalette}
+          search={{
+            open: searchOpen,
+            onOpenChange: setSearchOpen,
+            content: <CalendarSearchCard onClose={() => setSearchOpen(false)} />,
+          }}
         />
       </SelectedEventProvider>
       <CalendarEventPanel events={transformedEvents} />

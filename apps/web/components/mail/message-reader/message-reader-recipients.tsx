@@ -59,8 +59,8 @@ export function MessageReaderRecipients({
     >
       <div className="max-h-[min(420px,60dvh)] overflow-y-auto p-1">
         {summary.groups.map((group) => (
-          <div key={group.kind} className="py-0.5">
-            <p className="px-2 pt-1.5 pb-0.5 text-xs font-medium text-[var(--text-tertiary)]">
+          <div key={group.kind} className="flex flex-col gap-1 py-0.5">
+            <p className="px-2 pt-1.5 text-xs font-medium text-[var(--text-tertiary)]">
               {GROUP_LABELS[group.kind]}
             </p>
             {group.recipients.map((recipient, index) => {

@@ -120,7 +120,7 @@ export function MonthView({
   return (
     <div data-slot="month-view" className="contents">
       <div
-        className={`grid ${showWeekNumbers ? "grid-cols-8" : "grid-cols-7"} border-b border-border/80`}
+        className={`grid ${showWeekNumbers ? "grid-cols-8" : "grid-cols-7"} border-b border-border/80 pe-[var(--calendar-room,0px)]`}
       >
         {showWeekNumbers && (
           <div className="py-2.5 text-center text-xs text-muted-foreground sm:text-sm">
@@ -136,7 +136,7 @@ export function MonthView({
           </div>
         ))}
       </div>
-      <div className="grid flex-1 auto-rows-fr">
+      <div className="grid flex-1 auto-rows-fr pe-[var(--calendar-room,0px)]">
         {weeks.map((week, weekIndex) => {
           const weekStart = week[0];
           if (!weekStart) return null;

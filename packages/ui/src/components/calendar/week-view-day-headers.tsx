@@ -17,9 +17,9 @@ export function WeekViewDayHeaders({
   timezone: string;
 }) {
   return (
-    <div className="@container shrink-0">
+    <div className="shrink-0">
       <div
-        className="z-40 grid h-[62px] w-full shrink-0 items-center overflow-hidden bg-card [grid-template-columns:var(--calendar-hours-width)_repeat(var(--day-count),minmax(0,1fr))] [scrollbar-gutter:stable]"
+        className="@container z-40 grid h-[62px] w-full shrink-0 items-center overflow-hidden bg-card pe-[var(--calendar-room,0px)] [grid-template-columns:var(--calendar-hours-width)_repeat(var(--day-count),minmax(0,1fr))] [scrollbar-gutter:stable]"
         style={{ "--day-count": days.length } as React.CSSProperties}
       >
         <div className="pe-1.5 text-right text-[10.5px] text-muted-foreground sm:pe-3 sm:text-xs">

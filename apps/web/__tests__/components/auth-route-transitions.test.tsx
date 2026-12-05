@@ -112,7 +112,6 @@ jest.mock("@/components/command-palette-context", () => ({
   useCommandPalette: () => ({
     openCalendarManagement: jest.fn(),
     openPalette: jest.fn(),
-    openSearchPalette: jest.fn(),
     openEventEditor: jest.fn(),
   }),
 }));
@@ -128,6 +127,9 @@ jest.mock("@/hooks/use-subscriptions", () => ({
 }));
 jest.mock("@/components/calendar-provider-wrapper", () => ({
   CalendarProviderWrapper: MockContainer,
+}));
+jest.mock("@/components/calendar-search", () => ({
+  CalendarSearchDrawer: () => null,
 }));
 jest.mock("@/components/calendar-with-data", () => ({
   CalendarWithData: () => null,

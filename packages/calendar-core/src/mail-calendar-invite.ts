@@ -83,23 +83,28 @@ function inviteInstant(time: MailInviteTime, timezone: string): Date | null {
   return Number.isNaN(instant.getTime()) ? null : instant;
 }
 
-/** The date tile and the one line saying when; null for an invitation without a start. */
+/** The date tile and when it is, on one line or split over `lines`; null for an invitation without a start. */
 export function describeMailInviteTime(
   invite: Pick<MailCalendarInvite, "start" | "end">,
   timezone: string,
   timeFormat: TimeFormat,
   now: Date = new Date(),
-): { weekday: string; day: string; when: string } | null {
+): { weekday: string; day: string; when: string; lines: string[] } | null {
   if (!invite.start) return null;
   const today = utcToPickerDate(now, timezone);
-  const tile = (day: Date) => ({ weekday: formatPickerDate(day, "EEE"), day: formatPickerDate(day, "d") });
+  const describe = (day: Date, lines: string[], separator = ", ") => ({
+    weekday: formatPickerDate(day, "EEE"),
+    day: formatPickerDate(day, "d"),
+    when: lines.join(separator),
+    lines,
+  });
 
   // A date is the same day in every zone; only a time is moved to the reader's.
   const firstDay = parseCalendarDayKey(invite.start.wall);
   if (firstDay) {
     const endDay = invite.end ? parseCalendarDayKey(invite.end.wall) : null;
     const lastDay = endDay && endDay > firstDay ? addDays(endDay, -1) : firstDay;
-    return { ...tile(firstDay), when: formatEventDayLine(firstDay, lastDay, today) };
+    return describe(firstDay, [formatEventDayLine(firstDay, lastDay, today)]);
   }
 
   const start = inviteInstant(invite.start, timezone);
@@ -107,13 +112,11 @@ export function describeMailInviteTime(
   const end = invite.end ? inviteInstant(invite.end, timezone) : null;
   const startDay = utcToPickerDate(start, timezone);
   if (end && !isSamePickerDay(startDay, utcToPickerDate(end, timezone))) {
-    return {
-      ...tile(startDay),
-      when: `${formatDateTimeLabel(start, timezone, timeFormat)} – ${formatDateTimeLabel(end, timezone, timeFormat)}`,
-    };
+    const from = formatDateTimeLabel(start, timezone, timeFormat);
+    return describe(startDay, [`${from} –`, formatDateTimeLabel(end, timezone, timeFormat)], " ");
   }
   const time = end ? formatClockTimeRange(start, end, timezone, timeFormat) : formatClockTime(start, timezone, timeFormat);
-  return { ...tile(startDay), when: `${formatEventDayLine(startDay, startDay, today)}, ${time}` };
+  return describe(startDay, [formatEventDayLine(startDay, startDay, today), time]);
 }
 
 export function looksLikeCalendarPayload(value: string): boolean {

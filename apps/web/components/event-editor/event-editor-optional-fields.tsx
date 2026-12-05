@@ -30,7 +30,7 @@ function ParticipantList({
   participants: ParticipantItem[];
 }) {
   return (
-    <ul className="mt-1.5 space-y-0.5">
+    <ul className="mt-1.5 space-y-1">
       {participants.map((participant) => {
         const name = participant.displayName || participant.email;
         return (

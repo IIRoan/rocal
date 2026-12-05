@@ -92,7 +92,7 @@ export function MailboxMenuLabels({
         Labels
       </MailboxMenuHeading>
       {labels.length > 0 ? (
-        <ul className="flex flex-col">
+        <ul className="flex flex-col gap-1">
           {labels.map((label) => {
             const isSelected = activeLabelId === label.id;
             return (

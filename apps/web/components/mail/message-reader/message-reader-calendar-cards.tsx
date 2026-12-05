@@ -61,7 +61,7 @@ export function MessageReaderCalendarCards({
   );
 }
 
-function InviteNote({ controller, cancelled }: { controller: MessageReaderController; cancelled: boolean }) {
+export function InviteNote({ controller, cancelled }: { controller: MessageReaderController; cancelled: boolean }) {
   const { currentCalendarInviteEvent: inviteEvent, inviteCancelled, inviteDeclined } = controller;
   if (inviteEvent?.error) return <p className="text-destructive">{inviteEvent.error}</p>;
   if (inviteEvent?.loading) {
@@ -85,7 +85,7 @@ function InviteNote({ controller, cancelled }: { controller: MessageReaderContro
   );
 }
 
-function RemoveCancelledButton({ controller }: { controller: MessageReaderController }) {
+export function RemoveCancelledButton({ controller }: { controller: MessageReaderController }) {
   const { currentCalendarInviteEvent: inviteEvent, inviteCancelled, cancelProcessPending, handleCancelRemove } =
     controller;
   if (!inviteEvent?.event || inviteEvent.loading || inviteCancelled) return null;
@@ -106,7 +106,7 @@ function RemoveCancelledButton({ controller }: { controller: MessageReaderContro
   );
 }
 
-function InviteAnswer({ controller }: { controller: MessageReaderController }) {
+export function InviteAnswer({ controller }: { controller: MessageReaderController }) {
   const { currentCalendarInviteEvent: inviteEvent, inviteResponsePending, handleInvitationResponse } = controller;
   if (inviteEvent?.loading || inviteEvent?.error) return null;
   const event = inviteEvent?.event;

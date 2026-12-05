@@ -1,37 +1,30 @@
 "use client";
 
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
-import { Loader2 } from "lucide-react";
-import { MOTION_EASING, moveFrom, moveTo, playAfterPaint, slideFadeIn } from "@workspace/ui/lib/motion";
+import { MOTION_EASING, moveFrom, moveTo, playAfterPaint } from "@workspace/ui/lib/motion";
 import { cn } from "@workspace/ui/lib/utils";
 import { MAIL_READER_DRAWER_MS } from "./mail-reader-transition";
 
-type DrawerState = { shownKey: string | null; entering: boolean };
-const NOTHING_SHOWN: DrawerState = { shownKey: null, entering: false };
+type DrawerState = { shownKey: string | null; entering: boolean; loaded: boolean };
+const NOTHING_SHOWN: DrawerState = { shownKey: null, entering: false, loaded: false };
 
-/** The conversations on screen as `openKey` changes: the next stays hidden until `ready`; it slides in over the empty reader but replaces another conversation at once, and a closed one slides off. */
+/** The conversation on screen as `openKey` changes: it shows at once, sliding in over the empty reader but replacing another in place, and a closed one slides off; `loaded` turns true the first time it is `ready`. */
 export function useMailReaderDrawer(openKey: string | null, ready: boolean) {
-  const [{ shownKey, entering }, setState] = useState<DrawerState>(NOTHING_SHOWN);
+  const [state, setState] = useState<DrawerState>(NOTHING_SHOWN);
+  const { shownKey, entering, loaded } = state;
 
-  if (openKey !== null && openKey !== shownKey && ready) {
-    setState({ shownKey: openKey, entering: shownKey === null });
+  if (openKey !== null && openKey !== shownKey) {
+    setState({ shownKey: openKey, entering: shownKey === null, loaded: ready });
+  } else if (openKey !== null && ready && !loaded) {
+    setState({ ...state, loaded: true });
   }
 
-  const pendingKey = openKey !== null && openKey !== shownKey ? openKey : null;
-  const layers = [
-    ...(shownKey === null
-      ? []
-      : [{ key: shownKey, revealed: true, slideIn: entering, leaving: openKey === null }]),
-    ...(pendingKey === null
-      ? []
-      : [{ key: pendingKey, revealed: false, slideIn: false, leaving: false }]),
-  ];
   return {
-    layers,
+    layers: shownKey === null ? [] : [{ key: shownKey, slideIn: entering, leaving: openKey === null }],
+    loaded,
     showEmpty: openKey === null || shownKey === null || entering,
-    pending: pendingKey !== null,
     finishEnter: (key: string) =>
-      setState((current) => (current.shownKey === key ? { shownKey: key, entering: false } : current)),
+      setState((current) => (current.shownKey === key ? { ...current, entering: false } : current)),
     finishLeave: () => setState(NOTHING_SHOWN),
   };
 }
@@ -90,11 +83,10 @@ function useSheetDrag(
   }, [enabled, layerRef]);
 }
 
-/** One conversation's surface: hidden until revealed, sliding in when `slideIn`; without children it keeps its last frame, inert. */
+/** One conversation's surface (beside the list: the canvas its sheets lie on), sliding in when `slideIn`; without children it keeps its last frame, inert. */
 export function MailReaderLayer({
   sheet,
   onClose,
-  revealed,
   slideIn,
   leaving,
   onEntered,
@@ -104,7 +96,6 @@ export function MailReaderLayer({
   /** On phones the conversation rises over the list as a sheet instead of sliding in beside it. */
   sheet: boolean;
   onClose: () => void;
-  revealed: boolean;
   slideIn: boolean;
   leaving: boolean;
   onEntered: () => void;
@@ -112,7 +103,7 @@ export function MailReaderLayer({
   children?: ReactNode;
 }) {
   const layerRef = useRef<HTMLDivElement>(null);
-  // The pane stops rendering a conversation once another opens, so its last frame stays until the next has loaded.
+  // The pane stops rendering a conversation once it closes, so its last frame slides off with it.
   const [heldChildren, setHeldChildren] = useState(children);
   if (children !== undefined && children !== heldChildren) setHeldChildren(children);
   const shouldSlideIn = useEffectEvent(() => slideIn);
@@ -121,11 +112,11 @@ export function MailReaderLayer({
   );
   const entered = useEffectEvent(() => onEntered());
   const left = useEffectEvent(() => onLeft());
-  useSheetDrag(layerRef, sheet && revealed && !leaving, onClose);
+  useSheetDrag(layerRef, sheet && !leaving, onClose);
 
   useLayoutEffect(() => {
     const layer = layerRef.current;
-    if (!layer || !revealed || !shouldSlideIn()) return;
+    if (!layer || !shouldSlideIn()) return;
     const enter = moveFrom(layer, offscreen(layer), {
       duration: MAIL_READER_DRAWER_MS,
       easing: MOTION_EASING.reveal,
@@ -140,7 +131,7 @@ export function MailReaderLayer({
       enter.removeEventListener("finish", finish);
       enter.cancel();
     };
-  }, [revealed]);
+  }, []);
 
   useLayoutEffect(() => {
     const layer = layerRef.current;
@@ -167,37 +158,15 @@ export function MailReaderLayer({
     <div
       ref={layerRef}
       data-mail-reader-content=""
-      inert={!revealed || leaving || children === undefined}
+      inert={leaving || children === undefined}
       className={cn(
-        "absolute flex flex-col overflow-hidden bg-card",
+        "absolute flex flex-col overflow-hidden",
         sheet
-          ? "pointer-events-auto inset-x-0 top-[calc(12px+env(safe-area-inset-top))] bottom-0 rounded-t-[30px]"
-          : "inset-0",
-        !revealed && "invisible",
+          ? "pointer-events-auto inset-x-0 top-[calc(12px+env(safe-area-inset-top))] bottom-0 rounded-t-[30px] bg-card"
+          : "inset-0 bg-background",
       )}
     >
       {children ?? heldChildren}
-    </div>
-  );
-}
-
-/** A small note above whatever the reader shows, only when a conversation takes a moment, so quick loads never flash it. */
-export function MailReaderPending() {
-  const rootRef = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const root = rootRef.current;
-    if (!root) return;
-    const enter = slideFadeIn(root, null, { duration: 200, delay: 350, easing: MOTION_EASING.soft });
-    return () => enter?.cancel();
-  }, []);
-  return (
-    <div
-      ref={rootRef}
-      role="status"
-      className="absolute top-3 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-full border border-[var(--border-secondary)] bg-[var(--bg-l3-solid)] py-1.5 pr-3.5 pl-2.5 text-[13px] text-[var(--text-secondary)]"
-    >
-      <Loader2 aria-hidden className="size-3.5 animate-spin text-[var(--icon-tertiary)]" />
-      Loading conversation
     </div>
   );
 }

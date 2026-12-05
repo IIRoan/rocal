@@ -17,7 +17,12 @@ describe("describeMailInviteTime", () => {
   it("gives one line for an event within a day, in the user's zone", () => {
     expect(
       describeMailInviteTime(invite("DTSTART:20261210T140000Z", "DTEND:20261210T151500Z"), ZONE, "24h", NOW),
-    ).toEqual({ weekday: "Thu", day: "10", when: "Thursday 10 December, 15:00 – 16:15" });
+    ).toEqual({
+      weekday: "Thu",
+      day: "10",
+      when: "Thursday 10 December, 15:00 – 16:15",
+      lines: ["Thursday 10 December", "15:00 – 16:15"],
+    });
   });
 
   it("uses the day it is for the user, not in UTC", () => {
@@ -30,12 +35,13 @@ describe("describeMailInviteTime", () => {
     const time = describeMailInviteTime(invite("DTSTART:20261210T210000Z", "DTEND:20261211T010000Z"), ZONE, "24h", NOW);
     expect(time?.day).toBe("10");
     expect(time?.when).toMatch(/10.*22:00 – .*11.*02:00/);
+    expect(time?.lines.join(" ")).toBe(time?.when);
   });
 
   it("leaves the exclusive end day out of an all-day event", () => {
     expect(
       describeMailInviteTime(invite("DTSTART;VALUE=DATE:20261210", "DTEND;VALUE=DATE:20261211"), ZONE, "24h", NOW),
-    ).toEqual({ weekday: "Thu", day: "10", when: "Thursday 10 December" });
+    ).toEqual({ weekday: "Thu", day: "10", when: "Thursday 10 December", lines: ["Thursday 10 December"] });
     expect(
       describeMailInviteTime(invite("DTSTART;VALUE=DATE:20261210", "DTEND;VALUE=DATE:20261213"), ZONE, "24h", NOW)?.when,
     ).toBe("Thu 10 Dec – Sat 12 Dec");

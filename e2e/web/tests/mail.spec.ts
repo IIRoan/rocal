@@ -35,4 +35,9 @@ test("send encrypted mail to self, then receive and decrypt it", async ({ page }
   await expect(page.getByRole("heading", { name: /^Playwright message/, level: 2 })).toBeVisible();
   await expect(page.frameLocator('iframe[title="Email body"]').getByText("Playwright body text")).toBeVisible();
   await expectNoSeriousViolations(page, "mail-reader");
+
+  // A fresh load of a mail link opens its message, as Calendar's "Open mail" relies on.
+  await expect(page).toHaveURL(/[?&]msg=/);
+  await page.reload();
+  await expect(page.getByRole("heading", { name: /^Playwright message/, level: 2 })).toBeVisible();
 });

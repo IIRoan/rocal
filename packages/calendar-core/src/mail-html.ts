@@ -42,6 +42,7 @@ const DARK_TEXT = "#e0e0e0";
 const DARK_SCHEME_PATTERN = /prefers-color-scheme\s*:\s*dark/i;
 const DARK_MEDIA_BLOCK_PATTERN =
   /@media[^{]{0,256}prefers-color-scheme\s*:\s*dark[^{]{0,256}\{(?:[^{}]|\{[^{}]*\})*\}/gi;
+const SCHEME_FEATURE_PATTERN = /\(\s*prefers-color-scheme\s*:\s*(dark|light)\s*\)/gi;
 const COLOR_DECLARATION_PATTERN =
   /((?:^|[\s;{])(color|background(?:-color|-image)?|border(?:-(?:top|right|bottom|left))?(?:-color)?|outline(?:-color)?)\s*:)([^;}]*)/gi;
 const COLOR_TOKEN_PATTERN =
@@ -316,8 +317,17 @@ function processEmailHtmlInternal(
     processed = processed.replace(DARK_MEDIA_BLOCK_PATTERN, "");
   }
 
+  processed = processed.replace(STYLE_BLOCK_PATTERN, (block) => resolveSchemeQueries(block, isDark));
+
   // Always last: nothing after this point may reintroduce untrusted markup.
   return sanitizeUntrustedEmailHtml(processed, { profile: "reader" });
+}
+
+/** The media query follows the system, which need not match the app's theme. */
+function resolveSchemeQueries(css: string, isDark: boolean): string {
+  return css.replace(SCHEME_FEATURE_PATTERN, (_feature, scheme: string) =>
+    (scheme.toLowerCase() === "dark") === isDark ? "(min-width:0px)" : "(max-width:0px)",
+  );
 }
 
 type FrameElement = Pick<HtmlElement, "name" | "attributes">;
@@ -557,11 +567,12 @@ export function buildEmailHtmlDocument({
   // break-word (not anywhere / word-break:break-word): break only over-long tokens, and keep each word's min-content width so table columns are not crushed to a single character (vertical "Qty"/"Total" / stacked €960.00).
   // Inline and important, so a mail's own body or div rule cannot move the message off the page's padding.
   const content = `<div style="display:flow-root!important;margin:0!important;padding:${padding}!important">${processedHtml}</div>`;
-  const pageStyles = `<style>html,html body{${mobileViewport ? "" : "width:auto!important;"}min-width:0!important;max-width:none!important;height:auto!important;min-height:0!important;margin:0!important;padding:0!important}html{overflow:${mobileViewport ? "hidden" : "auto hidden"}!important}html body{overflow:visible!important}</style>`;
+  // A mail's own color scheme would follow the system instead of the app's theme and paint an opaque canvas.
+  const pageStyles = `<style>html:root{color-scheme:${scheme}!important}html,html body{${mobileViewport ? "" : "width:auto!important;"}min-width:0!important;max-width:none!important;height:auto!important;min-height:0!important;margin:0!important;padding:0!important}html{overflow:${mobileViewport ? "hidden" : "auto hidden"}!important}html body{overflow:visible!important}</style>`;
   const layoutStyles = `table{max-width:100%;table-layout:auto}td,th{overflow-wrap:break-word;word-break:normal}pre{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;max-width:100%}`;
   const richTextStyles = `ul,ol{margin:0 0 1em;padding-left:1.5em}ul{list-style-type:disc}ol{list-style-type:decimal}li{margin:0.25em 0}li>p{margin:0}blockquote{margin:0 0 1em;padding-left:12px;border-left:3px solid ${quoteBorder};color:${quoteColor}}a{color:${linkColor};text-decoration:underline}u{text-decoration:underline}s,strike,del{text-decoration:line-through}strong,b{font-weight:600}em,i{font-style:italic}`;
 
-  return `<!DOCTYPE html><html><head><meta charset="utf-8">${viewport}<meta name="color-scheme" content="${scheme}">${csp}<meta name="referrer" content="no-referrer"><base target="_blank"><style>*{box-sizing:border-box}html,body{margin:0;padding:0;color-scheme:${scheme}}body{background:${bg};font-family:system-ui,-apple-system,"Helvetica Neue",sans-serif;font-size:${fontSize}px;line-height:1.6;color:${fg};overflow-wrap:break-word}img{max-width:100%;height:auto}${layoutStyles}${richTextStyles}p{margin:0 0 1em}p:last-child{margin:0}</style></head><body>${content}${pageStyles}</body></html>`;
+  return `<!DOCTYPE html><html><head><meta charset="utf-8">${viewport}<meta name="color-scheme" content="${scheme}">${csp}<meta name="referrer" content="no-referrer"><base target="_blank"><style>*{box-sizing:border-box}html,body{margin:0;padding:0;color-scheme:${scheme}}body{background:${bg};font-family:system-ui,-apple-system,"Helvetica Neue",sans-serif;font-size:${fontSize}px;line-height:1.6;color:${fg};overflow-wrap:break-word}img{max-width:100%;height:auto}${layoutStyles}${richTextStyles}p{margin:0 0 1em}p:last-child{margin:0}p:has(+style:last-child){margin:0}</style></head><body>${content}${pageStyles}</body></html>`;
 }
 
 /** Content of the first `name` element, found with bounded scans because this runs on unsanitized mail. */

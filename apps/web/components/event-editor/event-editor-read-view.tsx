@@ -109,7 +109,7 @@ function SyncedEventInfoBadge() {
   );
 }
 
-function DetailRow({
+export function DetailRow({
   children,
   destructive,
   icon: Icon,
@@ -169,9 +169,37 @@ function EventWhen({
   );
 }
 
+export function EventLocationRow({ location }: { location: string }) {
+  const mapQuery = getEventLocationMapQuery(location);
+  return (
+    <DetailRow icon={MapPin} label="Location">
+      {location}
+      {mapQuery ? (
+        <a
+          href={`https://www.openstreetmap.org/search?query=${encodeURIComponent(mapQuery)}`}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="block w-fit text-sm text-accent underline underline-offset-2 hover:text-accent/80"
+        >
+          Open in OpenStreetMap
+          <span className="sr-only"> (opens in a new tab)</span>
+        </a>
+      ) : null}
+    </DetailRow>
+  );
+}
+
+export function EventRemindersRow({ minutes }: { minutes: number[] }) {
+  return (
+    <DetailRow icon={Bell} label="Reminders">
+      {minutes.map((entry) => `${formatReminderMinutes(entry)} before`).join(", ")}
+    </DetailRow>
+  );
+}
+
 type EventGuest = EventParticipantInput & { image?: string | null };
 
-function GuestList({ guests }: { guests: EventGuest[] }) {
+export function GuestList({ guests }: { guests: EventGuest[] }) {
   return (
     <section aria-label="Guests">
       <h4 className="mt-7 mb-2 text-[13.5px] font-medium text-muted-foreground">Guests</h4>
@@ -243,7 +271,6 @@ export function EventEditorReadView({
         location: eventForm.eventLocation,
         description: eventForm.eventDescription,
       });
-  const mapQuery = getEventLocationMapQuery(eventForm.eventLocation);
 
   return (
     <>
@@ -302,33 +329,18 @@ export function EventEditorReadView({
           </DetailRow>
         ) : null}
         {eventForm.eventLocation ? (
-          <DetailRow icon={MapPin} label="Location">
-            {eventForm.eventLocation}
-            {mapQuery ? (
-              <a
-                href={`https://www.openstreetmap.org/search?query=${encodeURIComponent(mapQuery)}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="block w-fit text-sm text-accent underline underline-offset-2 hover:text-accent/80"
-              >
-                Open in OpenStreetMap
-                <span className="sr-only"> (opens in a new tab)</span>
-              </a>
-            ) : null}
-          </DetailRow>
+          <EventLocationRow location={eventForm.eventLocation} />
         ) : null}
         {eventForm.isRecurring && eventForm.recurrenceRule ? (
           <DetailRow icon={Repeat} label="Repeats">
             {recurrenceSummary}
           </DetailRow>
         ) : null}
-        {eventForm.notificationsLoading || reminderMinutes.length > 0 ? (
+        {reminderMinutes.length > 0 ? (
+          <EventRemindersRow minutes={reminderMinutes} />
+        ) : eventForm.notificationsLoading ? (
           <DetailRow icon={Bell} label="Reminders">
-            {reminderMinutes.length > 0 ? (
-              reminderMinutes.map((minutes) => `${formatReminderMinutes(minutes)} before`).join(", ")
-            ) : (
-              <span className="text-muted-foreground">Loading reminders…</span>
-            )}
+            <span className="text-muted-foreground">Loading reminders…</span>
           </DetailRow>
         ) : null}
         {category ? (

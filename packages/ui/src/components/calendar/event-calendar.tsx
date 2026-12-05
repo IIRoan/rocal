@@ -21,7 +21,7 @@ import {
   type DraggedEventVerb,
   type MoveRecurringCalendarEvent,
 } from "./event-calendar-mutations";
-import { EventCalendarToolbar } from "./event-calendar-toolbar";
+import { EventCalendarToolbar, type CalendarToolbarSearch } from "./event-calendar-toolbar";
 import { EventCalendarViewStage } from "./event-calendar-views";
 import { CalendarSkeleton } from "./calendar-skeleton";
 import { GoToDateDialog } from "./go-to-date-dialog";
@@ -95,7 +95,7 @@ export interface EventCalendarProps {
   /** Single-key shortcuts; the account's sealed preference, on unless turned off. */
   keyboardShortcuts?: boolean;
   onCreateShortcut?: () => void;
-  onSearchShortcut?: () => void;
+  search?: CalendarToolbarSearch;
 }
 
 export function EventCalendar({
@@ -120,7 +120,7 @@ export function EventCalendar({
   onPrefetchRange,
   keyboardShortcuts = true,
   onCreateShortcut,
-  onSearchShortcut,
+  search,
 }: EventCalendarProps) {
   const { calendars, currentDate, setCurrentDate, currentView, setCurrentView } =
     useCalendarContext();
@@ -193,7 +193,7 @@ export function EventCalendar({
       onToday: handleToday,
       onGoToDate: () => setGoToDateOpen(true),
       onCreate: onCreateShortcut,
-      onSearch: onSearchShortcut,
+      onSearch: search ? () => search.onOpenChange(true) : undefined,
       onHelp: () => setShortcutsHelpOpen(true),
     },
     keyboardShortcuts && !loading && !error,
@@ -303,6 +303,7 @@ export function EventCalendar({
       }}
     >
       <div
+        data-slot="calendar-sheet"
         className={cn(
           "relative flex h-full flex-col overflow-hidden rounded-sheet bg-card has-data-[slot=month-view]:flex-1",
           className,
@@ -330,7 +331,7 @@ export function EventCalendar({
             onPrefetchNext={() => prefetchAdjacentRange("next")}
             onPrefetchPrevious={() => prefetchAdjacentRange("prev")}
             onPrevious={handlePrevious}
-            onSearch={onSearchShortcut}
+            search={search}
             onToday={handleToday}
             onViewChange={setCurrentView}
             showShortcuts={keyboardShortcuts}

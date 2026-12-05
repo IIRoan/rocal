@@ -526,9 +526,10 @@ jest.mock("../../components/mail/message-reader", () => ({
     onSendReply,
     onClose,
     onPreviewAttachment,
+    loading,
   }: any) =>
     message ? (
-      <div data-mail-read-state={readState}>
+      <div data-mail-read-state={readState} data-conversation-loading={loading?.conversation ? "" : undefined}>
         <button type="button" aria-label="Close message" onClick={onClose} />
         <div>{message.subject}</div>
         <button type="button" aria-label="Preview image" onClick={() => onPreviewAttachment?.({ name: "synthetic.png", type: "image/png", content: new Uint8Array([1, 2, 3]) })}>
@@ -2073,7 +2074,7 @@ describe("MailApp", () => {
     expect(container.textContent).toContain("Select a conversation");
   });
 
-  it("keeps a conversation hidden until its earlier messages load, then reveals it", async () => {
+  it("shows a conversation's header at once and its body once the thread has loaded", async () => {
     const message = {
       id: "thread-latest",
       threadId: "thread-1",
@@ -2099,15 +2100,15 @@ describe("MailApp", () => {
         ?.click();
     });
     const layer = () => container.querySelector("[data-mail-reader-content]");
-    await waitForExpectation(() => expect(layer()).not.toBeNull());
-    expect(layer()?.hasAttribute("inert")).toBe(true);
-    expect(container.textContent).toContain("Loading conversation");
+    await waitForExpectation(() => expect(layer()?.querySelector("[data-conversation-loading]")).not.toBeNull());
+    expect(layer()?.hasAttribute("inert")).toBe(false);
+    expect(layer()?.textContent).toContain("Trip plans");
 
     await act(async () => {
       resolveThread([message]);
     });
-    await waitForExpectation(() => expect(layer()?.hasAttribute("inert")).toBe(false));
-    expect(container.textContent).not.toContain("Loading conversation");
+    await waitForExpectation(() => expect(layer()?.querySelector("[data-conversation-loading]")).toBeNull());
+    expect(layer()?.textContent).toContain("Trip plans");
   });
 
   it("does not auto-open the newest message on mobile", async () => {

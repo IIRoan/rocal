@@ -62,7 +62,7 @@ export function AgendaView({
   );
 
   return (
-    <div className="absolute inset-0 overflow-y-auto bg-card">
+    <div className="absolute inset-0 overflow-y-auto bg-card pe-[var(--calendar-room,0px)]">
       {!hasEvents ? (
         <div className="flex min-h-[70svh] flex-col items-center justify-center py-16 text-center">
           <span className="text-muted-foreground/50 mb-2">

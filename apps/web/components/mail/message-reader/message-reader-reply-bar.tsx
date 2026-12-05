@@ -170,7 +170,7 @@ export function MessageReaderReplyBar({
                 />
               }
             >
-                <div className="grid grid-cols-10 gap-0.5">
+                <div className="grid grid-cols-10 gap-1">
                   {COMMON_EMOJI.map((emoji) => (
                     <button
                       key={emoji}

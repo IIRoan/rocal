@@ -18,7 +18,9 @@ import { MessageReaderHeader } from "./message-reader-header";
 import { MessageReaderThreadStack } from "./message-reader-thread-stack";
 import { MessageReaderBody } from "./message-reader-body";
 import { MessageReaderHeaderAttachments } from "./message-reader-header-attachments";
+import { MessageReaderDetails } from "./message-reader-details";
 import { MessageReaderReplyBar } from "./message-reader-reply-bar";
+import { ReaderProgressLine } from "./reader-loading";
 
 export function MessageReaderShell({
   controller,
@@ -27,7 +29,7 @@ export function MessageReaderShell({
   controller: MessageReaderController;
   view: MessageReaderViewModel;
 }) {
-  const { showRawHtmlDialog, dispatchChrome } = controller;
+  const { detailsBeside, isMobile, showRawHtmlDialog, dispatchChrome } = controller;
   const { displayHtml, orderedConversationMessages, message } = view;
   const conversationThreadKey =
     orderedConversationMessages[0]?.threadId ??
@@ -44,8 +46,14 @@ export function MessageReaderShell({
     }
   };
 
-  return (
-    <div className="flex h-full flex-col overflow-hidden bg-card">
+  const sheet = (
+    <div
+      className={cn(
+        "@container/reader relative flex h-full min-w-0 flex-1 flex-col overflow-hidden bg-card",
+        !isMobile && "rounded-sheet",
+      )}
+    >
+      {controller.isBodyLoading || controller.isDecrypting ? <ReaderProgressLine /> : null}
       <MessageReaderToolbar controller={controller} view={view} />
       <MessageReaderThreadStack
         key={conversationThreadKey}
@@ -57,10 +65,12 @@ export function MessageReaderShell({
           <MessageReaderHeader controller={controller} view={view} />
           <div className={cn(READER_COLUMN_CLASS, "flex flex-col gap-3")}>
             <MessageReaderBody controller={controller} view={view} />
-            <MessageReaderHeaderAttachments
-              controller={controller}
-              attachments={controller.displayAttachmentItems}
-            />
+            {detailsBeside ? null : (
+              <MessageReaderHeaderAttachments
+                controller={controller}
+                attachments={controller.displayAttachmentItems}
+              />
+            )}
           </div>
         </article>
       </MessageReaderThreadStack>
@@ -89,6 +99,13 @@ export function MessageReaderShell({
           </div>
         </DialogContent>
       </Dialog>
+    </div>
+  );
+
+  return (
+    <div className="flex h-full min-h-0 gap-3">
+      {sheet}
+      {detailsBeside ? <MessageReaderDetails controller={controller} view={view} /> : null}
     </div>
   );
 }

@@ -10,12 +10,84 @@ import {
 import { EventEditorBody } from "./event-editor-body";
 import { EventEditorFooter } from "./event-editor-footer";
 import { EventEditorFormHeader } from "./event-editor-header";
-import { EventEditorPanel } from "./event-editor-panel";
+import { EventEditorPanelLayer } from "./event-editor-panel";
 import { EventEditorPopover } from "./event-editor-popover";
 import { EventEditorReadHeader } from "./event-editor-read-header";
 import { EventInvitationAnswer } from "./event-invitation-answer";
 import type { EventEditorViewProps } from "./types";
 import { useSaveShortcut } from "./use-save-shortcut";
+
+/** Cancelling an edit returns to the stored event; a new one goes back to the palette when embedded, else closes. */
+function cancelHandler({
+  close,
+  layout,
+  onBack,
+  onCancelEdit,
+  stored,
+}: Pick<EventEditorViewProps, "layout" | "onBack" | "onCancelEdit"> & { close: () => void; stored: boolean }) {
+  if (stored) return onCancelEdit;
+  return layout === "embedded" ? onBack : close;
+}
+
+/** The read header for a stored event, or the form header while editing; embedded in the palette it goes back instead of closing. */
+function EventEditorViewHeader({
+  badgeItem,
+  calendars,
+  dialogTitle,
+  eventForm,
+  flags,
+  handleEventDelete,
+  handleEventDownloadIcs,
+  layout,
+  onBack,
+  onClose,
+}: Pick<
+  EventEditorViewProps,
+  | "badgeItem"
+  | "calendars"
+  | "dialogTitle"
+  | "eventForm"
+  | "flags"
+  | "handleEventDelete"
+  | "handleEventDownloadIcs"
+  | "layout"
+  | "onBack"
+> & { onClose: () => void }) {
+  if (flags.isViewMode) {
+    return (
+      <EventEditorReadHeader
+        badgeItem={badgeItem}
+        calendar={calendars.find((calendar) => calendar.id === eventForm.eventCalendarId)}
+        canEditEvent={flags.canEdit}
+        eventForm={eventForm}
+        onClose={onClose}
+        onDelete={handleEventDelete}
+        onDownloadIcs={handleEventDownloadIcs}
+      />
+    );
+  }
+  const embedded = layout === "embedded";
+  return (
+    <EventEditorFormHeader
+      badgeItem={badgeItem}
+      desktop={layout !== "mobile"}
+      dialogTitle={dialogTitle}
+      leadingSlot={
+        embedded ? (
+          <button
+            type="button"
+            onClick={onBack}
+            aria-label="Back"
+            className="-ml-1 flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors cursor-pointer outline-none hover:bg-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <ArrowLeft className="size-4" />
+          </button>
+        ) : null
+      }
+      onClose={embedded ? undefined : onClose}
+    />
+  );
+}
 
 export function EventEditorView({
   anchorPosition,
@@ -45,41 +117,26 @@ export function EventEditorView({
   const close = () => onOpenChange(false);
   const desktop = layout !== "mobile";
   const storedEvent = eventForm.selectedEvent?.id ? eventForm.selectedEvent : null;
+  const eventKey = storedEvent?.id ?? "new";
   useSaveShortcut(open && keyboardActive && !flags.isViewMode, handleEventSave);
 
-  const header = flags.isViewMode ? (
-    <EventEditorReadHeader
+  const header = (
+    <EventEditorViewHeader
       badgeItem={badgeItem}
-      calendar={calendars.find((calendar) => calendar.id === eventForm.eventCalendarId)}
-      canEditEvent={flags.canEdit}
-      eventForm={eventForm}
-      onClose={close}
-      onDelete={handleEventDelete}
-      onDownloadIcs={handleEventDownloadIcs}
-    />
-  ) : (
-    <EventEditorFormHeader
-      badgeItem={badgeItem}
-      desktop={desktop}
+      calendars={calendars}
       dialogTitle={dialogTitle}
-      leadingSlot={
-        layout === "embedded" ? (
-          <button
-            type="button"
-            onClick={onBack}
-            aria-label="Back"
-            className="-ml-1 flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors cursor-pointer outline-none hover:bg-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            <ArrowLeft className="size-4" />
-          </button>
-        ) : null
-      }
-      onClose={layout === "embedded" ? undefined : close}
+      eventForm={eventForm}
+      flags={flags}
+      handleEventDelete={handleEventDelete}
+      handleEventDownloadIcs={handleEventDownloadIcs}
+      layout={layout}
+      onBack={onBack}
+      onClose={close}
     />
   );
   const body = (
     <EventEditorBody
-      key={storedEvent?.id ?? "new"}
+      key={eventKey}
       answer={
         shouldShowInvitationActions(storedEvent) ? (
           <EventInvitationAnswer
@@ -105,7 +162,7 @@ export function EventEditorView({
       desktop={desktop}
       eventForm={eventForm}
       handleEventSave={handleEventSave}
-      onCancel={storedEvent ? onCancelEdit : layout === "embedded" ? onBack : close}
+      onCancel={cancelHandler({ close, layout, onBack, onCancelEdit, stored: storedEvent !== null })}
     />
   );
 
@@ -183,19 +240,20 @@ export function EventEditorView({
     );
   }
 
-  return open ? (
+  return (
     <>
-      <EventEditorPanel
+      <EventEditorPanelLayer
+        open={open}
         ariaLabel={dialogTitle}
         confirmsDiscard={confirmsDiscard}
-        contentKey={storedEvent?.id ?? "new"}
+        contentKey={eventKey}
         keyboardActive={keyboardActive}
         onClose={close}
         onLeaveThen={onLeaveThen}
       >
         {desktopContent}
-      </EventEditorPanel>
+      </EventEditorPanelLayer>
       {recurringModal}
     </>
-  ) : null;
+  );
 }

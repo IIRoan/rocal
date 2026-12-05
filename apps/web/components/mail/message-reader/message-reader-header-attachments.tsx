@@ -29,16 +29,19 @@ export function MessageReaderHeaderAttachments({
   controller,
   attachments,
   label,
+  stacked = false,
 }: {
   controller: MessageReaderController;
   attachments: KeyedMailAttachment[];
   label?: string;
+  /** One full-width card under another, in the details sheet. */
+  stacked?: boolean;
 }) {
   if (attachments.length === 0) return null;
   const cards = (
-    <ul className="m-0 flex list-none flex-wrap gap-3 p-0">
+    <ul className={cn("m-0 flex list-none p-0", stacked ? "flex-col gap-2" : "flex-wrap gap-3")}>
       {attachments.map(({ key, attachment }) => (
-        <AttachmentCard key={key} controller={controller} attachment={attachment} />
+        <AttachmentCard key={key} controller={controller} attachment={attachment} stacked={stacked} />
       ))}
     </ul>
   );
@@ -80,12 +83,27 @@ function AttachmentIcon({ isImage, canPreview }: { isImage: boolean; canPreview:
   return <CardIcon aria-hidden className="size-5 shrink-0 text-[var(--icon-secondary)]" />;
 }
 
+function AttachmentLabel({ name, detail, stacked }: { name: string; detail: string; stacked: boolean }) {
+  return (
+    <span className="flex min-w-0 flex-col">
+      <span className={cn("truncate text-[14.5px] leading-[1.35] font-[550]", !stacked && "max-w-60")} title={name}>
+        {name}
+      </span>
+      {detail ? (
+        <span className="text-[13.5px] leading-[1.4] text-muted-foreground tabular-nums">{detail}</span>
+      ) : null}
+    </span>
+  );
+}
+
 function AttachmentCard({
   controller,
   attachment,
+  stacked,
 }: {
   controller: MessageReaderController;
   attachment: KeyedMailAttachment["attachment"];
+  stacked: boolean;
 }) {
   const {
     attachmentHoverPreviews,
@@ -115,28 +133,22 @@ function AttachmentCard({
         onClick={open}
         onMouseEnter={loadHoverPreview}
         onFocus={loadHoverPreview}
-        aria-label={`${canPreview ? "Preview" : "Download"} ${name}`}
+        aria-label={`${canPreview ? "Preview" : "Download"} ${name} ${detail}`.trim()}
         className={cn(
-          "flex h-full min-w-0 items-center gap-[13px] rounded-[inherit] pl-5 text-left transition-colors hover:bg-[var(--cta-secondary-hover)]",
+          "flex h-full min-w-0 flex-1 items-center gap-[13px] rounded-[inherit] pl-5 text-left transition-colors hover:bg-[var(--cta-secondary-hover)]",
           open ? "cursor-pointer" : "cursor-default",
           offersBoth ? "pr-1" : "pr-5",
         )}
       >
         <AttachmentIcon isImage={previewKind === "image"} canPreview={canPreview} />
-        <span className="flex min-w-0 flex-col">
-          <span className="max-w-60 truncate text-[14.5px] leading-[1.35] font-[550]" title={name}>
-            {name}
-          </span>
-          {detail ? (
-            <span className="text-[13.5px] leading-[1.4] text-muted-foreground tabular-nums">{detail}</span>
-          ) : null}
-        </span>
+        <AttachmentLabel name={name} detail={detail} stacked={stacked} />
       </button>
       {loadHoverPreview ? (
         <AttachmentHoverPreview
           name={name}
           preview={attachmentHoverPreviews[previewKey]}
           loading={loadingAttachmentPreviewKey === previewKey}
+          stacked={stacked}
         />
       ) : null}
       {offersBoth ? (
@@ -157,13 +169,20 @@ function AttachmentHoverPreview({
   name,
   preview,
   loading,
+  stacked,
 }: {
   name: string;
   preview: MessageReaderController["attachmentHoverPreviews"][string] | undefined;
   loading: boolean;
+  stacked: boolean;
 }) {
   return (
-    <div className="pointer-events-none absolute bottom-full left-0 z-30 mb-2 hidden w-[min(22rem,calc(100vw-2rem))] group-hover/attachment:block group-focus-within/attachment:block">
+    <div
+      className={cn(
+        "pointer-events-none absolute bottom-full left-0 z-30 mb-2 hidden group-hover/attachment:block group-focus-within/attachment:block",
+        stacked ? "w-full" : "w-[min(22rem,calc(100vw-2rem))]",
+      )}
+    >
       <div className="overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-md">
         {loading ? (
           <div className="flex items-center gap-2 px-3 py-2 text-sm text-muted-foreground">

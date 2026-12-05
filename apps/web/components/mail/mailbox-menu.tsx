@@ -188,7 +188,8 @@ export function MailboxMenu({
     }),
   );
   const sorted = sortMailboxesForSidebar(mailboxes);
-  const visibleItems = sorted.filter((mailbox) => !hiddenIds.includes(mailbox.id));
+  const hidden = new Set(hiddenIds);
+  const visibleItems = sorted.filter((mailbox) => !hidden.has(mailbox.id));
 
   const closeThen = (action: () => void) => {
     setOpen(false);
@@ -236,7 +237,7 @@ export function MailboxMenu({
             items={visibleItems.map((mailbox) => mailbox.id)}
             strategy={verticalListSortingStrategy}
           >
-            <ul className="flex flex-col">
+            <ul className="flex flex-col gap-1">
               {visibleItems.map((mailbox) => (
                 <SortableMailboxItem
                   key={mailbox.id}

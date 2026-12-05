@@ -15,6 +15,8 @@ export const webQueryKeys = {
     ["events", "detail", eventId] as const,
   /** Under "events" so every event change refreshes it. */
   upcomingEvents: (userId: string | null) => ["events", "upcoming", userId] as const,
+  /** A day as "2026-12-10"; under "events" for the same reason. */
+  dayEvents: (userId: string | null, day: string | null) => ["events", "day", userId, day] as const,
   unifiedSearchCalendarCorpus: () => ["unified-search", "calendar-corpus"] as const,
   unifiedSearchMailCorpus: () => ["unified-search", "mail-corpus"] as const,
 } as const;

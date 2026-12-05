@@ -49,7 +49,7 @@ export function WeekViewTimeGrid({
       role="region"
       aria-label="Week schedule"
       tabIndex={0}
-      className="grid flex-1 grid-cols-[var(--calendar-hours-width)_repeat(7,minmax(0,1fr))] overflow-y-auto [scrollbar-gutter:stable] min-h-0 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      className="grid flex-1 grid-cols-[var(--calendar-hours-width)_repeat(7,minmax(0,1fr))] overflow-y-auto pe-[var(--calendar-room,0px)] [scrollbar-gutter:stable] min-h-0 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       style={{ scrollBehavior: "auto" }}
     >
       <div className="grid auto-cols-fr">

@@ -38,7 +38,7 @@ export function AllDayEventRow({
 
   return (
     <div
-      className="relative z-30 grid w-full shrink-0 items-stretch overflow-hidden border-b border-border/80 pb-1 [scrollbar-gutter:stable]"
+      className="relative z-30 grid w-full shrink-0 items-stretch overflow-hidden border-b border-border/80 pb-1 pe-[var(--calendar-room,0px)] [scrollbar-gutter:stable]"
       style={{
         gridTemplateColumns: columnTemplate,
         gridTemplateRows: `repeat(${rows}, minmax(1.625rem, auto))`,

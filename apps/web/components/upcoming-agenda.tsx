@@ -45,8 +45,8 @@ export function UpcomingAgenda() {
   const days = buildUpcomingAgenda<CalendarEvent>(events, now, timezone, UPCOMING_DAYS);
 
   return days.map(({ day, label, events: dayEvents }) => (
-    <section key={day.toISOString()} aria-label={label}>
-      <h3 className="px-3.5 pt-3 pb-1 text-[13.5px] font-medium text-muted-foreground">{label}</h3>
+    <section key={day.toISOString()} aria-label={label} className="flex flex-col gap-1">
+      <h3 className="px-3.5 pt-3 text-[13.5px] font-medium text-muted-foreground">{label}</h3>
       {dayEvents.slice(0, EVENTS_PER_DAY).map((event) => {
         const past = event.end <= now;
         return (

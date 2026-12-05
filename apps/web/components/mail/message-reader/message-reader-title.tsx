@@ -26,7 +26,7 @@ export function MessageReaderTitle({
   controller: MessageReaderController;
   view: MessageReaderViewModel;
 }) {
-  const { messageLabels, displayAttachmentItems, props } = controller;
+  const { detailsBeside, messageLabels, displayAttachmentItems, props } = controller;
   const {
     orderedConversationMessages,
     threadSubject,
@@ -37,9 +37,19 @@ export function MessageReaderTitle({
   const threadCount = orderedConversationMessages.length;
   const fileCount = Math.max(threadAttachments.length, displayAttachmentItems.length);
 
+  if (detailsBeside) {
+    return (
+      <div className={cn(READER_COLUMN_CLASS, "shrink-0 pt-3.5 pb-0.5")}>
+        <h2 className="text-[29px] leading-[1.2] font-semibold text-balance text-foreground [overflow-wrap:anywhere]">
+          {threadSubject || "(No subject)"}
+        </h2>
+      </div>
+    );
+  }
+
   return (
     <div className={cn(READER_COLUMN_CLASS, "shrink-0 pt-6 pb-5 max-md:pt-2")}>
-      <h2 className="text-[33px] leading-[1.2] font-semibold text-balance text-foreground [overflow-wrap:anywhere] max-md:text-[27px] max-md:leading-[1.18] max-md:font-[650]">
+      <h2 className="text-[29px] leading-[1.2] font-semibold text-balance text-foreground [overflow-wrap:anywhere] max-md:text-[27px] max-md:leading-[1.18] max-md:font-[650]">
         {threadSubject || "(No subject)"}
       </h2>
       <div className="mt-3.5 flex flex-wrap items-center gap-x-6 gap-y-1.5 text-[14.5px] text-[var(--text-secondary)] empty:hidden max-md:mt-2.5 max-md:gap-x-[18px]">
@@ -91,7 +101,7 @@ export function MessageReaderTitle({
 
 const VISIBLE_PARTICIPANTS = 4;
 
-function ThreadParticipants({
+export function ThreadParticipants({
   participants,
 }: {
   participants: MailThreadParticipant[];

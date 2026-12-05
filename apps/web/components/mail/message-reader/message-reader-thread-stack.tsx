@@ -4,13 +4,13 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { planMailThreadStack, type TimeFormat } from "@workspace/calendar-core";
 import { usePrefersReducedMotion } from "@workspace/ui/hooks";
 import { cn } from "@workspace/ui/lib/utils";
-import { buildMailPreviewSnippet } from "@/lib/mail/mail-preview";
 import type { JmapEmailMessage } from "@/lib/mail/types";
 import { SenderAvatar } from "../mail-avatar";
 import { fadeInMailReaderContent } from "../mail-app/mail-reader-transition";
 import { formatMessageDate } from "../mail-helpers";
 import { READER_BLOCK_CLASS, READER_COLUMN_CLASS } from "./constants";
 import { ConversationMessageMenu } from "./conversation-message-menu";
+import { describeThreadMessage } from "./describe-message";
 import type {
   MessageReaderController,
   MessageReaderViewModel,
@@ -33,7 +33,7 @@ export function MessageReaderThreadStack({
   title: ReactNode;
   children: ReactNode;
 }) {
-  const { props } = controller;
+  const { detailsBeside, props } = controller;
   const {
     onSelectConversationMessage,
     accountEmail,
@@ -51,8 +51,9 @@ export function MessageReaderThreadStack({
   const shownMessageIdRef = useRef(message.id);
   const revealedIdRef = useRef<string | null>(null);
   const prefersReducedMotion = usePrefersReducedMotion();
+  // Beside its details the sheet holds the open message alone, since they list the conversation.
   const entries = planMailThreadStack(
-    orderedConversationMessages,
+    detailsBeside ? [message] : orderedConversationMessages,
     message.id,
     showAll,
   );
@@ -137,10 +138,7 @@ export function MessageReaderThreadStack({
             key={entry.message.id}
             threadMessage={entry.message}
             accountEmail={accountEmail}
-            preview={
-              conversationPreviews?.[entry.message.id] ??
-              buildMailPreviewSnippet(entry.message)
-            }
+            previews={conversationPreviews}
             timeFormat={timeFormat}
             timezone={timezone}
             onSelect={onSelectConversationMessage}
@@ -157,7 +155,7 @@ export function MessageReaderThreadStack({
 function CollapsedThreadMessage({
   threadMessage,
   accountEmail,
-  preview,
+  previews,
   timeFormat,
   timezone,
   onSelect,
@@ -167,7 +165,7 @@ function CollapsedThreadMessage({
 }: {
   threadMessage: JmapEmailMessage;
   accountEmail?: string | null;
-  preview: string;
+  previews?: Record<string, string>;
   timeFormat: TimeFormat;
   timezone?: string | null;
   onSelect?: (id: string) => void;
@@ -175,13 +173,7 @@ function CollapsedThreadMessage({
   onMarkUnread?: (id: string) => void;
   showActions: boolean;
 }) {
-  const senderEmail = threadMessage.from?.[0]?.email ?? "";
-  const senderName = threadMessage.from?.[0]?.name ?? undefined;
-  const isOwn = Boolean(
-    accountEmail && senderEmail.toLowerCase() === accountEmail.toLowerCase(),
-  );
-  const isRead = threadMessage.keywords?.["$seen"] === true || isOwn;
-  const label = isOwn ? "You" : senderName || senderEmail || "Unknown";
+  const { email, name, label, isRead, preview } = describeThreadMessage(threadMessage, accountEmail, previews);
 
   return (
     <div className={cn(READER_COLUMN_CLASS, "shrink-0 pb-3")}>
@@ -197,8 +189,8 @@ function CollapsedThreadMessage({
           )}
         >
           <SenderAvatar
-            email={senderEmail}
-            name={senderName}
+            email={email}
+            name={name}
             className="size-[30px] shrink-0 max-md:size-7"
           />
           <span

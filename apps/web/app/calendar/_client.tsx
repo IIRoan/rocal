@@ -42,6 +42,8 @@ import { RiftboundCalendarSync } from "@/components/riftbound-calendar-sync";
 import { useFeedSyncWhileOpen } from "@/hooks/use-subscriptions";
 import { calendarApiService } from "@/lib/calendar-api-service";
 import { CALENDAR_HOME_PATH } from "@/lib/app-routes";
+import { createDraftCalendarEvent } from "@/lib/calendar-event-drafts";
+import { takeNewEventGuest, type NewEventGuest } from "@/lib/new-event-guest";
 import { readCalendarLinkSearchParams } from "./calendar-link-params";
 import {
   createContext,
@@ -49,6 +51,7 @@ import {
   useEffect,
   useEffectEvent,
   useRef,
+  useState,
   Suspense,
   useSyncExternalStore,
   type ReactNode,
@@ -56,11 +59,12 @@ import {
 import { useIsMobile } from "@workspace/ui/hooks";
 import { useCalendarUrlSync } from "@/hooks/use-calendar-url-sync";
 import { NextMailCard } from "@/components/workspace/next-mail-card";
+import { CalendarSearchDrawer } from "@/components/calendar-search";
 
 const log = createLogger("calendar");
 
 const KeyboardPaletteContext = createContext<{
-  openPalette: (query?: string) => void;
+  openPalette: () => void;
 } | null>(null);
 
 function MobileCalendarLoadingScreen({
@@ -144,15 +148,52 @@ function CalendarSearchParamHandlers() {
     }
 
     handledPaletteRef.current = palette;
-    keyboardPalette?.openPalette(palette === "settings" ? "settings" : "");
+    keyboardPalette?.openPalette();
   }, [palette, isPending, session?.user, keyboardPalette]);
 
   return null;
 }
 
+/** Opens the new event Mail asked for, with the person it was asked about as a guest. */
+function NewEventGuestHandler() {
+  const { openEventEditor } = useCommandPaletteContext();
+  const { settings, loading: settingsLoading } = useSettings();
+  const { calendars } = useSharedCalendarData();
+  const ready = !settingsLoading && calendars.length > 0;
+  const openFor = useEffectEvent((guest: NewEventGuest) => {
+    const participant = {
+      id: "",
+      eventId: "",
+      email: guest.email,
+      displayName: guest.name ?? null,
+      role: "attendee" as const,
+      status: "pending" as const,
+    };
+    openEventEditor(
+      {
+        ...createDraftCalendarEvent({
+          defaultCalendarId: settings?.defaultCalendarId,
+          fallbackCalendarId: calendars[0]?.id,
+          durationMinutes: settings?.defaultEventDuration,
+        }),
+        participants: [participant],
+      },
+      { eventViewMode: "edit" },
+    );
+  });
+
+  useEffect(() => {
+    if (!ready) return;
+    const guest = takeNewEventGuest();
+    if (guest) openFor(guest);
+  }, [ready]);
+
+  return null;
+}
+
 function MobileLayoutContent() {
-  const { openCalendarManagement, openEventEditor, openSearchPalette } =
-    useCommandPaletteContext();
+  const { openCalendarManagement, openEventEditor } = useCommandPaletteContext();
+  const [searchOpen, setSearchOpen] = useState(false);
   const { isCalendarVisible, currentDate, currentView } = useCalendarContext();
   const { settings, loading: settingsLoading } = useSettings();
   const timeFormat = useUserTimeFormat();
@@ -198,7 +239,7 @@ function MobileLayoutContent() {
         header={<CalendarHeader className="h-[60px] px-4" />}
         footer={<NextMailCard className="bg-muted" />}
         onOpenCalendarManagement={openCalendarManagement}
-        onOpenSearch={openSearchPalette}
+        onOpenSearch={() => setSearchOpen(true)}
         initialView={initialView}
         events={transformedEvents}
         categories={calendarData.categories}
@@ -227,6 +268,7 @@ function MobileLayoutContent() {
       />
       <CalendarEventPanel events={transformedEvents} />
       <RecurringScopeModal action="edit" {...scopePrompt} />
+      <CalendarSearchDrawer open={searchOpen} onOpenChange={setSearchOpen} />
     </>
   );
 }
@@ -263,7 +305,6 @@ export function CalendarShell({ children }: { children: ReactNode }) {
     open: commandPaletteOpen,
     setOpen: setCommandPaletteOpen,
     openPalette,
-    initialQuery,
   } = useCommandPalette();
   const hasSession = Boolean(session?.user);
   const showAuthGate = isPending || !hasSession;
@@ -306,6 +347,7 @@ export function CalendarShell({ children }: { children: ReactNode }) {
                   <Suspense fallback={null}>
                     <CalendarUrlSyncWrapper />
                     <CalendarSearchParamHandlers />
+                    <NewEventGuestHandler />
                   </Suspense>
 
                   {children}
@@ -314,7 +356,6 @@ export function CalendarShell({ children }: { children: ReactNode }) {
                 <CommandPalette
                   open={commandPaletteOpen}
                   onOpenChange={setCommandPaletteOpen}
-                  initialSearchQuery={initialQuery}
                 />
               </CalendarProviderWrapper>
             </CalendarDataProvider>

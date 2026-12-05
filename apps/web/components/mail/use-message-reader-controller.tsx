@@ -57,6 +57,7 @@ import {
 import { analyzeEmailHtml } from "@workspace/calendar-core/mail-html";
 import { calendarApiService } from "@/lib/calendar-api-service";
 import { webQueryKeys } from "@/lib/query-keys";
+import { useMailDetailsBeside } from "@/hooks/use-mail-details-beside";
 import { useMailCalendarInvitation } from "@/hooks/use-mail-calendar-invitation";
 import {
   initialMessageReaderChromeState,
@@ -153,9 +154,10 @@ export function useMessageReaderController(props: MessageReaderProps) {
   } = props;
   const isMessageBodyLoading = loading?.messageBody ?? false;
   const isDecrypting = loading?.decrypting ?? false;
+  const isConversationLoading = loading?.conversation ?? false;
   // The shell renders from list metadata while the body loads, so only the body area changes when it arrives.
   const isBodyLoading = Boolean(
-    message && isMessageBodyLoading && !messageHasLoadedBody(message),
+    message && ((isMessageBodyLoading && !messageHasLoadedBody(message)) || isConversationLoading),
   );
   // Replies and forwards quote the body, so they wait until it has loaded.
   const canReply = !isBusy && !isBodyLoading;
@@ -212,6 +214,7 @@ export function useMessageReaderController(props: MessageReaderProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const expandedWrapRef = useRef<HTMLDivElement>(null);
   const isMobile = useIsMobile();
+  const detailsBeside = useMailDetailsBeside() && !isMobile;
   const prefersReducedMotion = usePrefersReducedMotion();
   const calendarEventLinkSource = message
     ? getCalendarEventLinkSource(message, plaintext)
@@ -334,9 +337,11 @@ export function useMessageReaderController(props: MessageReaderProps) {
           !linkedCalendarEvent.deleted)),
   );
 
-  // The page's event section already is the .ics file.
+  // The page's event section already is the .ics file; the details sheet lists it as a file too.
   const showsCalendarSection =
     mailCalendarInvite?.method === "REQUEST" || mailCalendarInvite?.method === "CANCEL";
+  const isEventFile = ({ type, name }: MailAttachment) =>
+    showsCalendarSection && isCalendarAttachmentMeta(type, name) && !(detailsBeside && name?.trim());
   const showAttachment = (attachment: MailAttachment) =>
     !displaySettings.hideInlineImageAttachments ||
     !(attachment.disposition === "inline" && Boolean(attachment.cid?.trim()));
@@ -346,8 +351,7 @@ export function useMessageReaderController(props: MessageReaderProps) {
     []
   ).filter(
     (attachment) =>
-      showAttachment(attachment) &&
-      !(showsCalendarSection && isCalendarAttachmentMeta(attachment.type, attachment.name)),
+      showAttachment(attachment) && !isEventFile(attachment),
   );
 
   const handleLoadAttachmentHoverPreview = (
@@ -596,9 +600,11 @@ export function useMessageReaderController(props: MessageReaderProps) {
     isFlagged,
     messageLabels,
     isMobile,
+    detailsBeside,
     isBusy,
     isDecrypting,
     isBodyLoading,
+    isConversationLoading,
     canReply,
     isDark,
     canShowOriginalLook,

@@ -63,7 +63,7 @@ export function ThreeDayViewTimeGrid({
       role="region"
       aria-label={`${days.length}-day schedule`}
       tabIndex={0}
-      className="grid min-h-0 flex-1 overflow-y-auto outline-none [scrollbar-gutter:stable] focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+      className="grid min-h-0 flex-1 overflow-y-auto pe-[var(--calendar-room,0px)] outline-none [scrollbar-gutter:stable] focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
       style={{
         gridTemplateColumns: `var(--calendar-hours-width) repeat(${days.length}, minmax(0, 1fr))`,
         scrollBehavior: "smooth",

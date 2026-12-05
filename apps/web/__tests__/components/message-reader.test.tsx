@@ -17,11 +17,13 @@ import { createRoot, type Root } from "react-dom/client";
 import { classifyMessageEncryption } from "@/lib/mail/message-security";
 import { MessageReaderReplyActions } from "@/components/mail/message-reader/message-reader-reply-actions";
 
+let mockDetailsBeside = false;
+
 // jsdom does not implement matchMedia
 Object.defineProperty(window, "matchMedia", {
   writable: true,
   value: jest.fn().mockImplementation((query: string) => ({
-    matches: false,
+    matches: mockDetailsBeside && query === "(min-width: 1400px)",
     media: query,
     onchange: null,
     addListener: jest.fn(),
@@ -41,6 +43,22 @@ Object.defineProperty(navigator, "clipboard", {
 
 let mockResolvedTheme = "light";
 jest.mock("next-themes", () => ({ useTheme: () => ({ resolvedTheme: mockResolvedTheme }) }));
+
+jest.mock("@/hooks/use-unlocked-user-id", () => ({ useUnlockedUserId: () => "user-1" }));
+
+jest.mock("next/link", () => ({
+  __esModule: true,
+  default: ({ href, onNavigate, ...rest }: any) => (
+    <a
+      href={String(href)}
+      onClick={(event) => {
+        event.preventDefault();
+        onNavigate?.();
+      }}
+      {...rest}
+    />
+  ),
+}));
 
 jest.mock("sonner", () => ({
   toast: Object.assign(jest.fn(), {
@@ -235,6 +253,9 @@ jest.mock("@/lib/calendar-api-service", () => ({
     respondToInvitation: jest.fn(),
     deleteEvent: jest.fn(),
     sealImportedInvitationIfNeeded: jest.fn(),
+    getCalendars: jest.fn(),
+    getEventNotifications: jest.fn(),
+    getEvents: jest.fn(),
   },
 }));
 
@@ -244,6 +265,8 @@ import {
   type MessageReaderProps,
 } from "../../components/mail/message-reader";
 import { calendarApiService } from "@/lib/calendar-api-service";
+import { takeNewEventGuest } from "@/lib/new-event-guest";
+import { composeBridgeRef } from "../../components/mail/mail-compose-bridge";
 
 const mockToast = jest.mocked(toast);
 
@@ -393,6 +416,17 @@ describe("MessageReader — email header", () => {
   it("renders subject line", () => {
     render();
     expect(container.textContent).toContain("Hello World");
+  });
+
+  it("shows the header with pulsing lines for the body while its conversation loads", () => {
+    render({ loading: { conversation: true } });
+    expect(container.textContent).toContain("Hello World");
+    expect(container.querySelector("[aria-busy]")?.textContent).toContain("Loading message");
+    expect(container.textContent).not.toContain("Hello, this is the message body.");
+
+    render({ loading: { conversation: false } });
+    expect(container.querySelector("[aria-busy]")).toBeNull();
+    expect(container.textContent).toContain("Hello, this is the message body.");
   });
 
   it("renders sender avatar", () => {
@@ -1396,7 +1430,7 @@ describe("MessageReader — attachments", () => {
     });
 
     const previewButton = container.querySelector(
-      "button[aria-label='Preview document.pdf']",
+      "button[aria-label^='Preview document.pdf']",
     ) as HTMLButtonElement | null;
     expect(previewButton).not.toBeNull();
     expect(
@@ -1443,10 +1477,10 @@ describe("MessageReader — attachments", () => {
     });
 
     expect(
-      container.querySelector("button[aria-label='Preview archive.zip']"),
+      container.querySelector("button[aria-label^='Preview archive.zip']"),
     ).toBeNull();
     expect(
-      container.querySelector("button[aria-label='Download archive.zip']"),
+      container.querySelector("button[aria-label^='Download archive.zip']"),
     ).not.toBeNull();
   });
 });
@@ -1863,6 +1897,177 @@ describe("MessageReader — thread", () => {
     render();
     expect(container.querySelector('[aria-label="People in this thread"]')).toBeNull();
     expect(container.textContent).not.toContain("In this thread");
+  });
+});
+
+describe("MessageReader — details beside", () => {
+  beforeEach(() => {
+    mockDetailsBeside = true;
+    mockCalendarApiService.getCalendars.mockResolvedValue([
+      { id: "cal-1", name: "Work", color: "#3b82f6", kind: "owned", isVisible: true },
+      { id: "cal-2", name: "Personal", color: "#10b981", kind: "owned", isVisible: true },
+      { id: "cal-3", name: "Holidays", color: "#f43f5e", kind: "owned", isVisible: false },
+      { id: "staging", name: "Invitations", color: "#8b5cf6", kind: "owned", isVisible: false },
+    ] as any);
+    mockCalendarApiService.getEventNotifications.mockResolvedValue({
+      success: true,
+      data: { notifications: [{ id: "n-1", notificationType: "email", minutesBefore: 30, isEnabled: true }] },
+    } as any);
+    mockCalendarApiService.getEvents.mockResolvedValue({ events: [] } as any);
+  });
+
+  afterEach(() => {
+    mockDetailsBeside = false;
+    composeBridgeRef.current = null;
+    takeNewEventGuest();
+  });
+
+  const details = () => {
+    const aside = container.querySelector<HTMLElement>('aside[aria-label="Message details"]');
+    if (!aside) throw new Error("The details sheet is missing");
+    return aside;
+  };
+  const row = (id: string) => details().querySelector<HTMLButtonElement>(`[data-message-id="${id}"]`);
+
+  const alice = { name: "Alice Smith", email: "alice@example.com" };
+  const bob = { name: "Bob", email: "bob@example.com" };
+  const conversation = ["c1", "c2", "c3"].map((id, index) => ({
+    ...baseMessage,
+    id,
+    threadId: "thread-1",
+    from: [index === 1 ? bob : alice],
+    to: [index === 1 ? alice : bob],
+    receivedAt: `2024-03-0${index + 1}T10:00:00Z`,
+    keywords: { $seen: true },
+  }));
+
+  const inviteIcs = [
+    "BEGIN:VCALENDAR",
+    "METHOD:REQUEST",
+    "BEGIN:VEVENT",
+    "UID:review@example.com",
+    "DTSTART:20260513T090000Z",
+    "DTEND:20260513T100000Z",
+    "SUMMARY:Planning sync",
+    "LOCATION:Room 42",
+    "END:VEVENT",
+    "END:VCALENDAR",
+  ].join("\r\n");
+  const invitedEvent = {
+    id: "event-1",
+    title: "Planning sync",
+    start: new Date("2026-05-13T09:00:00Z"),
+    end: new Date("2026-05-13T10:00:00Z"),
+    allDay: false,
+    calendarId: "cal-1",
+    userId: "user-1",
+    participants: [
+      { id: "p-1", eventId: "event-1", email: "alice@example.com", displayName: "Alice Smith", role: "organizer", status: "accepted" },
+      { id: "p-2", eventId: "event-1", email: "bob@example.com", userId: "user-1", role: "attendee", status: "accepted" },
+    ],
+  };
+  const openInvitation = async (event: Record<string, unknown>) => {
+    mockCalendarApiService.getInvitationByExternalId.mockResolvedValue({ ...invitedEvent, ...event } as any);
+    render({
+      timezone: "UTC",
+      attachments: [
+        { name: "invite.ics", type: "text/calendar; method=REQUEST", content: inviteIcs },
+        { type: "text/calendar; method=REQUEST", content: inviteIcs },
+      ],
+    });
+    await waitForText("Your Wednesday");
+  };
+
+  it("keeps the mail's own sheet to the open message and lists the conversation beside it", () => {
+    const onSelectConversationMessage = jest.fn();
+    render({
+      message: conversation[1] as any,
+      conversationMessages: conversation as any,
+      conversationPreviews: { c1: "First words", c2: "Second words", c3: "Third words" },
+      conversationAttachments: { c1: [{ name: "plan.pdf", type: "application/pdf", content: "p" }] },
+      labels: [{ id: "work", name: "Work", color: "green" }] as any,
+      accountEmail: "bob@example.com",
+      onSelectConversationMessage,
+    });
+    const rows = Array.from(container.querySelectorAll("[data-message-id]"));
+    expect(rows.map((entry) => entry.getAttribute("data-message-id"))).toEqual(["c3", "c2", "c1"]);
+    expect(rows.every((entry) => details().contains(entry))).toBe(true);
+    expect(row("c2")?.getAttribute("aria-current")).toBe("true");
+    expect(row("c2")?.textContent).toContain("You");
+    expect(details().textContent).toContain("1 file");
+    expect(details().textContent).toContain("plan.pdf");
+    expect(container.textContent).not.toContain("In this thread");
+    act(() => row("c2")?.click());
+    expect(onSelectConversationMessage).not.toHaveBeenCalled();
+    act(() => row("c3")?.click());
+    expect(onSelectConversationMessage).toHaveBeenCalledWith("c3");
+  });
+
+  it("starts a mail, an event or a search with the sender", () => {
+    const seedNewMessage = jest.fn();
+    composeBridgeRef.current = { seedNewMessage } as any;
+    const onSearchAddress = jest.fn();
+    render({ onSearchAddress });
+    const press = (label: string) =>
+      act(() => details().querySelector<HTMLElement>(`[aria-label="${label}"]`)?.click());
+
+    press("Mail Alice Smith");
+    expect(seedNewMessage).toHaveBeenCalledWith({ email: "alice@example.com", name: "Alice Smith" });
+    press("Search mail from Alice Smith");
+    expect(onSearchAddress).toHaveBeenCalledWith("alice@example.com");
+    press("Event with Alice Smith");
+    expect(details().querySelector('[aria-label="Event with Alice Smith"]')?.getAttribute("href")).toBe("/calendar");
+    expect(takeNewEventGuest()).toEqual({ email: "alice@example.com", name: "Alice Smith" });
+  });
+
+  it("is about the person a mail of the user's own went to", () => {
+    render({ accountEmail: "alice@example.com" });
+    expect(details().querySelector('section[aria-label="Bob"]')?.textContent).toContain("bob@example.com");
+  });
+
+  it("offers no event with an address that cannot be invited", () => {
+    render({ message: { ...baseMessage, from: [{ name: "Solace", email: "noreply@solace.onl" }] } as any });
+    expect(details().querySelector('[aria-label="Mail Solace"]')).not.toBeNull();
+    expect(details().querySelector('[aria-label="Event with Solace"]')).toBeNull();
+  });
+
+  it("shows an invitation's event with its answer, guests, day and file", async () => {
+    mockCalendarApiService.getEvents.mockResolvedValue({
+      events: [
+        { ...invitedEvent, id: "lunch", title: "Lunch", calendarId: "cal-2", participants: [], start: new Date("2026-05-13T12:00:00Z"), end: new Date("2026-05-13T13:00:00Z") },
+        { ...invitedEvent, id: "hidden", title: "Hidden away", calendarId: "cal-3", participants: [], start: new Date("2026-05-13T14:00:00Z"), end: new Date("2026-05-13T15:00:00Z") },
+        { ...invitedEvent, id: "later", title: "Another day", calendarId: "cal-2", participants: [], start: new Date("2026-05-14T12:00:00Z"), end: new Date("2026-05-14T13:00:00Z") },
+      ],
+    } as any);
+    await openInvitation({});
+    await waitForText("Lunch");
+    const text = details().textContent ?? "";
+    expect(text).toContain("Work");
+    expect(text).toContain("Wednesday 13 May");
+    expect(text).toContain("09:00 – 10:00");
+    expect(text).toContain("Room 42");
+    expect(text).toContain("30 min before");
+    expect(text).toContain("Alice Smith");
+    expect(text).not.toContain("Hidden away");
+    expect(text).not.toContain("Another day");
+    expect(text).toContain("1 file");
+    expect(details().querySelector('[aria-current="true"]')?.textContent).toContain("Planning sync");
+    expect(container.querySelectorAll('[aria-label="Your answer"]')).toHaveLength(1);
+    expect(container.querySelector('[aria-label="Event invitation"]')).toBe(
+      details().querySelector('[aria-label="Event invitation"]'),
+    );
+  });
+
+  it("does not name the hidden calendar an unanswered invitation waits in", async () => {
+    await openInvitation({ calendarId: "staging" });
+    expect(details().textContent).not.toContain("Invitations");
+    expect(details().textContent).toContain("Event invitation");
+  });
+
+  it("joins the mail's own sheet where the window has no room beside it", () => {
+    mockDetailsBeside = false;
+    render();
+    expect(container.querySelector("aside")).toBeNull();
   });
 });
 

@@ -29,12 +29,17 @@ jest.mock("../../components/event-editor/event-editor-body", () => ({
     eventForm,
     isViewMode,
   }: {
-    eventForm: { eventTitle: string; setEventTitle: (title: string) => void };
+    eventForm: {
+      eventTitle: string;
+      eventParticipants: { email: string }[];
+      setEventTitle: (title: string) => void;
+    };
     isViewMode: boolean;
   }) => (
     <div
       data-testid="event-editor-body"
       data-title={eventForm.eventTitle}
+      data-guests={eventForm.eventParticipants.map((guest) => guest.email).join(",")}
       data-view-mode={String(isViewMode)}
     >
       <button type="button" onClick={() => eventForm.setEventTitle("Lunch")}>
@@ -443,6 +448,35 @@ describe("EventEditor", () => {
     });
     expect(onOpenChange).toHaveBeenCalledWith(false);
     expect(findButton("Discard event")).toBeUndefined();
+  });
+
+  it("opens a new event with the guest it was asked for", async () => {
+    const draft = {
+      ...existingEvent,
+      id: undefined,
+      title: "",
+      participants: [
+        { id: "", eventId: "", email: "mara@example.com", displayName: "Mara", role: "attendee", status: "pending" },
+      ],
+    };
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <EventEditor
+            open={true}
+            onOpenChange={jest.fn()}
+            eventToEdit={draft as any}
+            onBack={() => {}}
+            localSettings={localSettings as any}
+          />
+        </QueryClientProvider>,
+      );
+      await Promise.resolve();
+    });
+
+    const body = document.querySelector<HTMLElement>('[data-testid="event-editor-body"]');
+    expect(body?.dataset.guests).toBe("mara@example.com");
   });
 
   it("routes a host's close request through the discard check", async () => {

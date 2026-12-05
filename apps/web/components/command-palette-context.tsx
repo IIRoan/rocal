@@ -25,7 +25,6 @@ export type EventViewMode = NonNullable<EventEditorOptions["eventViewMode"]>;
 interface CommandPaletteContextType {
   isOpen: boolean;
   openPalette: () => void;
-  openSearchPalette: () => void;
   closePalette: () => void;
   openEventEditor: (event: CalendarEvent, options?: EventEditorOptions) => void;
   openCalendarManagement: () => void;
@@ -89,11 +88,6 @@ export function CommandPaletteProvider({
     "view" | "edit" | "duplicate"
   >("view");
   const [previewEvent, setPreviewEvent] = useState<CalendarEvent | null>(null);
-
-  const openSearchPalette = () => {
-    setInitialView("main");
-    setIsOpen(true);
-  };
 
   const openPalette = () => {
     setInitialView("main");
@@ -159,7 +153,6 @@ export function CommandPaletteProvider({
   const value: CommandPaletteContextType = {
     isOpen,
     openPalette,
-    openSearchPalette,
     closePalette,
     openEventEditor,
     openCalendarManagement,

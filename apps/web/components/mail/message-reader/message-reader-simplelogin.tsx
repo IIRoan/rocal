@@ -24,6 +24,7 @@ import {
 import { cn } from "@workspace/ui/lib/utils";
 import type { MessageReaderController } from "../use-message-reader-controller";
 import { MAIL_PAGE_BUTTON_CLASS, MailPageSection, MailPageTile } from "./mail-page";
+import { DetailsSection } from "./message-reader-details-section";
 
 async function copyAlias(alias: string) {
   try {
@@ -40,11 +41,13 @@ function runnableAction({ action }: SimpleLoginForward, { message, props }: Mess
   return resolveMessageReplyFrom(props.identities ?? [], message) ? action : null;
 }
 
-/** The alias a SimpleLogin forward came through, at the top of its mail's page. */
+/** The alias a SimpleLogin forward came through: at the top of its mail's page, or one of its `details`. */
 export function MessageReaderSimpleLoginSection({
   controller,
+  details = false,
 }: {
   controller: MessageReaderController;
+  details?: boolean;
 }) {
   const { message, props } = controller;
   const [confirmState, setConfirmState] = useState<{
@@ -54,39 +57,53 @@ export function MessageReaderSimpleLoginSection({
   const forward = getSimpleLoginForward(message);
   if (!forward) return null;
   const { alias, label, detail } = getSimpleLoginForwardNotice(forward, message.from);
+  const title = alias ?? label;
   const onSimpleLoginAction = props.onSimpleLoginAction;
   const action = onSimpleLoginAction ? runnableAction(forward, controller) : null;
   const done = action !== null && message.keywords?.[SIMPLELOGIN_DONE_KEYWORD] === true;
   const undo = done ? action.undo : null;
   const openConfirm = (mode: SimpleLoginActionMode) => setConfirmState({ open: true, mode });
 
+  const status = <p>{done ? `${action.doneLabel}.` : detail}</p>;
+  const buttons = (
+    <>
+      {alias ? <CopyAliasButton alias={alias} /> : null}
+      {undo ? (
+        <Button variant="secondary" onClick={() => openConfirm("undo")} className={MAIL_PAGE_BUTTON_CLASS}>
+          {undo.label}
+          <ExternalLink aria-hidden className="size-4" />
+        </Button>
+      ) : action && !done ? (
+        <Button variant="secondary" onClick={() => openConfirm("run")} className={MAIL_PAGE_BUTTON_CLASS}>
+          {action.label}
+        </Button>
+      ) : null}
+    </>
+  );
+
   return (
     <>
-      <MailPageSection
-        label="SimpleLogin alias"
-        leading={
-          <MailPageTile>
-            <AtSign className="size-5" />
-          </MailPageTile>
-        }
-        title={alias ?? label}
-        details={<p>{done ? `${action.doneLabel}.` : detail}</p>}
-        action={
-          <>
-            {alias ? <CopyAliasButton alias={alias} /> : null}
-            {undo ? (
-              <Button variant="secondary" onClick={() => openConfirm("undo")} className={MAIL_PAGE_BUTTON_CLASS}>
-                {undo.label}
-                <ExternalLink aria-hidden className="size-4" />
-              </Button>
-            ) : action && !done ? (
-              <Button variant="secondary" onClick={() => openConfirm("run")} className={MAIL_PAGE_BUTTON_CLASS}>
-                {action.label}
-              </Button>
-            ) : null}
-          </>
-        }
-      />
+      {details ? (
+        <DetailsSection title="SimpleLogin alias">
+          <div className="text-[14.5px] leading-normal text-[var(--text-secondary)] [overflow-wrap:anywhere]">
+            <p className="text-[15px] font-[550] text-foreground">{title}</p>
+            {status}
+          </div>
+          <div className="mt-3 flex flex-wrap gap-1.5 empty:hidden">{buttons}</div>
+        </DetailsSection>
+      ) : (
+        <MailPageSection
+          label="SimpleLogin alias"
+          leading={
+            <MailPageTile>
+              <AtSign className="size-5" />
+            </MailPageTile>
+          }
+          title={title}
+          details={status}
+          action={buttons}
+        />
+      )}
       {action && onSimpleLoginAction ? (
         <SimpleLoginConfirmDialog
           action={action}

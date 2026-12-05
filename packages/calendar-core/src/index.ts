@@ -53,6 +53,7 @@ export * from "./time-format";
 export * from "./event-countdown";
 export * from "./event-participant-status";
 export * from "./event-date";
+export * from "./event-search-days";
 export * from "./event-utils";
 export * from "./event-optional-sections";
 export * from "./event-editor-options";

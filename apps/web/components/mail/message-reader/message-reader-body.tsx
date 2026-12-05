@@ -118,7 +118,7 @@ function PlainTextBody({
   const long = text.length > PLAINTEXT_COLLAPSE_THRESHOLD;
   return (
     <div className={READER_BLOCK_PADDING_CLASS}>
-      <div className="text-[16px] leading-[1.62] whitespace-pre-wrap text-foreground [overflow-wrap:anywhere]">
+      <div className="max-w-[80ch] text-[16px] leading-[1.62] whitespace-pre-wrap text-foreground [overflow-wrap:anywhere]">
         {long && !expanded ? `${text.slice(0, PLAINTEXT_COLLAPSE_THRESHOLD)}…` : text}
       </div>
       {long ? (
@@ -198,8 +198,14 @@ function MailQuoteToggle({ controller, view, kind }: BodyProps & { kind: BodyKin
 }
 
 export function MessageReaderBody({ controller, view }: BodyProps) {
-  const { externalContentSenderEmail, isEventReminderEmail, isMobile, linkedCalendarEvent, setAllowExternalContent } =
-    controller;
+  const {
+    detailsBeside,
+    externalContentSenderEmail,
+    isEventReminderEmail,
+    isMobile,
+    linkedCalendarEvent,
+    setAllowExternalContent,
+  } = controller;
   const { remoteContentPrompt, trackers } = view;
   const kind = resolveBodyKind(controller, view);
   const bodyPending = kind === "pending";
@@ -227,17 +233,21 @@ export function MessageReaderBody({ controller, view }: BodyProps) {
         />
       ) : null}
       <MailPage>
-        <MessageReaderCalendarCards controller={controller} />
-        <MessageReaderSimpleLoginSection controller={controller} />
-        {isEventReminderEmail && linkedCalendarEvent && !replacesMailWithReminder(view) ? (
-          <EventReminderSection
-            eventId={linkedCalendarEvent.eventId}
-            loading={linkedCalendarEvent.loading}
-            deleted={linkedCalendarEvent.deleted}
-            error={linkedCalendarEvent.error}
-            reminder={view.eventReminderView}
-          />
-        ) : null}
+        {detailsBeside ? null : (
+          <>
+            <MessageReaderCalendarCards controller={controller} />
+            <MessageReaderSimpleLoginSection controller={controller} />
+            {isEventReminderEmail && linkedCalendarEvent && !replacesMailWithReminder(view) ? (
+              <EventReminderSection
+                eventId={linkedCalendarEvent.eventId}
+                loading={linkedCalendarEvent.loading}
+                deleted={linkedCalendarEvent.deleted}
+                error={linkedCalendarEvent.error}
+                reminder={view.eventReminderView}
+              />
+            ) : null}
+          </>
+        )}
         <div ref={bodyRef}>
           <MailBody controller={controller} view={view} kind={kind} />
           <MailQuoteToggle controller={controller} view={view} kind={kind} />

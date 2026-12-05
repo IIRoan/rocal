@@ -127,7 +127,7 @@ export function DayView({
         role="region"
         aria-label="Day schedule"
         tabIndex={0}
-        className="grid flex-1 grid-cols-[var(--calendar-hours-width)_1fr] overflow-y-auto [scrollbar-gutter:stable] relative min-h-0 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        className="grid flex-1 grid-cols-[var(--calendar-hours-width)_1fr] overflow-y-auto pe-[var(--calendar-room,0px)] [scrollbar-gutter:stable] relative min-h-0 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
         <div>
           {WEEK_HOUR_VALUES.map((hourValue) => (

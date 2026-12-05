@@ -7,6 +7,7 @@ import { getMailDraftSizeError, getMailReadLimitNotice, limitMailDisplayContent 
 import {
   useEffect,
   useEffectEvent,
+  useLayoutEffect,
   useState,
   useRef,
   useSyncExternalStore,
@@ -397,7 +398,8 @@ export function useMailApp() {
   const hasAttemptedMailboxOpen =
     attemptedMailboxOpenEpoch === mailboxOpenEpoch;
 
-  useEffect(() => {
+  // A layout effect, so the mail view's effects (children, which run first) see the mailbox, e.g. when a link opens a message.
+  useLayoutEffect(() => {
     activeMailboxRef.current = activeMailbox;
   }, [activeMailbox]);
 

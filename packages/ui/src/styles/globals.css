@@ -70,6 +70,7 @@
   --destructive-foreground: oklch(1 0 0);
 
   --border: oklch(0.86 0 0);
+  --scrim: oklch(0.2 0 0 / 0.45);
   --input: oklch(0.8822 0 0);
   --input-border: oklch(0.63 0 0);
 
@@ -167,6 +168,7 @@
   --destructive-foreground: oklch(0.2 0.03 33.339);
 
   --border: oklch(0.3 0.0115 91.7467);
+  --scrim: oklch(0.06 0 0 / 0.78);
   --input: oklch(0.32 0 0);
   --input-border: oklch(0.53 0 0);
 
@@ -242,6 +244,7 @@
   --color-destructive: var(--destructive);
   --color-destructive-foreground: var(--destructive-foreground);
   --color-border: var(--border);
+  --color-scrim: var(--scrim);
   --color-input: var(--input);
   --color-input-border: var(--input-border);
   --color-input-foreground: var(--input-foreground);
