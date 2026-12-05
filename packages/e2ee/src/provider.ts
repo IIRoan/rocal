@@ -52,6 +52,14 @@ export interface E2eeProvider {
   /** Captures this unlock instance; false after sign-out, account switch or replacement keys. */
   captureSessionGuard(): Promise<() => boolean>;
 
+  /** Opaque encrypted migration cursor, scoped to this device/account; never user preferences. */
+  readRetainedContentProgress(isCurrent: () => boolean): Promise<string | null>;
+  compareAndReplaceRetainedContentProgress(
+    expected: string | null,
+    encrypted: string,
+    isCurrent: () => boolean,
+  ): Promise<boolean>;
+
   /** Refuses unbound event content and feed URLs on this device from now on, also after a restart, until sign-out. */
   markEventContentBound(): Promise<void>;
 
@@ -121,6 +129,20 @@ export class NoopE2eeProvider implements E2eeProvider {
 
   async captureSessionGuard(): Promise<() => boolean> {
     return () => false;
+  }
+
+  async readRetainedContentProgress(
+    _isCurrent: () => boolean,
+  ): Promise<string | null> {
+    return null;
+  }
+
+  async compareAndReplaceRetainedContentProgress(
+    _expected: string | null,
+    _encrypted: string,
+    _isCurrent: () => boolean,
+  ): Promise<boolean> {
+    return false;
   }
 
   async markEventContentBound(): Promise<void> {}

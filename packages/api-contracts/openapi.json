@@ -798,6 +798,24 @@
         ],
         "summary": "Owner-only inventory and a bounded batch of historical ciphertext for on-device resealing.",
         "operationId": "getRetainedContent",
+        "parameters": [
+          {
+            "name": "afterKind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/RetainedContentKind"
+            }
+          },
+          {
+            "name": "afterId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -8055,6 +8073,22 @@
           }
         }
       },
+      "RetainedContentCursor": {
+        "type": "object",
+        "required": [
+          "kind",
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/RetainedContentKind"
+          }
+        },
+        "additionalProperties": false
+      },
       "RetainedContentEnvelope": {
         "type": "object",
         "description": "Public ciphertext metadata, validated with the request; decrypted JSON remains opaque to the server.",
@@ -8090,6 +8124,7 @@
           "accountKeyVersion",
           "counts",
           "batch",
+          "nextCursor",
           "unmeasured"
         ],
         "properties": {
@@ -8108,6 +8143,17 @@
             "items": {
               "$ref": "#/components/schemas/RetainedContentCount"
             }
+          },
+          "nextCursor": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RetainedContentCursor",
+                "description": "More candidates follow the last returned row. This is pagination, never retirement proof."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "unmeasured": {
             "type": "array",

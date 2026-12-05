@@ -7,7 +7,7 @@ use solace_api_types::e2ee::{
     E2eeBootstrap, EncryptionDevice, EncryptionMigrationStatus, EncryptionUpgrades,
     MigrateAccountKeysRequest, PasswordEnvelope, PasswordEnvelopeRequest, RecoveryKitRequest,
     RecoveryKitStatus, RegisterDeviceRequest, ResealRetainedContentRequest, ResetSnapshot,
-    RetainedContentEnvelope, RetainedContentInventory,
+    RetainedContentEnvelope, RetainedContentInventory, RetainedContentKind, RetainedContentQuery,
 };
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -15,7 +15,7 @@ use utoipa_axum::routes;
 use super::{recovery, service, upgrades};
 use crate::auth::guard::RouteUser;
 use crate::error::AppError;
-use crate::http::extract::ValidJson;
+use crate::http::extract::{ValidJson, ValidQuery};
 use crate::http::rate_limit::{self, Limit};
 use crate::http::zod;
 use crate::request_schema;
@@ -71,6 +71,11 @@ request_schema!(RetainedContentEnvelope => zod::object([
     ("ciphertext", zod::string().min(1).max(65_536)),
 ]).strict());
 
+request_schema!(RetainedContentQuery => zod::object([
+    ("afterKind", zod::enumeration(&["calendarName", "categoryName", "appSettings", "mailSettings", "recentContacts"]).optional()),
+    ("afterId", zod::string().min(1).max(128).optional()),
+]).strict());
+
 request_schema!(ResealRetainedContentRequest => zod::object([
     ("kind", zod::enumeration(&["calendarName", "categoryName", "appSettings", "mailSettings", "recentContacts"])),
     ("id", zod::string().min(1).max(128)),
@@ -98,13 +103,16 @@ pub fn routes() -> OpenApiRouter<AppState> {
 }
 
 /// Owner-only inventory and a bounded batch of historical ciphertext for on-device resealing.
-#[utoipa::path(get, path = "/api/e2ee/retained-content", operation_id = "getRetainedContent", tag = "E2EE", responses((status = 200, body = RetainedContentInventory)))]
+#[utoipa::path(get, path = "/api/e2ee/retained-content", operation_id = "getRetainedContent", tag = "E2EE", params(("afterKind" = Option<RetainedContentKind>, Query), ("afterId" = Option<String>, Query)), responses((status = 200, body = RetainedContentInventory)))]
 #[tracing::instrument(skip_all)]
 pub async fn retained_content(
     user: RouteUser,
     State(state): State<AppState>,
+    ValidQuery(query): ValidQuery<RetainedContentQuery>,
 ) -> Result<Json<RetainedContentInventory>, AppError> {
-    Ok(Json(super::retained::inventory(&state, &user).await?))
+    Ok(Json(
+        super::retained::inventory(&state, &user, query).await?,
+    ))
 }
 
 /// Replaces only the ciphertext read by this client; row identity, AAD format and unrelated fields stay unchanged.

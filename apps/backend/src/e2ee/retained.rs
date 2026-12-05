@@ -3,8 +3,8 @@
 use sea_orm::{AccessMode, ConnectionTrait, IsolationLevel, Statement, TransactionTrait};
 use solace_api_types::SuccessMessage;
 use solace_api_types::e2ee::{
-    ResealRetainedContentRequest, RetainedContent, RetainedContentCount, RetainedContentInventory,
-    RetainedContentKind,
+    ResealRetainedContentRequest, RetainedContent, RetainedContentCount, RetainedContentCursor,
+    RetainedContentInventory, RetainedContentKind, RetainedContentQuery,
 };
 
 use crate::auth::guard::RouteUser;
@@ -78,7 +78,14 @@ async fn count<C: ConnectionTrait>(
 pub async fn inventory(
     state: &AppState,
     user: &RouteUser,
+    query: RetainedContentQuery,
 ) -> Result<RetainedContentInventory, AppError> {
+    if query.after_kind.is_some() != query.after_id.is_some() {
+        return Err(AppError::validation("Both cursor fields are required."));
+    }
+    let after_kind_index = query
+        .after_kind
+        .and_then(|kind| KINDS.iter().position(|candidate| *candidate == kind));
     let db = state
         .db
         .begin_with_config(
@@ -88,22 +95,27 @@ pub async fn inventory(
         .await?;
     let account_key_version = super::service::account_key_version(&db, &user.id).await?;
     let mut counts = Vec::new();
-    let mut batch = Vec::new();
+    let mut batch: Vec<RetainedContent> = Vec::new();
     let mut bytes = 0;
-    for kind in KINDS {
+    let mut more = false;
+    for (index, kind) in KINDS.into_iter().enumerate() {
         let (label, table, column, version) = target(kind);
         let generation = generation(column);
         counts.push(count(&db, &user.id, label, &format!("SELECT {generation} AS generation FROM {table} WHERE user_id = $1 AND {column} IS NOT NULL")).await?);
-        if account_key_version < 2 {
+        if account_key_version < 2 || more || after_kind_index.is_some_and(|after| index < after) {
             continue;
         }
-        let rows = db.query_all_raw(Statement::from_sql_and_values(db.get_database_backend(), format!("SELECT id, {column} AS content, {version} AS version FROM {table} WHERE user_id = $1 AND {generation} = '1'::jsonb ORDER BY id LIMIT 32"), [user.id.as_str().into()])).await?;
+        let after_id = (query.after_kind == Some(kind))
+            .then_some(query.after_id.as_deref())
+            .flatten();
+        let rows = db.query_all_raw(Statement::from_sql_and_values(db.get_database_backend(), format!("SELECT id, {column} AS content, {version} AS version FROM {table} WHERE user_id = $1 AND {generation} = '1'::jsonb AND ($2::text IS NULL OR id > $2) ORDER BY id LIMIT 33"), [user.id.as_str().into(), after_id.into()])).await?;
         for row in rows {
             let encrypted_content: String = row.try_get("", "content")?;
-            bytes += encrypted_content.len();
-            if bytes > 524_288 {
+            if batch.len() == 32 || bytes + encrypted_content.len() > 524_288 {
+                more = true;
                 break;
             }
+            bytes += encrypted_content.len();
             batch.push(RetainedContent {
                 kind,
                 id: row.try_get("", "id")?,
@@ -123,10 +135,19 @@ pub async fn inventory(
         counts.push(count(&db, &user.id, kind, &source).await?);
     }
     db.commit().await?;
+    let next_cursor = if more {
+        batch.last().map(|record| RetainedContentCursor {
+            kind: record.kind,
+            id: record.id.clone(),
+        })
+    } else {
+        None
+    };
     Ok(RetainedContentInventory {
         account_key_version,
         counts,
         batch,
+        next_cursor,
         unmeasured: [
             "mailMessages",
             "mailDrafts",

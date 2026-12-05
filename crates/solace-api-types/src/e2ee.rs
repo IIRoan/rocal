@@ -70,6 +70,24 @@ pub struct RetainedContent {
     pub encryption_key_version: i32,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RetainedContentCursor {
+    pub kind: RetainedContentKind,
+    pub id: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RetainedContentQuery {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub after_kind: Option<RetainedContentKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub after_id: Option<String>,
+}
+
 /// A bounded resumable batch and owner-only aggregate inventory; unmeasured domains prevent retirement claims.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -77,6 +95,9 @@ pub struct RetainedContentInventory {
     pub account_key_version: i32,
     pub counts: Vec<RetainedContentCount>,
     pub batch: Vec<RetainedContent>,
+    /// More candidates follow the last returned row. This is pagination, never retirement proof.
+    #[schema(required = true)]
+    pub next_cursor: Option<RetainedContentCursor>,
     pub unmeasured: Vec<String>,
 }
 

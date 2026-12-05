@@ -516,3 +516,141 @@ async fn metadata_validation_does_not_swallow_statement_cancellation() {
     assert!(invoker);
     assert_eq!(settings, vec!["search_path=pg_catalog"]);
 }
+
+#[tokio::test]
+async fn keyset_pages_cover_unchanged_leaders_and_never_cross_owners() {
+    let app = TestApp::spawn().await;
+    let mut owner = app.user().await;
+    let mut other = app.user().await;
+    for _ in 0..35 {
+        create_calendar(&mut owner, "blue").await;
+    }
+    create_calendar(&mut other, "blue").await;
+    migrate(&app, &owner).await;
+    migrate(&app, &other).await;
+    let first = inventory(&mut owner).await;
+    assert_eq!(first.batch.len(), 32);
+    let cursor = first.next_cursor.expect("more unchanged rows");
+    let kind = serde_json::to_value(cursor.kind).expect("kind");
+    let path = format!(
+        "{PATH}?afterKind={}&afterId={}",
+        kind.as_str().expect("kind string"),
+        cursor.id
+    );
+    let second: RetainedContentInventory = ok(owner
+        .agent
+        .send(Method::GET, &path, None, &HEADERS)
+        .await
+        .and_then(|r| r.expect_status(200))
+        .and_then(|r| r.dto()));
+    assert_eq!(second.batch.len(), 3);
+    assert!(second.next_cursor.is_none());
+    assert!(second.batch.iter().all(|row| row.id > cursor.id));
+    let mut ids = first
+        .batch
+        .iter()
+        .chain(&second.batch)
+        .map(|row| &row.id)
+        .collect::<Vec<_>>();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), 35);
+    assert_eq!(
+        inventory(&mut owner).await.batch,
+        first.batch,
+        "no reseal or deletion was needed to advance"
+    );
+    let foreign: RetainedContentInventory = ok(other
+        .agent
+        .send(Method::GET, &path, None, &HEADERS)
+        .await
+        .and_then(|r| r.expect_status(200))
+        .and_then(|r| r.dto()));
+    assert!(foreign.batch.iter().all(|row| !ids.contains(&&row.id)));
+    assert_eq!(foreign.counts[0].total, 1);
+    for path in [
+        format!("{PATH}?afterKind=calendarName"),
+        format!("{PATH}?afterId=opaque"),
+        format!("{PATH}?afterKind=unknown&afterId=opaque"),
+        format!("{PATH}?afterKind=calendarName&afterId="),
+        format!("{PATH}?unexpected=true"),
+    ] {
+        ok(owner
+            .agent
+            .send(Method::GET, &path, None, &HEADERS)
+            .await
+            .and_then(|r| r.expect_status(400)));
+    }
+}
+
+#[tokio::test]
+async fn byte_limited_keyset_pages_continue_into_later_kinds_without_skipping_rows() {
+    let app = TestApp::spawn().await;
+    let mut owner = app.user().await;
+    for _ in 0..10 {
+        create_calendar(&mut owner, "blue").await;
+    }
+    ok(owner
+        .post(
+            "/api/categories",
+            json!({"encryptedName":fake_envelope(),"color":"blue"}),
+        )
+        .await
+        .expect_status(200));
+    migrate(&app, &owner).await;
+    let original = inventory(&mut owner).await;
+    let mut big: Value = serde_json::from_str(&fake_envelope()).expect("historical envelope");
+    let overhead = big.to_string().len() - big["ciphertext"].as_str().expect("ciphertext").len();
+    big["ciphertext"] = json!("a".repeat(65_536 - overhead));
+    let big = big.to_string();
+    for row in original
+        .batch
+        .iter()
+        .filter(|row| row.kind == RetainedContentKind::CalendarName)
+        .take(9)
+    {
+        sqlx::query("UPDATE calendar SET encrypted_name=$2 WHERE id=$1")
+            .bind(&row.id)
+            .bind(&big)
+            .execute(&app.db)
+            .await
+            .expect("large historical row");
+    }
+    let first = inventory(&mut owner).await;
+    assert_eq!(first.batch.len(), 8);
+    assert_eq!(
+        first
+            .batch
+            .iter()
+            .map(|row| row.encrypted_content.len())
+            .sum::<usize>(),
+        524_288
+    );
+    let cursor = first.next_cursor.expect("remaining rows");
+    let path = format!("{PATH}?afterKind=calendarName&afterId={}", cursor.id);
+    let second: RetainedContentInventory = ok(owner
+        .agent
+        .send(Method::GET, &path, None, &HEADERS)
+        .await
+        .and_then(|r| r.expect_status(200))
+        .and_then(|r| r.dto()));
+    assert_eq!(second.batch.len(), 3);
+    assert!(
+        second
+            .batch
+            .iter()
+            .any(|row| row.kind == RetainedContentKind::CategoryName)
+    );
+    assert!(second.next_cursor.is_none());
+    assert!(
+        second
+            .batch
+            .iter()
+            .all(|row| !first.batch.iter().any(|previous| previous.id == row.id))
+    );
+    assert_eq!(
+        inventory(&mut owner).await.batch,
+        first.batch,
+        "pagination is read-only"
+    );
+}

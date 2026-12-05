@@ -1,9 +1,7 @@
 use sea_orm::ConnectionTrait;
 use sea_orm_migration::prelude::*;
 
-// Text JSON checks can accept values jsonb cannot represent (NUL, numeric overflow),
-// and even a bounded document can exceed the parser's stack depth. Refuse only
-// these input errors; cancellation and operational/resource failures propagate.
+// Refuse bounded JSON input errors while cancellation and operational/resource failures propagate.
 const METADATA: &str = r#"
 CREATE FUNCTION public.solace_retained_content_generation(raw text) RETURNS jsonb
 LANGUAGE plpgsql IMMUTABLE STRICT SECURITY INVOKER SET search_path = pg_catalog AS $$

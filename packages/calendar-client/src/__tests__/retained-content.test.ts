@@ -31,9 +31,25 @@ async function setup() {
   const oldKey = await crypto.generateAccountKey();
   const currentKey = await crypto.migrateAccountKey(oldKey);
   let active = true;
+  let unlock = {};
+  let storedProgress: string | null = null;
   class Provider extends NoopE2eeProvider {
     async captureSessionGuard() {
-      return () => active;
+      const captured = unlock;
+      return () => active && captured === unlock;
+    }
+    async readRetainedContentProgress(isCurrent: () => boolean) {
+      if (!isCurrent()) throw new Error("cancelled");
+      return storedProgress;
+    }
+    async compareAndReplaceRetainedContentProgress(
+      expected: string | null,
+      encrypted: string,
+      isCurrent: () => boolean,
+    ) {
+      if (!isCurrent() || expected !== storedProgress) return false;
+      storedProgress = encrypted;
+      return true;
     }
     async decryptJson(value: string, aad: string) {
       const payload = parseEncryptedJsonPayload(value);
@@ -66,20 +82,49 @@ async function setup() {
       ),
     });
   }
-  const get = jest.spyOn(client, "get").mockImplementation(
-    async () =>
-      ({
-        accountKeyVersion: 2,
-        counts: [],
-        unmeasured: ["mailMessages"],
-        batch: batch
-          .filter(
-            (row) =>
-              parseEncryptedJsonPayload(row.encryptedContent)?.version === 1,
-          )
-          .map((row) => ({ ...row })),
-      }) as never,
-  );
+  const get = jest.spyOn(client, "get").mockImplementation(async (path) => {
+    const query = new URL(String(path), "http://api.test").searchParams;
+    const afterKind = query.get("afterKind");
+    const afterId = query.get("afterId") ?? "";
+    const candidates = batch
+      .filter(
+        (row) => parseEncryptedJsonPayload(row.encryptedContent)?.version === 1,
+      )
+      .sort(
+        (a, b) =>
+          kinds.indexOf(a.kind) - kinds.indexOf(b.kind) ||
+          a.id.localeCompare(b.id),
+      )
+      .filter(
+        (row) =>
+          !afterKind ||
+          kinds.indexOf(row.kind) >
+            kinds.indexOf(afterKind as (typeof kinds)[number]) ||
+          (row.kind === afterKind && row.id > afterId),
+      );
+    const selected: Schema<"RetainedContent">[] = [];
+    let bytes = 0;
+    for (const row of candidates) {
+      if (
+        selected.length === 32 ||
+        bytes + Buffer.byteLength(row.encryptedContent) > 524288
+      )
+        break;
+      selected.push({ ...row });
+      bytes += Buffer.byteLength(row.encryptedContent);
+    }
+    const last = selected.at(-1);
+    return {
+      accountKeyVersion: 2,
+      counts: [],
+      unmeasured: ["mailMessages"],
+      batch: selected,
+      nextCursor:
+        selected.length < candidates.length && last
+          ? { kind: last.kind, id: last.id }
+          : null,
+    } as never;
+  });
   const put = jest
     .spyOn(client, "put")
     .mockImplementation(async (_path, body) => {
@@ -98,6 +143,16 @@ async function setup() {
     batch,
     oldKey,
     currentKey,
+    get progress() {
+      return storedProgress;
+    },
+    setProgress: (value: string | null) => {
+      storedProgress = value;
+    },
+    reUnlock: () => {
+      unlock = {};
+      active = true;
+    },
     service: new CalendarApiService(client, provider),
     cancel: () => {
       active = false;
@@ -292,4 +347,271 @@ it("sends typed ciphertext fields while keeping the expected stored envelope byt
   expect(request.encryptedContent).toEqual(payload);
   expect(request.encryptedContent.version).toBe(2);
   expect(row.encryptedContent).toBe(sealed[0]);
+});
+
+async function failedLeaders(count: number, atLimit = false) {
+  const state = await setup();
+  const readable = state.batch[0]!;
+  readable.id = String(count).padStart(4, "0");
+  const unavailable = await crypto.generateAccountKey();
+  let bad = JSON.stringify(
+    await crypto.encryptJsonPayload(
+      unavailable,
+      { name: "Invented" },
+      "calendar-name:v1",
+    ),
+  );
+  if (atLimit) bad += " ".repeat(65536 - Buffer.byteLength(bad));
+  state.batch.splice(
+    0,
+    state.batch.length,
+    ...Array.from({ length: count }, (_, index) => ({
+      kind: "calendarName" as const,
+      id: String(index).padStart(4, "0"),
+      encryptionKeyVersion: 1,
+      encryptedContent: bad,
+    })),
+    readable,
+  );
+  return { ...state, readable, bad, progressValue: () => state.progress };
+}
+
+it("passes 32 permanently unopenable leaders and retries them in later passes", async () => {
+  const state = await failedLeaders(32);
+  const failures = state.batch.slice(0, 32).map((row) => row.encryptedContent);
+  await state.service.resealRetainedContent();
+  expect(state.put).toHaveBeenCalledTimes(1);
+  expect(state.get.mock.calls[1]?.[0]).toContain("afterId=0031");
+  expect(state.batch.slice(0, 32).map((row) => row.encryptedContent)).toEqual(
+    failures,
+  );
+  expect(
+    await state.provider.decryptJson(
+      state.progressValue()!,
+      "retained-content-progress:v1",
+    ),
+  ).toEqual({ version: 1, cursor: null });
+  const reads = jest.spyOn(state.provider, "decryptJson");
+  await state.service.resealRetainedContent();
+  expect(
+    reads.mock.calls.filter((call) => call[1] === "calendar-name:v1"),
+  ).toHaveLength(32);
+  expect(state.put).toHaveBeenCalledTimes(1);
+});
+
+it("passes byte-budget failures into later names and kinds without touching unreadable settings", async () => {
+  const state = await failedLeaders(9, true);
+  const category = {
+    kind: "categoryName" as const,
+    id: "category",
+    encryptionKeyVersion: 1,
+    encryptedContent: JSON.stringify(
+      await crypto.encryptJsonPayload(
+        state.oldKey,
+        { name: "Invented" },
+        "category-name:v1",
+      ),
+    ),
+  };
+  const settings = {
+    kind: "appSettings" as const,
+    id: "settings",
+    encryptionKeyVersion: 1,
+    encryptedContent: state.bad,
+  };
+  state.batch.push(category, settings);
+  await state.service.resealRetainedContent();
+  expect(state.get).toHaveBeenCalledTimes(2);
+  expect(state.get.mock.calls[1]?.[0]).toContain("afterId=0007");
+  expect(state.put).toHaveBeenCalledTimes(2);
+  expect(settings.encryptedContent).toBe(state.bad);
+  expect(
+    state.batch.slice(0, 9).every((row) => row.encryptedContent === state.bad),
+  ).toBe(true);
+});
+
+it("bounds a startup to four pages and resumes encrypted progress on the next startup", async () => {
+  const state = await failedLeaders(132);
+  await state.service.resealRetainedContent();
+  expect(state.get).toHaveBeenCalledTimes(4);
+  expect(state.put).not.toHaveBeenCalled();
+  const saved = state.progressValue();
+  expect(saved).not.toBeNull();
+  expect(parseEncryptedJsonPayload(saved!)?.version).toBe(2);
+  expect(
+    await state.provider.decryptJson(saved!, "retained-content-progress:v1"),
+  ).toEqual({ version: 1, cursor: { kind: "calendarName", id: "0127" } });
+  await state.service.resealRetainedContent();
+  expect(state.get.mock.calls[4]?.[0]).toContain("afterId=0127");
+  expect(state.put).toHaveBeenCalledTimes(1);
+  expect(
+    await state.provider.decryptJson(
+      state.progressValue()!,
+      "retained-content-progress:v1",
+    ),
+  ).toEqual({ version: 1, cursor: null });
+});
+
+it("resumes only after checkpointed attempts when a checkpoint is interrupted", async () => {
+  const state = await failedLeaders(2);
+  const save = state.provider.compareAndReplaceRetainedContentProgress.bind(
+    state.provider,
+  );
+  let writes = 0;
+  const checkpoint = jest
+    .spyOn(state.provider, "compareAndReplaceRetainedContentProgress")
+    .mockImplementation(async (...args) => {
+      if (++writes === 2) throw new Error("interrupted");
+      return save(...args);
+    });
+  await expect(state.service.resealRetainedContent()).rejects.toThrow(
+    "interrupted",
+  );
+  expect(
+    await state.provider.decryptJson(
+      state.progressValue()!,
+      "retained-content-progress:v1",
+    ),
+  ).toEqual({ version: 1, cursor: { kind: "calendarName", id: "0000" } });
+  checkpoint.mockRestore();
+  await state.service.resealRetainedContent();
+  expect(state.get.mock.calls[1]?.[0]).toContain("afterId=0000");
+  expect(state.put).toHaveBeenCalledTimes(1);
+  expect(
+    await state.provider.decryptJson(
+      state.progressValue()!,
+      "retained-content-progress:v1",
+    ),
+  ).toEqual({ version: 1, cursor: null });
+});
+
+it.each(["broken", "unopenable", "invalid cursor"])(
+  "recovers %s progress without skipping content",
+  async (kind) => {
+    const state = await setup();
+    const wrongKey = await crypto.generateAccountKey();
+    state.setProgress(
+      kind === "broken"
+        ? "broken"
+        : JSON.stringify(
+            await crypto.encryptJsonPayload(
+              kind === "unopenable" ? wrongKey : state.currentKey,
+              { version: 1, cursor: { kind: "calendarName", id: "" } },
+              "retained-content-progress:v1",
+            ),
+          ),
+    );
+    await state.service.resealRetainedContent();
+    expect(state.get.mock.calls[0]?.[0]).toBe("/api/e2ee/retained-content");
+    expect(state.put).toHaveBeenCalledTimes(5);
+    expect(
+      await state.provider.decryptJson(
+        state.progress!,
+        "retained-content-progress:v1",
+      ),
+    ).toEqual({ version: 1, cursor: null });
+  },
+);
+
+function latch() {
+  let release!: () => void;
+  const promise = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { promise, release };
+}
+
+it("deduplicates only a current unlock and an old finally cannot clear the new run", async () => {
+  const state = await setup();
+  const savingOld = latch();
+  const releaseOld = latch();
+  const readingNew = latch();
+  const releaseNew = latch();
+  const save = state.provider.compareAndReplaceRetainedContentProgress.bind(
+    state.provider,
+  );
+  jest
+    .spyOn(state.provider, "compareAndReplaceRetainedContentProgress")
+    .mockImplementationOnce(async (...args) => {
+      savingOld.release();
+      await releaseOld.promise;
+      return save(...args);
+    });
+  const old = state.service.resealRetainedContent();
+  await savingOld.promise;
+  state.reUnlock();
+  const read = state.get.getMockImplementation()!;
+  state.get.mockImplementationOnce(async (...args) => {
+    readingNew.release();
+    await releaseNew.promise;
+    return read(...args);
+  });
+  const current = state.service.resealRetainedContent();
+  await readingNew.promise;
+  releaseOld.release();
+  await old;
+  const joined = state.service.resealRetainedContent();
+  await Promise.resolve();
+  releaseNew.release();
+  await Promise.all([current, joined]);
+  expect(state.get).toHaveBeenCalledTimes(2);
+  expect(state.put).toHaveBeenCalledTimes(5);
+  expect(
+    await state.provider.decryptJson(
+      state.progress!,
+      "retained-content-progress:v1",
+    ),
+  ).toEqual({ version: 1, cursor: null });
+});
+
+it("uses a fresh reset ciphertext so a delayed absence-based worker cannot overwrite a later pass", async () => {
+  const state = await setup();
+  const pending = latch();
+  const release = latch();
+  const save = state.provider.compareAndReplaceRetainedContentProgress.bind(
+    state.provider,
+  );
+  jest
+    .spyOn(state.provider, "compareAndReplaceRetainedContentProgress")
+    .mockImplementationOnce(async (...args) => {
+      expect(args[0]).toBeNull();
+      pending.release();
+      await release.promise;
+      return save(...args);
+    });
+  const delayed = state.service.resealRetainedContent();
+  await pending.promise;
+  await new CalendarApiService(
+    state.client,
+    state.provider,
+  ).resealRetainedContent();
+  const reset = state.progress;
+  expect(
+    await state.provider.decryptJson(reset!, "retained-content-progress:v1"),
+  ).toEqual({ version: 1, cursor: null });
+  release.release();
+  await delayed;
+  expect(state.progress).toBe(reset);
+  await state.service.resealRetainedContent();
+  expect(state.progress).not.toBe(reset);
+  expect(state.put).toHaveBeenCalledTimes(5);
+});
+
+it("stops at the pass byte budget and resumes before any unattempted large row", async () => {
+  const state = await failedLeaders(40, true);
+  await state.service.resealRetainedContent();
+  expect(state.get).toHaveBeenCalledTimes(4);
+  expect(state.put).not.toHaveBeenCalled();
+  expect(
+    await state.provider.decryptJson(
+      state.progressValue()!,
+      "retained-content-progress:v1",
+    ),
+  ).toEqual({ version: 1, cursor: { kind: "calendarName", id: "0031" } });
+  await state.service.resealRetainedContent();
+  expect(state.get.mock.calls[4]?.[0]).toContain("afterId=0031");
+  expect(state.put).toHaveBeenCalledTimes(1);
+  expect(
+    state.batch.slice(0, 40).every((row) => row.encryptedContent === state.bad),
+  ).toBe(true);
 });

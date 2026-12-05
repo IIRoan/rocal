@@ -2732,6 +2732,10 @@ export interface components {
             /** Format: int64 */
             unclassified: number;
         };
+        RetainedContentCursor: {
+            id: string;
+            kind: components["schemas"]["RetainedContentKind"];
+        };
         /** @description Public ciphertext metadata, validated with the request; decrypted JSON remains opaque to the server. */
         RetainedContentEnvelope: {
             algorithm: components["schemas"]["RetainedContentAlgorithm"];
@@ -2746,6 +2750,7 @@ export interface components {
             accountKeyVersion: number;
             batch: components["schemas"]["RetainedContent"][];
             counts: components["schemas"]["RetainedContentCount"][];
+            nextCursor: components["schemas"]["RetainedContentCursor"] | null;
             unmeasured: string[];
         };
         /**
@@ -3756,7 +3761,10 @@ export interface operations {
     };
     getRetainedContent: {
         parameters: {
-            query?: never;
+            query?: {
+                afterKind?: components["schemas"]["RetainedContentKind"];
+                afterId?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
