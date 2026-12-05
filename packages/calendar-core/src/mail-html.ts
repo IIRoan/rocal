@@ -317,7 +317,11 @@ function processEmailHtmlInternal(
     processed = processed.replace(DARK_MEDIA_BLOCK_PATTERN, "");
   }
 
-  processed = processed.replace(STYLE_BLOCK_PATTERN, (block) => resolveSchemeQueries(block, isDark));
+  let unresolved: string;
+  do {
+    unresolved = processed;
+    processed = unresolved.replace(STYLE_BLOCK_PATTERN, (block) => resolveSchemeQueries(block, isDark));
+  } while (processed !== unresolved);
 
   // Always last: nothing after this point may reintroduce untrusted markup.
   return sanitizeUntrustedEmailHtml(processed, { profile: "reader" });
