@@ -115,8 +115,6 @@ export function HtmlEmailView({
   style,
   onLinkPress,
 }: HtmlEmailViewProps) {
-  const [webViewHeight, setWebViewHeight] = useState(400);
-  const [isLoaded, setIsLoaded] = useState(false);
   const styles = createStyles(theme);
 
   const canvasColor = theme.colors.background;
@@ -144,6 +142,20 @@ export function HtmlEmailView({
     flush: true,
   });
 
+  return <HtmlEmailDocument key={document} document={document} theme={theme} style={style} onLinkPress={onLinkPress} />;
+}
+
+function HtmlEmailDocument({ document, theme, style, onLinkPress }: {
+  document: string;
+  theme: ThemeTokens;
+  style?: ViewStyle;
+  onLinkPress: MailLinkPress;
+}) {
+  const [webViewHeight, setWebViewHeight] = useState(400);
+  const [isLoaded, setIsLoaded] = useState(false);
+  const styles = createStyles(theme);
+  if (!WebView) return null;
+
   const onMessage = (event: WebViewMessageEvent) => {
     const msg = event.nativeEvent.data;
     if (msg.startsWith("h:")) {
@@ -166,7 +178,7 @@ export function HtmlEmailView({
   const bg = theme.colors.background;
 
   return (
-    <View style={[{ height: webViewHeight }, style]}>
+    <View testID={isLoaded ? "mail-html-body-ready" : "mail-html-body-loading"} style={[{ height: webViewHeight }, style]}>
       <WebView
         testID="mail-html-body"
         // data: is listed only so it reaches onShouldStartLoadWithRequest and is refused there; mailto/tel so the library never hands them to Linking.
@@ -174,7 +186,11 @@ export function HtmlEmailView({
         source={{ html: document }}
         injectedJavaScript={FIT_AND_REPORT_SCRIPT}
         onMessage={onMessage}
+        onLoadStart={() => setIsLoaded(false)}
         onLoad={() => setIsLoaded(true)}
+        onError={() => setIsLoaded(false)}
+        onContentProcessDidTerminate={() => setIsLoaded(false)}
+        onRenderProcessGone={() => setIsLoaded(false)}
         onShouldStartLoadWithRequest={onShouldStartLoadWithRequest}
         scrollEnabled={false}
         overScrollMode="never"
