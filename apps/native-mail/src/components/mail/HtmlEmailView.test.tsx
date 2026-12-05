@@ -44,6 +44,7 @@ jest.mock("react-native-webview", () => ({
 
 const REMOTE_IMAGE_URL = "https://cdn.example.com/banner.png";
 const EMAIL_HTML = `<p>Hello</p><img src="${REMOTE_IMAGE_URL}" width="600" height="200" alt="Banner">`;
+const LIGHT_READER_PROPS = { isDark: false, appIsDark: false, theme: nativeMailLightTheme };
 
 describe("HtmlEmailView", () => {
   let container: HTMLDivElement;
@@ -71,7 +72,7 @@ describe("HtmlEmailView", () => {
 
   it("reports readiness only after the current message's native document loads", () => {
     const renderMessage = (id: string) => act(() => root.render(
-      <HtmlEmailView key={id} html={`<p>${id}</p>`} isDark={false} theme={nativeMailLightTheme} onLinkPress={onLinkPress} />,
+      <HtmlEmailView key={id} html={`<p>${id}</p>`} {...LIGHT_READER_PROPS} onLinkPress={onLinkPress} />,
     ));
     const currentWebView = () => {
       if (!mockWebViewProps) throw new Error("WebView not rendered");
@@ -102,7 +103,7 @@ describe("HtmlEmailView", () => {
 
   it("resets readiness for a changed document and never completes on load errors", () => {
     const renderDocument = (html: string) => act(() => root.render(
-      <HtmlEmailView html={html} isDark={false} theme={nativeMailLightTheme} onLinkPress={onLinkPress} />,
+      <HtmlEmailView html={html} {...LIGHT_READER_PROPS} onLinkPress={onLinkPress} />,
     ));
     const currentWebView = () => {
       if (!mockWebViewProps) throw new Error("WebView not rendered");

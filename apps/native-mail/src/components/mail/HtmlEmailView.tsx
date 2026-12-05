@@ -142,11 +142,12 @@ export function HtmlEmailView({
     flush: true,
   });
 
-  return <HtmlEmailDocument key={document} document={document} theme={theme} style={style} onLinkPress={onLinkPress} />;
+  return <HtmlEmailDocument key={document} document={document} canvasColor={canvasColor} theme={theme} style={style} onLinkPress={onLinkPress} />;
 }
 
-function HtmlEmailDocument({ document, theme, style, onLinkPress }: {
+function HtmlEmailDocument({ document, canvasColor, theme, style, onLinkPress }: {
   document: string;
+  canvasColor: string;
   theme: ThemeTokens;
   style?: ViewStyle;
   onLinkPress: MailLinkPress;
@@ -175,8 +176,6 @@ function HtmlEmailDocument({ document, theme, style, onLinkPress }: {
     return false;
   };
 
-  const bg = theme.colors.background;
-
   return (
     <View testID={isLoaded ? "mail-html-body-ready" : "mail-html-body-loading"} style={[{ height: webViewHeight }, style]}>
       <WebView
@@ -203,8 +202,8 @@ function HtmlEmailDocument({ document, theme, style, onLinkPress }: {
         setBuiltInZoomControls={false}
         setDisplayZoomControls={false}
         scalesPageToFit={false}
-        style={[StyleSheet.absoluteFill, { backgroundColor: bg }]}
-        backgroundColor={bg}
+        style={[StyleSheet.absoluteFill, { backgroundColor: canvasColor }]}
+        backgroundColor={canvasColor}
         {...(Platform.OS === "ios"
           ? {
               // Avoid WKWebView competing for the pinch recognizer.
@@ -217,7 +216,7 @@ function HtmlEmailDocument({ document, theme, style, onLinkPress }: {
           style={[
             StyleSheet.absoluteFill,
             styles.loader,
-            { backgroundColor: bg },
+            { backgroundColor: canvasColor },
           ]}
         >
           <ActivityIndicator color={theme.colors.primaryBase} />
