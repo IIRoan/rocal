@@ -8,7 +8,7 @@ Choose one native issue type: **Bug**, **Feature**, **Improvement**, **Task** or
 
 Use the native **Priority** field for High, Normal or Low and **Stage** for Ready, In progress or Blocked. Record blocking conditions in the issue and link dependencies. Do not duplicate these fields with labels. GitHub's open/closed state records completion.
 
-Milestones track a concrete release version or bounded follow-up outcome. Leave unscheduled work without a milestone and do not add a due date without a commitment. The initial milestones cover the current `1.0.8` rollout and post-migration cleanup. Cleanup starts only when everyone has migrated and the remaining recovery/client gates are verified.
+Milestones track a concrete release version or bounded follow-up outcome. Leave unscheduled work without a milestone and do not add a due date without a commitment. Solace is pre-release with no real users: follow the pre-release policy in [AGENTS.md](AGENTS.md), which permits breaking old clients and removing superseded formats without a compatibility rollout.
 
 ## Pull requests
 
@@ -24,4 +24,4 @@ Generated release notes group merged PRs by these labels through [`.github/relea
 
 The tracker is public. Never put real account identities, email addresses, user content, passwords, recovery keys, cookies or tokens in issues, pull requests, commits, screenshots or logs. Use invented examples on reserved domains and bounded, redacted diagnostics. Report vulnerabilities privately through [SECURITY.md](SECURITY.md); public security work is for agreed hardening or already disclosed fixes.
 
-Keep historical decryption support while retained content or backups need it. Finishing account migration permits retiring migration scaffolding only after its release and recovery gates are met.
+Retain decryption support for development data or backups that remain in use. Old releases do not need ongoing compatibility; document breaking changes and any required development migration or explicitly authorized reset.

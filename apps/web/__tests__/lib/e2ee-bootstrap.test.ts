@@ -321,7 +321,7 @@ describe("e2ee bootstrap guards", () => {
     mockDecryptJsonPayload.mockResolvedValue(true);
   });
 
-  it("keeps the legacy key usable when the API does not yet expose migration", async () => {
+  it("refuses an older API instead of activating a legacy writer", async () => {
     mockGetStoredE2eeDevice.mockResolvedValue(null);
     mockPeekPendingAuthPassword.mockReturnValue("existing-password");
     mockGetBootstrap.mockResolvedValue({
@@ -332,15 +332,12 @@ describe("e2ee bootstrap guards", () => {
       .mocked(e2eeApiService.migrateAccountKeys)
       .mockRejectedValueOnce({ statusCode: 404 });
     const result = await ensureE2eeBootstrap("user-1");
-    expect(result.activated).toBe(true);
-    expect(result.bootstrap?.passwordEnvelope?.keyVersion).toBe(1);
-    expect(mockPutStoredE2eeDevice).toHaveBeenCalledWith(
-      expect.objectContaining({ keyVersion: 1 }),
-    );
+    expect(result.activated).toBe(false);
+    expect(mockPutStoredE2eeDevice).not.toHaveBeenCalled();
   });
 
   it.each([false, true])(
-    "only continues after a migration failure if the legacy envelope is unchanged: changed=%s",
+    "does not activate a legacy writer after a migration failure: changed=%s",
     async (changed) => {
       mockGetStoredE2eeDevice.mockResolvedValue(null);
       mockPeekPendingAuthPassword.mockReturnValue("existing-password");
@@ -358,8 +355,8 @@ describe("e2ee bootstrap guards", () => {
         .mocked(e2eeApiService.migrateAccountKeys)
         .mockRejectedValueOnce({ statusCode: 503 });
       const result = await ensureE2eeBootstrap("user-1");
-      expect(result.activated).toBe(!changed);
-      expect(mockPutStoredE2eeDevice).toHaveBeenCalledTimes(changed ? 0 : 1);
+      expect(result.activated).toBe(false);
+      expect(mockPutStoredE2eeDevice).not.toHaveBeenCalled();
       expect(mockGetBootstrap).toHaveBeenLastCalledWith({
         isCurrent: expect.any(Function),
       });
@@ -528,11 +525,13 @@ describe("e2ee bootstrap guards", () => {
     const spaced = "  spaced sign-in password  ";
     mockGetStoredE2eeDevice.mockResolvedValue(null);
     mockPeekPendingAuthPassword.mockReturnValue(spaced);
-    mockUnwrapPasswordEnvelope.mockImplementation(async (password, envelope) => {
-      if (password !== (envelope.keyVersion === 1 ? spaced.trim() : spaced))
-        throw new Error("wrong password");
-      return { accountKey: {} as CryptoKey, blindIndexKey: {} as CryptoKey };
-    });
+    mockUnwrapPasswordEnvelope.mockImplementation(
+      async (password, envelope) => {
+        if (password !== (envelope.keyVersion === 1 ? spaced.trim() : spaced))
+          throw new Error("wrong password");
+        return { accountKey: {} as CryptoKey, blindIndexKey: {} as CryptoKey };
+      },
+    );
     mockGetBootstrap.mockResolvedValue({
       ...createRemoteBootstrap("user-1"),
       devices: [],
@@ -796,17 +795,15 @@ describe("unlockWithSignInPassword", () => {
     mockIsWebCryptoAvailable.mockReturnValue(true);
     jest.mocked(generateDeviceWrappingKey).mockResolvedValue({} as CryptoKey);
     jest.mocked(migrateAccountKey).mockResolvedValue(current);
-    jest
-      .mocked(e2eeApiService.migrateAccountKeys)
-      .mockResolvedValue({
-        ...passwordEnvelope,
-        kdfAlgorithm: "Argon2id",
-        kdfSalt: "salt-2",
-        kdfIterations: 3,
-        kdfMemoryKiB: 65536,
-        kdfParallelism: 4,
-        keyVersion: 2,
-      });
+    jest.mocked(e2eeApiService.migrateAccountKeys).mockResolvedValue({
+      ...passwordEnvelope,
+      kdfAlgorithm: "Argon2id",
+      kdfSalt: "salt-2",
+      kdfIterations: 3,
+      kdfMemoryKiB: 65536,
+      kdfParallelism: 4,
+      keyVersion: 2,
+    });
     mockGetStoredE2eeDevice.mockResolvedValue(null);
     mockGetActiveE2eeSession.mockReturnValue(null);
     mockPeekPendingAuthPassword.mockReturnValue("correct horse battery staple");

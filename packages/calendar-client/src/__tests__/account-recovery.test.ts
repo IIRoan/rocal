@@ -37,24 +37,40 @@ function fakeServer() {
       return { exists: true };
     }),
   };
-  const fetchImpl = async (input: string | URL | Request, init?: RequestInit) => {
+  const fetchImpl = async (
+    input: string | URL | Request,
+    init?: RequestInit,
+  ) => {
     const body = String(init?.body);
     wire.push(body);
     const parsed = JSON.parse(body) as { recoveryAuthKey?: string };
     if (!kit || parsed.recoveryAuthKey !== kit.recoveryAuthKey) {
-      return new Response(JSON.stringify({ code: "INVALID_RECOVERY_KIT", message: "Email or recovery key is incorrect." }), { status: 401 });
+      return new Response(
+        JSON.stringify({
+          code: "INVALID_RECOVERY_KIT",
+          message: "Email or recovery key is incorrect.",
+        }),
+        { status: 401 },
+      );
     }
     const reply = String(input).endsWith("/recovery/start")
-      ? { wrappedAccountKey: kit.wrappedAccountKey, wrappedSearchKey: kit.wrappedSearchKey, keyVersion: 1 }
+      ? {
+          wrappedAccountKey: kit.wrappedAccountKey,
+          wrappedSearchKey: kit.wrappedSearchKey,
+          keyVersion: 1,
+        }
       : { status: true };
     return new Response(JSON.stringify(reply), { status: 200 });
   };
   const authFetch = createAuthKeyFetch(e2ee.deriveAuthKey, fetchImpl);
   const post = recoveryPost(async (path, options) => {
-    const response = await authFetch(`https://api.solace.test/api/auth${path}`, {
-      method: options.method,
-      body: JSON.stringify(options.body),
-    });
+    const response = await authFetch(
+      `https://api.solace.test/api/auth${path}`,
+      {
+        method: options.method,
+        body: JSON.stringify(options.body),
+      },
+    );
     const data: unknown = await response.json();
     return response.ok
       ? { data, error: null }
@@ -64,6 +80,44 @@ function fakeServer() {
 }
 
 describe("account recovery", () => {
+  it("always creates the current 256-bit recovery format without a deployment capability", async () => {
+    const server = fakeServer();
+    const recoveryKey = await createRecoveryKit({
+      api: server.api,
+      e2ee,
+      keys: await sessionKeys(),
+      email: EMAIL,
+      currentPassword: PASSWORD,
+    });
+    expect(await e2ee.parseRecoveryKey(recoveryKey)).toHaveLength(32);
+    expect(recoveryKey.startsWith("SR2-")).toBe(true);
+  });
+
+  it("does not upload a kit after its encryption session ends", async () => {
+    const server = fakeServer();
+    let active = true;
+    const module = {
+      ...e2ee,
+      deriveAuthKey: async (password: string, email: string) => {
+        const key = await e2ee.deriveAuthKey(password, email);
+        active = false;
+        return key;
+      },
+    };
+    await expect(
+      createRecoveryKit({
+        api: server.api,
+        e2ee: module,
+        keys: await sessionKeys(),
+        email: EMAIL,
+        currentPassword: PASSWORD,
+
+        isCurrent: () => active,
+      }),
+    ).rejects.toThrow("Encryption session changed");
+    expect(server.api.putRecoveryKit).not.toHaveBeenCalled();
+  });
+
   it("restores the same account key under the new password, sending only derived keys and envelopes", async () => {
     const server = fakeServer();
     const keys = await sessionKeys();
@@ -90,12 +144,19 @@ describe("account recovery", () => {
       removePasskeys: boolean;
       passwordEnvelope: Parameters<typeof e2ee.unwrapPasswordEnvelope>[1];
     };
-    expect(complete.newPassword).toBe(await e2ee.deriveAuthKey(NEW_PASSWORD, EMAIL));
-    expect(complete.recoveryAuthKey).toMatch(/^rk1:/);
+    expect(complete.newPassword).toBe(
+      await e2ee.deriveAuthKey(NEW_PASSWORD, EMAIL),
+    );
+    expect(complete.recoveryAuthKey).toMatch(/^rk2:/);
     expect(complete.removePasskeys).toBe(true);
-    const reopened = await e2ee.unwrapPasswordEnvelope(NEW_PASSWORD, complete.passwordEnvelope);
+    const reopened = await e2ee.unwrapPasswordEnvelope(
+      NEW_PASSWORD,
+      complete.passwordEnvelope,
+    );
     const sealed = await e2ee.encryptJsonPayload(keys.accountKey, "kept");
-    await expect(e2ee.decryptJsonPayload(reopened.accountKey, sealed)).resolves.toBe("kept");
+    await expect(
+      e2ee.decryptJsonPayload(reopened.accountKey, sealed),
+    ).resolves.toBe("kept");
 
     for (const body of server.wire) {
       expect(body).not.toContain(PASSWORD);
@@ -114,7 +175,14 @@ describe("account recovery", () => {
     const typo = `${recoveryKey.charAt(0) === "A" ? "B" : "A"}${recoveryKey.slice(1)}`;
 
     await expect(
-      recoverAccount({ post, e2ee, email: EMAIL, recoveryKey: typo, newPassword: NEW_PASSWORD, removePasskeys: false }),
+      recoverAccount({
+        post,
+        e2ee,
+        email: EMAIL,
+        recoveryKey: typo,
+        newPassword: NEW_PASSWORD,
+        removePasskeys: false,
+      }),
     ).rejects.toThrow(RECOVERY_KEY_TYPO_MESSAGE);
     expect(post).not.toHaveBeenCalled();
   });
@@ -124,7 +192,14 @@ describe("account recovery", () => {
     const recoveryKey = (await e2ee.generateRecoveryKey()).recoveryKey;
 
     await expect(
-      recoverAccount({ post: server.post, e2ee, email: EMAIL, recoveryKey, newPassword: NEW_PASSWORD, removePasskeys: false }),
+      recoverAccount({
+        post: server.post,
+        e2ee,
+        email: EMAIL,
+        recoveryKey,
+        newPassword: NEW_PASSWORD,
+        removePasskeys: false,
+      }),
     ).rejects.toThrow("Email or recovery key is incorrect.");
     expect(server.wire).toHaveLength(1);
   });

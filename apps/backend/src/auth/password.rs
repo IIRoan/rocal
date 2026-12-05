@@ -88,6 +88,23 @@ pub async fn verify(stored: &str, presented: &str, email: &str) -> Result<Verdic
     .await
 }
 
+/// Hashes a recovery proof directly, using the same salt, scrypt cost and resource bound as sign-in credentials.
+pub async fn hash_secret(secret: &str) -> Result<String, HashError> {
+    let secret = secret.to_owned();
+    run(move || hash_salted(&secret)).await?.ok_or(HashError)
+}
+
+/// A missing verifier still performs scrypt, so recovery does not reveal whether the account has a kit.
+pub async fn verify_secret(stored: Option<&str>, presented: &str) -> Result<bool, HashError> {
+    let exists = stored.is_some();
+    let stored = stored.map_or_else(
+        || format!("{}:{}", "0".repeat(32), "0".repeat(128)),
+        str::to_owned,
+    );
+    let presented = presented.to_owned();
+    run(move || matches(&stored, &presented) && exists).await
+}
+
 fn auth_key(presented: &str, email: &str) -> String {
     match Presented::of(presented) {
         Presented::AuthKey(key) => key.to_owned(),
@@ -111,9 +128,12 @@ fn derive_auth_key(password: &str, email: &str) -> String {
 }
 
 fn hash_auth_key(key: &str) -> Option<String> {
+    hash_salted(key).map(|hash| format!("{STORED_AUTH_KEY_PREFIX}{hash}"))
+}
+
+fn hash_salted(key: &str) -> Option<String> {
     let salt = hex::encode(rand::rng().random::<[u8; 16]>());
-    derive(key, &salt)
-        .map(|derived| format!("{STORED_AUTH_KEY_PREFIX}{salt}:{}", hex::encode(derived)))
+    derive(key, &salt).map(|derived| format!("{salt}:{}", hex::encode(derived)))
 }
 
 fn matches(stored: &str, input: &str) -> bool {
@@ -138,10 +158,21 @@ fn derive(input: &str, salt: &str) -> Option<[u8; 64]> {
 }
 
 async fn run<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, HashError> {
-    let _permit = HASHING.acquire().await.map_err(|_| HashError)?;
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(|_| HashError)
+    run_bounded(&HASHING, work).await
+}
+
+async fn run_bounded<T: Send + 'static>(
+    hashing: &'static Semaphore,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, HashError> {
+    let permit = hashing.acquire().await.map_err(|_| HashError)?;
+    tokio::task::spawn_blocking(move || {
+        // A cancelled request must keep its slot until the blocking hash actually finishes.
+        let _permit = permit;
+        work()
+    })
+    .await
+    .map_err(|_| HashError)
 }
 
 #[cfg(test)]
@@ -253,5 +284,38 @@ mod tests {
             Presented::of(&key.replace("solace-ak1:", "solace-ak2:")),
             Presented::Raw(_)
         ));
+    }
+
+    #[tokio::test]
+    async fn secret_verifiers_use_fresh_salts_and_reject_wrong_or_missing_credentials() {
+        let proof = format!("rk2:{}", "A".repeat(43));
+        let first = hash_secret(&proof).await.unwrap();
+        let second = hash_secret(&proof).await.unwrap();
+        assert_ne!(first, second);
+        assert!(verify_secret(Some(&first), &proof).await.unwrap());
+        assert!(verify_secret(Some(&second), &proof).await.unwrap());
+        assert!(!verify_secret(Some(&first), "wrong").await.unwrap());
+        assert!(!verify_secret(None, &proof).await.unwrap());
+        assert!(!verify_secret(Some("malformed"), &proof).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_request_keeps_its_slot_until_the_hash_finishes() {
+        static SLOTS: Semaphore = Semaphore::const_new(1);
+        let (started, wait_for_start) = tokio::sync::oneshot::channel();
+        let (release, wait_for_release) = std::sync::mpsc::channel();
+        let task = tokio::spawn(run_bounded(&SLOTS, move || {
+            let _ = started.send(());
+            wait_for_release.recv_timeout(std::time::Duration::from_secs(30))
+        }));
+        wait_for_start.await.unwrap();
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        let held = SLOTS.available_permits() == 0;
+        release.send(()).unwrap();
+        assert!(
+            held,
+            "cancelling the request must not release a running hash's slot"
+        );
     }
 }

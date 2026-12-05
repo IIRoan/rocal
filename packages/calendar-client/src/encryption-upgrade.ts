@@ -67,7 +67,9 @@ async function sealSubscriptionUrls(
   );
   await inBatches(ids, async (id) => {
     const subscription = subscriptions.get(id);
-    const url = subscription?.encryptedUrl ? undefined : subscription?.url.trim();
+    const url = subscription?.encryptedUrl
+      ? undefined
+      : subscription?.url.trim();
     if (!url) return false;
     await api.updateSubscription(id, { url });
     return true;
@@ -97,11 +99,12 @@ export async function upgradeStoredEncryption(
   if (report.readableInvitations > 0) {
     await sealReadableInvitations(api).catch(() => undefined);
   }
-  // A re-seal binds the content to its id and moves readable colour and category inside, so each event needs one.
+  // A re-seal also moves retired-key content to the independent current key, so each event needs only one.
   const resealed = [
     ...new Set([
       ...report.eventsWithReadableAttributes,
       ...report.eventsWithUnboundContent,
+      ...(report.eventsWithRetiredAccountKey ?? []),
     ]),
   ];
   await inBatches(resealed, (id) => api.resealEventAttributes(id));

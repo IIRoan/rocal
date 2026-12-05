@@ -8,7 +8,6 @@ export {
   lockWithoutDeviceKeys,
   accountKeyRingCovers,
   AccountKeyRecoveryError,
-  isUnchangedLegacyEnvelope,
   resolveDeviceEnvelopeSalt,
   shouldUpgradePasswordEnvelope,
   unwrapSignInPasswordEnvelope,

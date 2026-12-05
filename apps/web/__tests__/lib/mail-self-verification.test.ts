@@ -7,7 +7,10 @@ import {
   jest,
 } from "@jest/globals";
 import * as openpgp from "openpgp";
-import { getMailDraftSizeError, MAX_MAIL_DISPLAY_CHARACTERS } from "@workspace/calendar-core/mail-mime-limits";
+import {
+  getMailDraftSizeError,
+  MAX_MAIL_DISPLAY_CHARACTERS,
+} from "@workspace/calendar-core/mail-mime-limits";
 import { MailCryptoWorkerClient } from "@/lib/mail/worker-client-core";
 import { StalwartJmapClient } from "@/lib/mail/jmap-client";
 import type {
@@ -58,7 +61,10 @@ jest.mock("@/lib/mail/worker-client", () => ({
 
 import { decryptMessageForCompose } from "@/lib/mail/decrypt-message-for-compose";
 import { createMailSealer } from "@/lib/mail/mail-app-helpers";
-import { signOutgoingMailContent, type MailSealer } from "@workspace/calendar-core";
+import {
+  signOutgoingMailContent,
+  type MailSealer,
+} from "@workspace/calendar-core";
 import { signMailDetached } from "@workspace/calendar-core/mail-pgp-signature";
 
 const fixtures = loadStalwart110MailFixtures();
@@ -165,11 +171,9 @@ beforeAll(async () => {
 beforeEach(async () => {
   owners.clear();
   jest.mocked(openpgp.readKey).mockImplementation(actualPgp.readKey);
-  mockLookup
-    .mockReset()
-    .mockResolvedValue({
-      publicKeyArmored: fixtures.keyFor("unrelated").publicKeyArmored,
-    });
+  mockLookup.mockReset().mockResolvedValue({
+    publicKeyArmored: fixtures.keyFor("unrelated").publicKeyArmored,
+  });
   jest
     .spyOn(client, "getBlobAsText")
     .mockResolvedValue(fixtures.readCiphertext(record));
@@ -327,34 +331,77 @@ it("refuses to establish local verification identity from mismatched public and 
 
 it("derives continuity fingerprints in the actual worker and refuses private directory keys", async () => {
   const key = fixtures.keyFor("sender");
-  const inspected = await mockClient.inspectPublicKey({ armoredKey: key.publicKeyArmored, forEncryption: true });
+  const inspected = await mockClient.inspectPublicKey({
+    armoredKey: key.publicKeyArmored,
+    forEncryption: true,
+  });
   expect(inspected.fingerprint).toBe(key.fingerprint.toUpperCase());
-  await expect(mockClient.inspectPublicKey({ armoredKey: key.privateKeyArmored, forEncryption: true })).rejects.toThrow("Invalid public mail key");
+  await expect(
+    mockClient.inspectPublicKey({
+      armoredKey: key.privateKeyArmored,
+      forEncryption: true,
+    }),
+  ).rejects.toThrow("Invalid public mail key");
 });
 
 it("merges a new signed subkey under the same primary fingerprint and retains known subkeys", async () => {
   const source = fixtures.keyFor("sender");
-  const privateKey = await actualPgp.readPrivateKey({ armoredKey: source.privateKeyArmored });
-  const updated = await privateKey.addSubkey({ type: "ecc", curve: "curve25519Legacy", sign: false });
-  const refreshed = await mockClient.inspectPublicKey({ armoredKey: updated.toPublic().armor(), knownArmoredKey: source.publicKeyArmored, forEncryption: true });
+  const privateKey = await actualPgp.readPrivateKey({
+    armoredKey: source.privateKeyArmored,
+  });
+  const updated = await privateKey.addSubkey({
+    type: "ecc",
+    curve: "curve25519Legacy",
+    sign: false,
+  });
+  const refreshed = await mockClient.inspectPublicKey({
+    armoredKey: updated.toPublic().armor(),
+    knownArmoredKey: source.publicKeyArmored,
+    forEncryption: true,
+  });
   expect(refreshed.fingerprint).toBe(source.fingerprint.toUpperCase());
-  const merged = await actualPgp.readKey({ armoredKey: refreshed.publicKeyArmored });
+  const merged = await actualPgp.readKey({
+    armoredKey: refreshed.publicKeyArmored,
+  });
   expect(merged.getSubkeys()).toHaveLength(privateKey.getSubkeys().length + 1);
-  const retained = await mockClient.inspectPublicKey({ armoredKey: source.publicKeyArmored, knownArmoredKey: refreshed.publicKeyArmored, forEncryption: true });
-  expect((await actualPgp.readKey({ armoredKey: retained.publicKeyArmored })).getSubkeys()).toHaveLength(merged.getSubkeys().length);
+  const retained = await mockClient.inspectPublicKey({
+    armoredKey: source.publicKeyArmored,
+    knownArmoredKey: refreshed.publicKeyArmored,
+    forEncryption: true,
+  });
+  expect(
+    (
+      await actualPgp.readKey({ armoredKey: retained.publicKeyArmored })
+    ).getSubkeys(),
+  ).toHaveLength(merged.getSubkeys().length);
 });
 
 it("cannot erase a known revocation by refreshing the same primary from a stripped directory key", async () => {
   const key = fixtures.keyFor("sender");
-  const revoked = await (await actualPgp.readPrivateKey({ armoredKey: key.privateKeyArmored })).revoke();
-  await expect(mockClient.inspectPublicKey({ armoredKey: key.publicKeyArmored, knownArmoredKey: revoked.toPublic().armor(), forEncryption: true })).rejects.toThrow();
+  const revoked = await (
+    await actualPgp.readPrivateKey({ armoredKey: key.privateKeyArmored })
+  ).revoke();
+  await expect(
+    mockClient.inspectPublicKey({
+      armoredKey: key.publicKeyArmored,
+      knownArmoredKey: revoked.toPublic().armor(),
+      forEncryption: true,
+    }),
+  ).rejects.toThrow();
 });
 
 it("opens an HTML-only image draft without returning raw MIME as its editable text", async () => {
-  const html = '<p>Screenshot</p><img src="data:image/png;base64,' + "A".repeat(1_400_000) + '">';
+  const html =
+    '<p>Screenshot</p><img src="data:image/png;base64,' +
+    "A".repeat(1_400_000) +
+    '">';
   const armoredMessage = await actualPgp.encrypt({
-    message: await actualPgp.createMessage({ text: "Content-Type: text/html\r\n\r\n" + html }),
-    encryptionKeys: await actualPgp.readKey({ armoredKey: fixtures.keyFor("sender").publicKeyArmored }),
+    message: await actualPgp.createMessage({
+      text: "Content-Type: text/html\r\n\r\n" + html,
+    }),
+    encryptionKeys: await actualPgp.readKey({
+      armoredKey: fixtures.keyFor("sender").publicKeyArmored,
+    }),
     format: "armored",
   });
   jest.mocked(client.getBlobAsText).mockResolvedValue(armoredMessage);
@@ -371,20 +418,34 @@ it("reports a draft clipped at the read limit so it is refused before the editor
         "Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n" +
         ("abc=20".repeat(12) + "=\r\n").repeat(30_000),
     }),
-    encryptionKeys: await actualPgp.readKey({ armoredKey: fixtures.keyFor("sender").publicKeyArmored }),
+    encryptionKeys: await actualPgp.readKey({
+      armoredKey: fixtures.keyFor("sender").publicKeyArmored,
+    }),
     format: "armored",
   });
   jest.mocked(client.getBlobAsText).mockResolvedValue(armoredMessage);
   const result = await decrypt();
   expect(result.truncated).toBe(true);
   expect(result.text?.length).toBeLessThanOrEqual(MAX_MAIL_DISPLAY_CHARACTERS);
-  expect(getMailDraftSizeError({ text: result.text, html: result.html })).toBeNull();
-  expect(getMailDraftSizeError({ text: result.text, html: result.html, truncated: result.truncated })).toContain("saved draft has not been changed");
+  expect(
+    getMailDraftSizeError({ text: result.text, html: result.html }),
+  ).toBeNull();
+  expect(
+    getMailDraftSizeError({
+      text: result.text,
+      html: result.html,
+      truncated: result.truncated,
+    }),
+  ).toContain("saved draft has not been changed");
 });
 
 it("identifies a non-limit MIME parse fallback so draft editing can refuse it", async () => {
   const mime = await import("@workspace/calendar-core/mail-mime-parser");
-  const parse = jest.spyOn(mime, "parseDecryptedMailContent").mockImplementationOnce(() => { throw new Error("MIME parse failed"); });
+  const parse = jest
+    .spyOn(mime, "parseDecryptedMailContent")
+    .mockImplementationOnce(() => {
+      throw new Error("MIME parse failed");
+    });
   try {
     const result = await decrypt();
     expect(result.rawMimeFallback).toBe(true);
@@ -398,26 +459,57 @@ it("identifies a non-limit MIME parse fallback so draft editing can refuse it", 
 async function sealAtRest(plaintext: string) {
   const armoredMessage = await actualPgp.encrypt({
     message: await actualPgp.createMessage({ text: plaintext }),
-    encryptionKeys: await actualPgp.readKey({ armoredKey: fixtures.keyFor("sender").publicKeyArmored }),
+    encryptionKeys: await actualPgp.readKey({
+      armoredKey: fixtures.keyFor("sender").publicKeyArmored,
+    }),
     format: "armored",
   });
   jest.mocked(client.getBlobAsText).mockResolvedValue(armoredMessage);
 }
 
+it("refuses new signatures from a superseded app key", async () => {
+  await expect(
+    mockClient.signDetached({ data: "Synthetic old writer" }),
+  ).rejects.toThrow("Upgrade your mail encryption");
+});
+
 it("signs outside mail with the worker's vault key and verifies it against the sender's own key", async () => {
   const key = fixtures.keyFor("sender");
+  const generated = await mockClient.generateKeyPair({
+    name: "Synthetic Sender",
+    email: key.email,
+    privateKeyPassphrase: "SYNTHETIC",
+  });
+  const previous = await actualPgp.encryptKey({
+    privateKey: await actualPgp.readPrivateKey({
+      armoredKey: key.privateKeyArmored,
+    }),
+    passphrase: "SYNTHETIC",
+  });
+  await mockClient.loadVault({
+    publicKeyArmored: generated.publicKeyArmored,
+    privateKeyArmored: generated.privateKeyArmored,
+    privateKeyPassphrase: "SYNTHETIC",
+    previousPrivateKeysArmored: [previous.armor()],
+    ownAddresses: [key.email],
+  });
   const sealer = createMailSealer({
     client,
     session,
     unlockedVault: {
       userId: "synthetic-user",
       email: key.email,
-      publicKeyArmored: key.publicKeyArmored,
-      publicKeyFingerprint: key.fingerprint,
-      encryptedPrivateKeyArmored: key.privateKeyArmored,
+      publicKeyArmored: generated.publicKeyArmored,
+      publicKeyFingerprint: generated.fingerprint,
+      encryptedPrivateKeyArmored: generated.privateKeyArmored,
       kdf: "argon2id",
-      kdfParams: { saltB64: "SYNTHETIC", memoryKiB: 8192, iterations: 1, parallelism: 1 },
-      vaultVersion: 1,
+      kdfParams: {
+        saltB64: "SYNTHETIC",
+        memoryKiB: 8192,
+        iterations: 1,
+        parallelism: 1,
+      },
+      vaultVersion: 3,
       createdAt: "2026-11-10T00:00:00.000Z",
     },
   });
@@ -426,8 +518,15 @@ it("signs outside mail with the worker's vault key and verifies it against the s
   const result = await decrypt();
   expect(result.signatureVerificationState).toBe("verified");
   expect(result.text).toBe("Signed body");
-  expect(result.attachments?.map((attachment) => attachment.type)).toEqual(["application/pgp-keys"]);
-  await sealAtRest(entity.replace("Content-Type: text/plain; charset=utf-8", "Content-Type: text/plain; charset=us-ascii"));
+  expect(result.attachments?.map((attachment) => attachment.type)).toEqual([
+    "application/pgp-keys",
+  ]);
+  await sealAtRest(
+    entity.replace(
+      "Content-Type: text/plain; charset=utf-8",
+      "Content-Type: text/plain; charset=us-ascii",
+    ),
+  );
   expect((await decrypt()).signatureVerificationState).toBe("failed");
 });
 
@@ -442,14 +541,23 @@ it("treats a key attached by an outside sender as unconfirmed, and only for the 
     selfPublicKeyArmored: outside.publicKey.armor(),
     isCurrent: () => true,
     encrypt: async () => ({ armoredMessage: "" }),
-    sign: (input) => signMailDetached(input, { signingKey: outside.privateKey, isCurrent: () => true }, actualPgp),
+    sign: (input) =>
+      signMailDetached(
+        input,
+        { signingKey: outside.privateKey, isCurrent: () => true },
+        actualPgp,
+      ),
     upload: async () => ({ blobId: "unused", size: 0 }),
   };
-  await sealAtRest(await signOutgoingMailContent({ text: "From outside" }, sealer));
+  await sealAtRest(
+    await signOutgoingMailContent({ text: "From outside" }, sealer),
+  );
   const attached = await decrypt("carol@outside.test");
   expect(attached.signatureVerificationState).toBe("attached_key");
   expect(attached.text).toBe("From outside");
-  expect((await decrypt("dave@outside.test")).signatureVerificationState).toBe("unverified");
+  expect((await decrypt("dave@outside.test")).signatureVerificationState).toBe(
+    "unverified",
+  );
   expect(mockLookup).not.toHaveBeenCalled();
 });
 

@@ -1,15 +1,19 @@
 import type { CryptoProvider } from "./crypto-provider";
 import { base64UrlToArrayBuffer, bytesToBase64Url } from "./e2ee-module";
 import { hkdfSha256 } from "./hkdf";
+import {
+  AES_GCM_ALGORITHM,
+  CRYPTO_POLICY,
+} from "@workspace/calendar-core/crypto-policy";
 
 /** Wire format "v1.<iv>.<ct+tag>" (unpadded base64url) and HKDF derivation are mirrored in the Swift NSE. */
 
-export const NOTIFICATION_KEY_INFO = "solace/notification-key/v1";
-const NOTIFICATION_TITLE_PREFIX = "v1";
+export const NOTIFICATION_KEY_INFO = CRYPTO_POLICY.notification.keyInfo;
+const NOTIFICATION_TITLE_PREFIX = CRYPTO_POLICY.notification.wireVersion;
 export const MAX_NOTIFICATION_TITLE_LENGTH = 200;
 
-const GCM_IV_BYTES = 12;
-const GCM_TAG_BYTES = 16;
+const GCM_IV_BYTES = CRYPTO_POLICY.aesGcm.ivBytes;
+const GCM_TAG_BYTES = CRYPTO_POLICY.aesGcm.tagBits / 8;
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
@@ -47,13 +51,10 @@ export async function importNotificationKey(
   crypto: CryptoProvider,
   keyBytes: Uint8Array<ArrayBuffer>,
 ): Promise<CryptoKey> {
-  return crypto.subtle.importKey(
-    "raw",
-    keyBytes,
-    { name: "AES-GCM", length: 256 },
-    false,
-    ["encrypt", "decrypt"],
-  );
+  return crypto.subtle.importKey("raw", keyBytes, AES_GCM_ALGORITHM, false, [
+    "encrypt",
+    "decrypt",
+  ]);
 }
 
 async function seal(
@@ -113,7 +114,12 @@ export async function encryptNotificationTitle(
   if (!normalized) {
     return null;
   }
-  return seal(crypto, notificationKey, notificationTitleAad(eventId), normalized);
+  return seal(
+    crypto,
+    notificationKey,
+    notificationTitleAad(eventId),
+    normalized,
+  );
 }
 
 export async function decryptNotificationTitle(
@@ -133,7 +139,12 @@ export async function encryptNotificationLead(
   minutesBefore: number,
 ): Promise<string> {
   const minutes = Math.max(0, Math.trunc(minutesBefore));
-  return seal(crypto, notificationKey, notificationLeadAad(eventId), String(minutes));
+  return seal(
+    crypto,
+    notificationKey,
+    notificationLeadAad(eventId),
+    String(minutes),
+  );
 }
 
 export async function decryptNotificationLead(

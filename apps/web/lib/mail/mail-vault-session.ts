@@ -2,6 +2,7 @@ import { getAccountKeyVersion } from "@workspace/e2ee";
 import {
   assertMailVaultGeneration,
   MAIL_PQ_VAULT_VERSION,
+  MAIL_PQ_SIGNED_VAULT_VERSION,
   mailKeyRotationStep,
   resumeMailKeyRotation,
   rotateMailVaultKey,
@@ -122,7 +123,7 @@ export async function openNewerUpgradedVault(
   const isCurrent = () => getActiveE2eeSession() === session;
   // The request cookie and sealing key belong to the active account, so a mailbox of another account must not reload through them.
   if (
-    stored.vaultVersion >= MAIL_PQ_VAULT_VERSION ||
+    stored.vaultVersion >= MAIL_PQ_SIGNED_VAULT_VERSION ||
     session?.userId !== ownerUserId ||
     getAccountKeyVersion(session.accountKey) < 2
   )
@@ -130,7 +131,7 @@ export async function openNewerUpgradedVault(
   const latest = await mailDemoApiService.getAccountVaultBackup();
   if (
     !isCurrent() ||
-    latest.vaultVersion < MAIL_PQ_VAULT_VERSION ||
+    latest.vaultVersion <= stored.vaultVersion ||
     latest.encryptedVaultB64 === stored.encryptedVaultB64
   )
     return null;
@@ -158,14 +159,15 @@ export async function upgradeMailVault(input: {
     throw new Error("Mail encryption session changed.");
   const accountKeyVersion = getAccountKeyVersion(session.accountKey);
   const { vault } = input.opened;
+  const targetVaultVersion = MAIL_PQ_SIGNED_VAULT_VERSION;
   const step = mailKeyRotationStep({
     vault,
     directoryFingerprint: input.directoryFingerprint,
     accountKeyVersion,
     canGenerate:
       accountKeyVersion >= 2 &&
-      vault.vaultVersion < MAIL_PQ_VAULT_VERSION &&
-      (await mailCryptoWorkerClient.supportsPostQuantumMailKeys()),
+      vault.vaultVersion < targetVaultVersion &&
+      (await mailCryptoWorkerClient.supportsPostQuantumMailSignatures()),
   });
   const submit = (
     request: Parameters<typeof mailDemoApiService.rotateMailKey>[0],
@@ -249,9 +251,14 @@ async function runMailKeyUpgrade(
   const migration = await calendarApiService.getEncryptionMigrationStatus({
     isCurrent,
   });
-  if (!isCurrent() || migration.accountKeyVersion < 2 || !migration.mailRequired)
+  if (
+    !isCurrent() ||
+    migration.accountKeyVersion < 2 ||
+    !migration.mailRequired
+  )
     return null;
-  if (migration.mailKeyVersion >= MAIL_PQ_VAULT_VERSION) {
+  const targetVaultVersion = MAIL_PQ_SIGNED_VAULT_VERSION;
+  if (migration.mailKeyVersion >= targetVaultVersion) {
     // Another device or an earlier attempt finished, so an inbox still on the old key rereads the stored vault.
     for (const listener of upgradeListeners) listener(null);
     return null;
@@ -277,13 +284,14 @@ async function runMailKeyUpgrade(
     isCurrent,
   });
   if (!isCurrent()) return null;
-  if (confirmed.mailKeyVersion < MAIL_PQ_VAULT_VERSION)
+  if (confirmed.mailKeyVersion < targetVaultVersion)
     throw new Error("The mail key activation is still pending.");
   return upgraded;
 }
 
 function scheduleUpgradeRetry(session: ActiveSession): void {
-  const attempt = upgradeRetry?.session === session ? upgradeRetry.attempt + 1 : 0;
+  const attempt =
+    upgradeRetry?.session === session ? upgradeRetry.attempt + 1 : 0;
   if (upgradeRetry) clearTimeout(upgradeRetry.timer);
   upgradeRetry = null;
   const delay = UPGRADE_RETRY_DELAYS_MS[attempt];

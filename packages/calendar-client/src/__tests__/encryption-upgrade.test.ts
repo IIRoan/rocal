@@ -1,6 +1,21 @@
 import { describe, expect, it, jest } from "@jest/globals";
-import type { CalendarEvent, UpdateSubscriptionRequest } from "@workspace/calendar-core";
-import { NoopE2eeProvider, withDecryptedEventContent } from "@workspace/e2ee";
+import { webcrypto } from "node:crypto";
+import type {
+  CalendarEvent,
+  CreateEventRequest,
+  UpdateEventRequest,
+  UpdateSubscriptionRequest,
+} from "@workspace/calendar-core";
+import { eventContentAad } from "@workspace/calendar-core/content-encryption";
+import {
+  NoopE2eeProvider,
+  withDecryptedEventContent,
+  createE2eeModule,
+  encryptEventContentRequest,
+  openEncryptedEvent,
+  parseEncryptedJsonPayload,
+  type CryptoProvider,
+} from "@workspace/e2ee";
 
 import { CalendarApiService } from "../calendar-api-service";
 import { upgradeStoredEncryption } from "../encryption-upgrade";
@@ -16,7 +31,10 @@ class SealingProvider extends NoopE2eeProvider {
       if (event.encryptionState === "encrypted") throw new Error("cannot open");
       return event;
     }
-    return withDecryptedEventContent(event, JSON.parse(content.slice("sealed:".length)));
+    return withDecryptedEventContent(
+      event,
+      JSON.parse(content.slice("sealed:".length)),
+    );
   }
   async attachEventEncryptionShadow<T>(request: T) {
     return { encryptedContent: `sealed:${JSON.stringify(request)}` } as never;
@@ -29,7 +47,11 @@ class SealingProvider extends NoopE2eeProvider {
   }
 }
 
-const event = (id: string, encryptedContent: string, color: string | null = null) => ({
+const event = (
+  id: string,
+  encryptedContent: string,
+  color: string | null = null,
+) => ({
   id,
   title: "",
   encryptedContent,
@@ -41,21 +63,110 @@ const event = (id: string, encryptedContent: string, color: string | null = null
   end: "2099-03-02T10:00:00.000Z",
 });
 
-function setup(events: Record<string, ReturnType<typeof event>>, reminders: { minutesBefore: number; isSent: boolean }[] = []) {
+function setup(
+  events: Record<string, ReturnType<typeof event>>,
+  reminders: { minutesBefore: number; isSent: boolean }[] = [],
+) {
   const client = new HttpClient({ baseURL: "https://api.test", retries: 0 });
   jest.spyOn(client, "get").mockImplementation(async (path: string) => {
     const id = decodeURIComponent(path.split("/").pop() ?? "");
     if (path.startsWith("/api/notifications/event/")) {
-      return { success: true, data: { eventId: id, count: reminders.length, notifications: reminders } } as never;
+      return {
+        success: true,
+        data: {
+          eventId: id,
+          count: reminders.length,
+          notifications: reminders,
+        },
+      } as never;
     }
     return events[id] as never;
   });
   const post = jest.spyOn(client, "post").mockResolvedValue({} as never);
-  const put = jest.spyOn(client, "put").mockResolvedValue({ updated: 1 } as never);
-  return { post, put, service: new CalendarApiService(client, new SealingProvider()) };
+  const put = jest
+    .spyOn(client, "put")
+    .mockResolvedValue({ updated: 1 } as never);
+  return {
+    post,
+    put,
+    service: new CalendarApiService(client, new SealingProvider()),
+  };
 }
 
 describe("resealEventAttributes", () => {
+  it("moves already bound historical content to the independent current key without changing the event", async () => {
+    // Node's WebCrypto implements the provider; only its DOM-shaped declarations differ.
+    const e2ee = createE2eeModule(webcrypto as unknown as CryptoProvider);
+    const retired = await e2ee.generateAccountKey();
+    const keys = {
+      accountKey: await e2ee.migrateAccountKey(retired),
+      blindIndexKey: await e2ee.generateBlindIndexKey(),
+    };
+    const id = "a".repeat(32);
+    const aad = eventContentAad(2, id);
+    const oldPayload = await e2ee.encryptJsonPayload(
+      retired,
+      {
+        title: "Synthetic historical event",
+        color: "green",
+        categoryId: null,
+        description: null,
+        location: null,
+      },
+      aad,
+    );
+    const original = JSON.stringify(oldPayload);
+    const stored = { ...event(id, original), encryptionKeyVersion: 2 };
+    class MigratedProvider extends NoopE2eeProvider {
+      async hasActiveSession() {
+        return true;
+      }
+      async hydrateEncryptedEvent(value: CalendarEvent) {
+        return openEncryptedEvent(e2ee, keys, value, false);
+      }
+      async attachEventEncryptionShadow<
+        T extends CreateEventRequest | UpdateEventRequest,
+      >(request: T, eventId: string) {
+        return encryptEventContentRequest(e2ee, keys, request, eventId);
+      }
+    }
+    const client = new HttpClient({
+      baseURL: "https://api.example.test",
+      retries: 0,
+    });
+    jest.spyOn(client, "get").mockResolvedValue(stored as never);
+    const post = jest.spyOn(client, "post").mockResolvedValue({} as never);
+    const service = new CalendarApiService(client, new MigratedProvider());
+    await expect(service.resealEventAttributes(id)).resolves.toBe(true);
+    const body = post.mock.calls[0]?.[1];
+    if (
+      !body ||
+      typeof body !== "object" ||
+      !("encryptedContent" in body) ||
+      typeof body.encryptedContent !== "string"
+    )
+      throw new Error("Missing encrypted replacement");
+    const currentPayload = parseEncryptedJsonPayload(body.encryptedContent);
+    if (!currentPayload) throw new Error("Invalid encrypted replacement");
+    expect(currentPayload.version).toBe(2);
+    expect(body).toMatchObject({
+      expectedEncryptedContent: original,
+      encryptionKeyVersion: 2,
+    });
+    expect(body).not.toHaveProperty("title");
+    expect(body).not.toHaveProperty("start");
+    expect(body).not.toHaveProperty("end");
+    await expect(
+      e2ee.decryptJsonPayload(keys.accountKey, currentPayload, aad),
+    ).resolves.toMatchObject({
+      title: "Synthetic historical event",
+      color: "green",
+    });
+    await expect(
+      e2ee.decryptJsonPayload(retired, { ...currentPayload, version: 1 }, aad),
+    ).rejects.toThrow();
+  });
+
   it("moves the readable colour into new ciphertext, over the ciphertext it read", async () => {
     const stored = `sealed:${JSON.stringify({ title: "Gym", description: "Legs" })}`;
     const { post, service } = setup({ a: event("a", stored, "green") });
@@ -102,6 +213,7 @@ describe("upgradeStoredEncryption", () => {
     eventsWithReadableAttributes?: string[];
     eventsWithUnsealedReminders?: string[];
     eventsWithUnboundContent?: string[];
+    eventsWithRetiredAccountKey?: string[];
     trashWithUnboundContent?: number;
     readableInvitations?: number;
     unsealedSettings?: boolean;
@@ -113,6 +225,7 @@ describe("upgradeStoredEncryption", () => {
         eventsWithReadableAttributes: [],
         eventsWithUnsealedReminders: [],
         eventsWithUnboundContent: [],
+        eventsWithRetiredAccountKey: [],
         trashWithUnboundContent: 0,
         readableInvitations: 0,
         unsealedSettings: false,
@@ -120,9 +233,15 @@ describe("upgradeStoredEncryption", () => {
         subscriptionsWithReadableUrls: [],
         ...report,
       })),
-      getUnboundSubscriptionUrls: jest.fn(async () => report.unboundSubscriptionUrls ?? []),
+      getUnboundSubscriptionUrls: jest.fn(
+        async () => report.unboundSubscriptionUrls ?? [],
+      ),
       ensureSealedUserSettings: jest.fn(async () => true),
-      getEventSearchCorpus: jest.fn(async () => ({ events: [], total: 0, nextOffset: null })),
+      getEventSearchCorpus: jest.fn(async () => ({
+        events: [],
+        total: 0,
+        nextOffset: null,
+      })),
       sealImportedInvitationIfNeeded: jest.fn(async (e: CalendarEvent) => e),
       resealEventAttributes: jest.fn(async (id: string) => {
         if (id === "broken") throw new Error("offline");
@@ -130,11 +249,27 @@ describe("upgradeStoredEncryption", () => {
       }),
       sealPendingReminders: jest.fn(async () => true),
       markEventContentBound: jest.fn(async () => undefined),
-      getSubscriptions: jest.fn(async () => [
-        { id: "s1", name: " Therapy practice ", nameRevision: "original-revision", url: " https://example.com/private.ics " },
-        { id: "s2", name: "", url: "sealed:s2", encryptedUrl: "sealed-url" },
-      ] as never),
-      updateSubscription: jest.fn(async (_id: string, _request: UpdateSubscriptionRequest) => ({}) as never),
+      getSubscriptions: jest.fn(
+        async () =>
+          [
+            {
+              id: "s1",
+              name: " Therapy practice ",
+              nameRevision: "original-revision",
+              url: " https://example.com/private.ics ",
+            },
+            {
+              id: "s2",
+              name: "",
+              url: "sealed:s2",
+              encryptedUrl: "sealed-url",
+            },
+          ] as never,
+      ),
+      updateSubscription: jest.fn(
+        async (_id: string, _request: UpdateSubscriptionRequest) =>
+          ({}) as never,
+      ),
     };
   }
 
@@ -151,6 +286,18 @@ describe("upgradeStoredEncryption", () => {
     expect(api.markEventContentBound).toHaveBeenCalledTimes(1);
   });
 
+  it("re-seals retired-key events once even when their content is already bound", async () => {
+    const api = fakeApi({
+      eventsWithRetiredAccountKey: ["historical", "overlap"],
+      eventsWithUnboundContent: ["overlap"],
+    });
+    await upgradeStoredEncryption(api);
+    expect(api.resealEventAttributes.mock.calls.map(([id]) => id)).toEqual([
+      "overlap",
+      "historical",
+    ]);
+  });
+
   it("binds unbound events once each, and marks the account only when none are left", async () => {
     const api = fakeApi({
       eventsWithReadableAttributes: ["a", "b"],
@@ -159,7 +306,11 @@ describe("upgradeStoredEncryption", () => {
 
     await upgradeStoredEncryption(api);
 
-    expect(api.resealEventAttributes.mock.calls.map(([id]) => id)).toEqual(["a", "b", "c"]);
+    expect(api.resealEventAttributes.mock.calls.map(([id]) => id)).toEqual([
+      "a",
+      "b",
+      "c",
+    ]);
     expect(api.markEventContentBound).not.toHaveBeenCalled();
   });
 
@@ -193,23 +344,34 @@ describe("upgradeStoredEncryption", () => {
   });
 
   it("seals readable feed names by renaming each feed to its own name", async () => {
-    const api = fakeApi({ subscriptionsWithReadableNames: ["s1", "s2", "gone"] });
+    const api = fakeApi({
+      subscriptionsWithReadableNames: ["s1", "s2", "gone"],
+    });
 
     await upgradeStoredEncryption(api);
 
     expect(api.getSubscriptions).toHaveBeenCalledTimes(1);
-    expect(api.updateSubscription.mock.calls).toEqual([["s1", {
-      name: "Therapy practice",
-      expectedNameRevision: "original-revision",
-    }]]);
+    expect(api.updateSubscription.mock.calls).toEqual([
+      [
+        "s1",
+        {
+          name: "Therapy practice",
+          expectedNameRevision: "original-revision",
+        },
+      ],
+    ]);
   });
 
   it("seals readable feed URLs by saving each feed's own URL, and skips sealed ones", async () => {
-    const api = fakeApi({ subscriptionsWithReadableUrls: ["s1", "s2", "gone"] });
+    const api = fakeApi({
+      subscriptionsWithReadableUrls: ["s1", "s2", "gone"],
+    });
 
     await upgradeStoredEncryption(api);
 
-    expect(api.updateSubscription.mock.calls).toEqual([["s1", { url: "https://example.com/private.ics" }]]);
+    expect(api.updateSubscription.mock.calls).toEqual([
+      ["s1", { url: "https://example.com/private.ics" }],
+    ]);
   });
 
   it("keeps a newer rename when the subscription changes after the sweep reads it", async () => {
@@ -251,7 +413,13 @@ describe("upgradeStoredEncryption", () => {
 
     await expect(upgradeStoredEncryption(api)).resolves.toBe(true);
 
-    expect(api.resealEventAttributes.mock.calls.map(([id]) => id)).toEqual(["a", "broken", "c", "d", "e"]);
+    expect(api.resealEventAttributes.mock.calls.map(([id]) => id)).toEqual([
+      "a",
+      "broken",
+      "c",
+      "d",
+      "e",
+    ]);
     expect(api.sealPendingReminders).toHaveBeenCalledWith("r");
     expect(api.getEventSearchCorpus).toHaveBeenCalledWith(
       expect.objectContaining({ readableInvitations: true }),

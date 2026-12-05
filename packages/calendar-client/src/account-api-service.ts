@@ -1,5 +1,9 @@
 import type { Schema } from "@workspace/api-contracts";
-import { HttpClient, type ApiResponse } from "./http-client";
+import {
+  HttpClient,
+  type ApiResponse,
+  type RequestOptions,
+} from "./http-client";
 
 export class AccountApiService {
   private signupConfigRequest: Promise<Schema<"SignupConfig">> | null = null;
@@ -34,22 +38,28 @@ export class AccountApiService {
   }
 
   getRecoveryKit(): Promise<ApiResponse<"RecoveryKitStatus">> {
-    return this.client.get<Schema<"RecoveryKitStatus">>("/api/e2ee/recovery-kit", {
-      cache: "no-store",
-    });
+    return this.client.get<Schema<"RecoveryKitStatus">>(
+      "/api/e2ee/recovery-kit",
+      {
+        cache: "no-store",
+      },
+    );
   }
 
   putRecoveryKit(
     request: Schema<"RecoveryKitRequest">,
+    options?: RequestOptions,
   ): Promise<ApiResponse<"RecoveryKitStatus">> {
     return this.client.put<Schema<"RecoveryKitStatus">>(
       "/api/e2ee/recovery-kit",
       request,
-      { retries: 0 },
+      { ...options, retries: 0 },
     );
   }
 
   deleteRecoveryKit(): Promise<ApiResponse<"SuccessMessage">> {
-    return this.client.delete<Schema<"SuccessMessage">>("/api/e2ee/recovery-kit");
+    return this.client.delete<Schema<"SuccessMessage">>(
+      "/api/e2ee/recovery-kit",
+    );
   }
 }

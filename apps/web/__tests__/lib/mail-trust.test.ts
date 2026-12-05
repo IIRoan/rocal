@@ -18,7 +18,10 @@ import {
   resolveOutgoingMessageBody,
   type ActiveMailboxState,
 } from "@/lib/mail/mail-app-helpers";
-import { getMailSecurityNotice, resolveMailServerPolicy } from "@workspace/calendar-core";
+import {
+  getMailSecurityNotice,
+  resolveMailServerPolicy,
+} from "@workspace/calendar-core";
 import { decryptMessageForCompose } from "@/lib/mail/decrypt-message-for-compose";
 import { MailCryptoWorkerClient } from "@/lib/mail/worker-client-core";
 import {
@@ -101,7 +104,9 @@ import {
 const fixtures = loadStalwart110MailFixtures();
 const mockNetwork = jest
   .spyOn(globalThis, "fetch")
-  .mockRejectedValue(new Error("Mail trust fixtures must never reach the network."));
+  .mockRejectedValue(
+    new Error("Mail trust fixtures must never reach the network."),
+  );
 const originalSelf = Object.getOwnPropertyDescriptor(globalThis, "self");
 const owners = new Map<number, InProcessWorker>();
 const scope: {
@@ -370,7 +375,17 @@ function mailbox(): ActiveMailboxState {
     email: key.email,
     accountEncryptedAtRest: true,
     mailServerPolicy: resolveMailServerPolicy({}),
-    storedVault: { vaultVersion: 1, encryptedVaultB64: "synthetic", kdf: "argon2id", kdfParams: { saltB64: "synthetic", memoryKiB: 8, iterations: 1, parallelism: 1 } },
+    storedVault: {
+      vaultVersion: 1,
+      encryptedVaultB64: "synthetic",
+      kdf: "argon2id",
+      kdfParams: {
+        saltB64: "synthetic",
+        memoryKiB: 8,
+        iterations: 1,
+        parallelism: 1,
+      },
+    },
     unlockedVault: {
       userId: "synthetic-user",
       email: key.email,
@@ -391,6 +406,36 @@ function mailbox(): ActiveMailboxState {
 }
 it("the production web sealer commits continuity before real anonymous encryption starts", async () => {
   const own = mailbox();
+  const [writer, recipient] = await Promise.all(
+    [fixtures.keyFor("ecc").email, fixtures.keyFor("sender").email].map(
+      (email) =>
+        mockClient.generateKeyPair({
+          name: "Synthetic current mail",
+          email,
+          privateKeyPassphrase: "SYNTHETIC",
+        }),
+    ),
+  );
+  if (!writer || !recipient) throw new Error("Current mail fixtures missing");
+  await mockClient.loadVault({
+    ownerUserId: "synthetic-user",
+    publicKeyArmored: writer.publicKeyArmored,
+    privateKeyArmored: writer.privateKeyArmored,
+    privateKeyPassphrase: "SYNTHETIC",
+    ownAddresses: [own.email],
+  });
+  own.storedVault = { ...own.storedVault, vaultVersion: 3 };
+  own.unlockedVault = {
+    ...own.unlockedVault,
+    vaultVersion: 3,
+    publicKeyArmored: writer.publicKeyArmored,
+    publicKeyFingerprint: writer.fingerprint,
+    encryptedPrivateKeyArmored: writer.privateKeyArmored,
+  };
+  mockDirectory.mockResolvedValue({
+    publicKeyArmored: recipient.publicKeyArmored,
+    fingerprint: recipient.fingerprint,
+  });
   const original = mockClient.encryptForRecipients.bind(mockClient);
   const encrypt = jest
     .spyOn(mockClient, "encryptForRecipients")
@@ -417,11 +462,14 @@ it("the production web sealer commits continuity before real anonymous encryptio
   ).toBe(true);
   const opened = await openpgp.decrypt({
     message: encrypted,
-    decryptionKeys: await openpgp.readPrivateKey({
-      armoredKey: fixtures.keyFor("sender").privateKeyArmored,
+    decryptionKeys: await openpgp.decryptKey({
+      privateKey: await openpgp.readPrivateKey({
+        armoredKey: recipient.privateKeyArmored,
+      }),
+      passphrase: "SYNTHETIC",
     }),
     verificationKeys: await openpgp.readKey({
-      armoredKey: fixtures.keyFor("ecc").publicKeyArmored,
+      armoredKey: writer.publicKeyArmored,
     }),
   });
   expect(String(opened.data)).toContain("SYNTHETIC pipeline body");
@@ -539,14 +587,18 @@ it("distinguishes current and previous signatures across a certified rotation wi
   const savedPinCiphertext = mockCiphertext;
   mockWrite.mockClear();
 
-  const senderOldPrivate = await openpgp.readPrivateKey({ armoredKey: sender.privateKeyArmored });
+  const senderOldPrivate = await openpgp.readPrivateKey({
+    armoredKey: sender.privateKeyArmored,
+  });
   const rotatedRaw = await openpgp.generateKey({
     type: "ecc",
     curve: "curve25519Legacy",
     userIDs: [{ email: sender.email }],
     format: "object",
   });
-  const certifiedPublic = await rotatedRaw.publicKey.signAllUsers([senderOldPrivate]);
+  const certifiedPublic = await rotatedRaw.publicKey.signAllUsers([
+    senderOldPrivate,
+  ]);
   mockDirectory.mockResolvedValue({
     publicKeyArmored: certifiedPublic.armor(),
     fingerprint: certifiedPublic.getFingerprint().toUpperCase(),
@@ -561,7 +613,9 @@ it("distinguishes current and previous signatures across a certified rotation wi
   expect(mockCiphertext).toBe(savedPinCiphertext);
   expect(mockWrite).not.toHaveBeenCalled();
 
-  const record = fixtures.records.find((item) => item.name === "ecc-structured");
+  const record = fixtures.records.find(
+    (item) => item.name === "ecc-structured",
+  );
   if (!record) throw new Error("Synthetic record missing");
   const historical = await mockClient.decryptMessage({
     armoredMessage: fixtures.readCiphertext(record),
@@ -577,12 +631,18 @@ it("distinguishes current and previous signatures across a certified rotation wi
     signatureVerificationState: historical.signatureVerificationState,
     senderKeyTrustState: verification.senderKeyTrustState,
   });
-  expect(historicalNotice.label).toBe("PGP encrypted: signature matches previous saved key");
-  expect(historicalNotice.description).toContain("does not prove this message was sent before key rotation");
+  expect(historicalNotice.label).toBe(
+    "PGP encrypted: signature matches previous saved key",
+  );
+  expect(historicalNotice.description).toContain(
+    "does not prove this message was sent before key rotation",
+  );
 
   const freshCiphertext = await openpgp.encrypt({
     message: await openpgp.createMessage({ text: "Fresh rotated mail" }),
-    encryptionKeys: await openpgp.readKey({ armoredKey: fixtures.keyFor("ecc").publicKeyArmored }),
+    encryptionKeys: await openpgp.readKey({
+      armoredKey: fixtures.keyFor("ecc").publicKeyArmored,
+    }),
     signingKeys: rotatedRaw.privateKey,
     format: "armored",
   });

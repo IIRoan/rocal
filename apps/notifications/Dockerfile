@@ -11,6 +11,7 @@ COPY apps/notifications apps/notifications
 COPY crates crates
 COPY xtask xtask
 COPY packages/calendar-ics/src/windows-zones.json packages/calendar-ics/src/windows-zones.json
+COPY packages/calendar-core/src/crypto-policy.json packages/calendar-core/src/crypto-policy.json
 ENV RUSTFLAGS="-C target-cpu=x86-64-v3"
 RUN cargo build --release --locked -p solace-notifications \
  && cp target/release/solace-notifications /solace-notifications

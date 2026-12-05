@@ -189,7 +189,7 @@ it("keeps the active device snapshot when an older restore finishes after an acc
 });
 
 it.each([false, true])(
-  "keeps native legacy keys after a transient migration failure only for the unchanged envelope: changed=%s",
+  "does not activate native legacy writers after migration fails: changed=%s",
   async (changed) => {
     const e2ee = createE2eeModule(createNativeCryptoProvider(), {
       argon2id: stubArgon2id,
@@ -235,13 +235,7 @@ it.each([false, true])(
         stored,
         { accountKey, blindIndexKey },
       );
-      if (changed) await expect(migration).rejects.toEqual({ statusCode: 503 });
-      else
-        await expect(migration).resolves.toMatchObject({
-          accountKey,
-          blindIndexKey,
-          envelope: stored,
-        });
+      await expect(migration).rejects.toEqual({ statusCode: 503 });
     } finally {
       globalThis.fetch = originalFetch;
     }

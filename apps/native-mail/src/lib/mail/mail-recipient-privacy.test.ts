@@ -6,7 +6,10 @@ import {
   it,
   jest,
 } from "@jest/globals";
-import { activateSessionData, suspendSessionData } from "@workspace/native-core/lib/session-data-lifecycle";
+import {
+  activateSessionData,
+  suspendSessionData,
+} from "@workspace/native-core/lib/session-data-lifecycle";
 import * as openpgp from "openpgp";
 import {
   sealMailForSelf,
@@ -44,7 +47,7 @@ jest.mock("./mail-api", () => ({
     ok: true,
     json: async () => ({
       email: "sender@solace.test",
-      vaultVersion: 1,
+      vaultVersion: 3,
       encryptedVaultB64: "synthetic-unlock-fixture",
       kdf: "argon2id",
       kdfParams: {
@@ -115,7 +118,7 @@ async function loadKey(key: TestKey): Promise<void> {
       iterations: 1,
       parallelism: 1,
     },
-    vaultVersion: 1,
+    vaultVersion: 3,
     createdAt: "2026-11-10T00:00:00.000Z",
   };
   mockCachedPrivateKey = key.privateKey.armor();
@@ -157,8 +160,14 @@ beforeAll(async () => {
   for (const name of ["sender", "to", "cc", "bcc", "unrelated"]) {
     const email = `${name}@solace.test`;
     const generated = await openpgp.generateKey({
-      type: "ecc",
-      curve: "curve25519Legacy",
+      type: "pqc",
+      subkeys: [{ type: "pqc" }],
+      config: {
+        v6Keys: true,
+        aeadProtect: true,
+        preferredSymmetricAlgorithm: 9,
+        preferredAEADAlgorithm: 2,
+      },
       userIDs: [{ email }],
       format: "object",
     });
@@ -339,7 +348,12 @@ it("rejects a production native sealer retained across clear/reload of the same 
   const sealer = await createMailSealer({} as MailRuntime); // Rejection must occur before a transport field is used.
   clearVaultCache();
   await loadKey(getKey(0));
-  await expect(sealer.encrypt({ plaintext: TEXT, recipientPublicKeysArmored: [getKey(0).publicKey.armor()] })).rejects.toThrow("session changed");
+  await expect(
+    sealer.encrypt({
+      plaintext: TEXT,
+      recipientPublicKeysArmored: [getKey(0).publicKey.armor()],
+    }),
+  ).rejects.toThrow("session changed");
   await expect(sealer.upload("SYNTHETIC")).rejects.toThrow("session changed");
 });
 
@@ -348,22 +362,41 @@ it("invalidates a production native sealer synchronously when the session suspen
   const sealer = await createMailSealer({} as MailRuntime); // Rejection must occur before a transport field is used.
   suspendSessionData();
   expect(sealer.isCurrent()).toBe(false);
-  await expect(sealer.encrypt({ plaintext: TEXT, recipientPublicKeysArmored: [getKey(0).publicKey.armor()] })).rejects.toThrow("session changed");
+  await expect(
+    sealer.encrypt({
+      plaintext: TEXT,
+      recipientPublicKeysArmored: [getKey(0).publicKey.armor()],
+    }),
+  ).rejects.toThrow("session changed");
   await expect(sealer.upload("SYNTHETIC")).rejects.toThrow("session changed");
 });
 
 it("rejects native verification that completes after the vault is cleared and reloaded", async () => {
-  const { armoredMessage } = await encryptForRecipients({ plaintext: TEXT, recipientPublicKeysArmored: [getKey(0).publicKey.armor()] });
+  const { armoredMessage } = await encryptForRecipients({
+    plaintext: TEXT,
+    recipientPublicKeysArmored: [getKey(0).publicKey.armor()],
+  });
   let resume: (() => void) | undefined;
   let entered: (() => void) | undefined;
-  const paused = new Promise<void>((resolve) => { resume = resolve; });
-  const started = new Promise<void>((resolve) => { entered = resolve; });
+  const paused = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  const started = new Promise<void>((resolve) => {
+    entered = resolve;
+  });
   jest.mocked(openpgp.readKey).mockImplementation(async (input) => {
     entered?.();
     await paused;
-    return "armoredKey" in input ? actualOpenPgp.readKey(input) : actualOpenPgp.readKey(input);
+    return "armoredKey" in input
+      ? actualOpenPgp.readKey(input)
+      : actualOpenPgp.readKey(input);
   });
-  const result = decryptMailMessage({} as MailRuntime, "synthetic-message", armoredMessage, getKey(0).publicKey.armor());
+  const result = decryptMailMessage(
+    {} as MailRuntime,
+    "synthetic-message",
+    armoredMessage,
+    getKey(0).publicKey.armor(),
+  );
   const rejection = expect(result).rejects.toThrow("session changed");
   await started;
   clearVaultCache();

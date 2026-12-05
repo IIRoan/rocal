@@ -11,13 +11,18 @@ import {
 } from "@workspace/calendar-core/mail-key-rotation";
 import type { MailVaultKdfParams } from "@workspace/calendar-core";
 import { mailVaultKdfParamsSchema } from "@workspace/calendar-core/mail-vault-kdf";
+import {
+  AES_GCM_KEY_BYTES,
+  ARGON2ID_DEFAULTS,
+  CRYPTO_POLICY,
+} from "@workspace/calendar-core/crypto-policy";
 
 const JS_SAFE_ARGON2_MEMORY_KIB = 8192;
 const JS_SAFE_ARGON2_ITERATIONS = 1;
 const JS_SAFE_ARGON2_PARALLELISM = 1;
-const NATIVE_SAFE_ARGON2_MEMORY_KIB = 65536;
-const NATIVE_SAFE_ARGON2_ITERATIONS = 3;
-const NATIVE_SAFE_ARGON2_PARALLELISM = 4;
+const NATIVE_SAFE_ARGON2_MEMORY_KIB = ARGON2ID_DEFAULTS.memoryKiB;
+const NATIVE_SAFE_ARGON2_ITERATIONS = ARGON2ID_DEFAULTS.passes;
+const NATIVE_SAFE_ARGON2_PARALLELISM = ARGON2ID_DEFAULTS.parallelism;
 
 const log = createLogger("native:vault-crypto");
 
@@ -203,12 +208,12 @@ export function tryNativeArgon2id(
       message: passwordBytes,
       nonce: saltBytes,
       parallelism: params.parallelism,
-      tagLength: 32,
+      tagLength: AES_GCM_KEY_BYTES,
       memory: params.memoryKiB,
       passes: params.iterations,
     });
     const bytes = toUint8Array(derived);
-    return bytes.length === 32 ? bytes : null;
+    return bytes.length === AES_GCM_KEY_BYTES ? bytes : null;
   } catch {
     return null;
   }
@@ -225,7 +230,7 @@ export function deriveArgon2id(
       m: params.memoryKiB,
       t: params.iterations,
       p: params.parallelism,
-      dkLen: 32,
+      dkLen: AES_GCM_KEY_BYTES,
     })
   );
 }
@@ -258,7 +263,7 @@ async function deriveVaultKeyBytes(
       m: params.memoryKiB,
       t: params.iterations,
       p: params.parallelism,
-      dkLen: 32,
+      dkLen: AES_GCM_KEY_BYTES,
     }));
 
   log.debug(
@@ -291,7 +296,11 @@ export async function aesGcmDecrypt(
     ["decrypt"],
   );
   const plaintext = await subtle.decrypt(
-    { name: "AES-GCM", iv: toArrayBuffer(ivBytes), tagLength: 128 },
+    {
+      name: "AES-GCM",
+      iv: toArrayBuffer(ivBytes),
+      tagLength: CRYPTO_POLICY.aesGcm.tagBits,
+    },
     key,
     toArrayBuffer(ciphertextWithTag),
   );
@@ -312,7 +321,11 @@ export async function aesGcmEncrypt(
     ["encrypt"],
   );
   const ciphertext = await subtle.encrypt(
-    { name: "AES-GCM", iv: toArrayBuffer(ivBytes), tagLength: 128 },
+    {
+      name: "AES-GCM",
+      iv: toArrayBuffer(ivBytes),
+      tagLength: CRYPTO_POLICY.aesGcm.tagBits,
+    },
     key,
     toArrayBuffer(plaintextBytes),
   );
@@ -379,14 +392,14 @@ export async function createEncryptedMailVault(
 }> {
   const kdfParams: MailVaultKdfParams = {
     saltB64: overrides?.saltB64 ?? generateSalt(),
-    memoryKiB: overrides?.memoryKiB ?? 65536,
-    iterations: overrides?.iterations ?? 3,
-    parallelism: overrides?.parallelism ?? 4,
+    memoryKiB: overrides?.memoryKiB ?? ARGON2ID_DEFAULTS.memoryKiB,
+    iterations: overrides?.iterations ?? ARGON2ID_DEFAULTS.passes,
+    parallelism: overrides?.parallelism ?? ARGON2ID_DEFAULTS.parallelism,
   };
 
   const keyBytes = await deriveVaultKeyBytes(passphrase, kdfParams);
 
-  const ivBytes = fillRandomBytes(new Uint8Array(12));
+  const ivBytes = fillRandomBytes(new Uint8Array(CRYPTO_POLICY.aesGcm.ivBytes));
 
   const persistedVault: UserKeyVault = { ...vault, kdf: "argon2id", kdfParams };
   const plaintextBytes = encodeUtf8(JSON.stringify(persistedVault));
@@ -410,5 +423,7 @@ export async function createEncryptedMailVault(
 }
 
 function generateSalt(): string {
-  return bytesToBase64(fillRandomBytes(new Uint8Array(16)));
+  return bytesToBase64(
+    fillRandomBytes(new Uint8Array(CRYPTO_POLICY.mailVault.saltBytes)),
+  );
 }

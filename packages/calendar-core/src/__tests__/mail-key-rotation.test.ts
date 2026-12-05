@@ -2,6 +2,7 @@ import {
   assertMailVaultGeneration,
   canOpenMailVaultSecret,
   isPostQuantumMailKey,
+  hasPostQuantumMailSignatures,
   mailKeyRotationStep,
   resumeMailKeyRotation,
   rotateMailVaultKey,
@@ -14,6 +15,64 @@ import {
 } from "../mail-key-rotation";
 
 type Vault = RotatableMailVault & { labels: string[] };
+
+it("recognizes v6 hybrid signatures while preserving the previous confidentiality profile", () => {
+  const signed = {
+    keyPacket: { version: 6, algorithm: 30 },
+    subkeys: [{ keyPacket: { algorithm: 35 } }],
+  };
+  const previous = {
+    keyPacket: { version: 4, algorithm: 27 },
+    subkeys: [{ keyPacket: { algorithm: 35 } }],
+  };
+  expect(isPostQuantumMailKey(signed)).toBe(true);
+  expect(hasPostQuantumMailSignatures(signed)).toBe(true);
+  expect(isPostQuantumMailKey(previous)).toBe(true);
+  expect(hasPostQuantumMailSignatures(previous)).toBe(false);
+  expect(
+    isPostQuantumMailKey({
+      ...signed,
+      keyPacket: { version: 4, algorithm: 30 },
+    }),
+  ).toBe(false);
+  expect(
+    isPostQuantumMailKey({
+      ...signed,
+      subkeys: [...signed.subkeys, { keyPacket: { algorithm: 25 } }],
+    }),
+  ).toBe(false);
+});
+
+it("upgrades an already encrypted mailbox to the current signing profile", () => {
+  const vault = { ...opened().vault, vaultVersion: 2 };
+  expect(
+    mailKeyRotationStep({ vault, accountKeyVersion: 2, canGenerate: true }),
+  ).toBe("rotate");
+  expect(
+    mailKeyRotationStep({
+      vault,
+      accountKeyVersion: 2,
+      canGenerate: false,
+    }),
+  ).toBeNull();
+});
+
+it("replaces a pending older profile instead of resuming an unsupported writer", () => {
+  expect(
+    mailKeyRotationStep({
+      vault: { ...opened().vault, vaultVersion: 2 },
+      directoryFingerprint: "OLDER",
+      accountKeyVersion: 2,
+      canGenerate: true,
+    }),
+  ).toBe("rotate");
+});
+
+it("refuses a stored vault relabeled as another signing generation", () => {
+  expect(() => assertMailVaultGeneration(2, { vaultVersion: 3 })).toThrow();
+  expect(() => assertMailVaultGeneration(3, { vaultVersion: 2 })).toThrow();
+  expect(() => assertMailVaultGeneration(3, { vaultVersion: 3 })).not.toThrow();
+});
 
 function opened(): OpenedMailVault<Vault> {
   return {
@@ -128,6 +187,17 @@ it("keeps a pending key and resumes activation instead of generating another key
   );
 });
 
+it("refuses activation of a pending superseded profile", async () => {
+  const pending = opened();
+  pending.vault.vaultVersion = 2;
+  pending.stored.vaultVersion = 2;
+  const submit = jest.fn();
+  await expect(
+    resumeMailKeyRotation({ opened: pending, isCurrent: () => true, submit }),
+  ).rejects.toThrow("Upgrade the mail vault");
+  expect(submit).not.toHaveBeenCalled();
+});
+
 it("seals the current and retired keys with a fresh secret before requesting activation", async () => {
   const input = rotation();
   const migrated = await rotateMailVaultKey(input);
@@ -139,7 +209,7 @@ it("seals the current and retired keys with a fresh secret before requesting act
   );
   expect(input.seal).toHaveBeenCalledWith(
     expect.objectContaining({
-      vaultVersion: 2,
+      vaultVersion: 3,
       labels: ["existing-label"],
       previousKeys: [
         {
@@ -152,7 +222,7 @@ it("seals the current and retired keys with a fresh secret before requesting act
   );
   expect(input.submit).toHaveBeenCalledWith(
     expect.objectContaining({
-      vaultVersion: 2,
+      vaultVersion: 3,
       encryptedVaultB64: "new-vault-ciphertext",
       wrappedSecret: "new-root-secret-seal",
       wrapAlgorithm: "e2ee-account-key-v2",
@@ -215,7 +285,7 @@ it("refetches on a label-save conflict and preserves a key rotated by another de
   expect(reopen).toHaveBeenCalledTimes(1);
   expect(write).toHaveBeenLastCalledWith(
     expect.objectContaining({
-      vaultVersion: 2,
+      vaultVersion: 3,
       expectedEncryptedVaultB64: "new-vault-ciphertext",
     }),
   );
@@ -316,22 +386,42 @@ test("accepts only the generated v4 Ed25519 key with one ML-KEM-768+X25519 subke
 
 test("opens a version 2 vault secret only under the current version 2 account key", () => {
   expect(
-    canOpenMailVaultSecret({ vaultVersion: 2, wrapperVersion: 2, accountKeyVersion: 2 }),
+    canOpenMailVaultSecret({
+      vaultVersion: 2,
+      wrapperVersion: 2,
+      accountKeyVersion: 2,
+    }),
   ).toBe(true);
   expect(
-    canOpenMailVaultSecret({ vaultVersion: 2, wrapperVersion: 1, accountKeyVersion: 2 }),
+    canOpenMailVaultSecret({
+      vaultVersion: 2,
+      wrapperVersion: 1,
+      accountKeyVersion: 2,
+    }),
   ).toBe(false);
   expect(
-    canOpenMailVaultSecret({ vaultVersion: 2, wrapperVersion: 2, accountKeyVersion: 1 }),
+    canOpenMailVaultSecret({
+      vaultVersion: 2,
+      wrapperVersion: 2,
+      accountKeyVersion: 1,
+    }),
   ).toBe(false);
   expect(
-    canOpenMailVaultSecret({ vaultVersion: 1, wrapperVersion: 1, accountKeyVersion: 2 }),
+    canOpenMailVaultSecret({
+      vaultVersion: 1,
+      wrapperVersion: 1,
+      accountKeyVersion: 2,
+    }),
   ).toBe(true);
 });
 
 test("refuses a vault whose stored record claims another generation", () => {
   expect(() => assertMailVaultGeneration(2, { vaultVersion: 2 })).not.toThrow();
   expect(() => assertMailVaultGeneration(1, { vaultVersion: 1 })).not.toThrow();
-  expect(() => assertMailVaultGeneration(1, { vaultVersion: 2 })).toThrow("does not match");
-  expect(() => assertMailVaultGeneration(2, { vaultVersion: 1 })).toThrow("does not match");
+  expect(() => assertMailVaultGeneration(1, { vaultVersion: 2 })).toThrow(
+    "does not match",
+  );
+  expect(() => assertMailVaultGeneration(2, { vaultVersion: 1 })).toThrow(
+    "does not match",
+  );
 });

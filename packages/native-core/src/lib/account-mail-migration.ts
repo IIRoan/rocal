@@ -2,6 +2,7 @@ import { getAccountKeyVersion } from "@workspace/e2ee";
 import type { Schema } from "@workspace/api-contracts";
 import {
   assertMailVaultGeneration,
+  MAIL_PQ_SIGNED_VAULT_VERSION,
   rekeyMailKeys,
   resumeMailKeyRotation,
   rotateMailVaultKey,
@@ -38,7 +39,8 @@ async function upgrade(session: ActiveE2eeSession): Promise<void> {
   });
   assertCurrent();
   if (!status.mailRequired) return;
-  if (status.migrated) {
+  const targetVaultVersion = MAIL_PQ_SIGNED_VAULT_VERSION;
+  if (status.migrated && status.mailKeyVersion >= targetVaultVersion) {
     for (const listener of listeners) listener(session.userId);
     return;
   }
@@ -75,7 +77,7 @@ async function upgrade(session: ActiveE2eeSession): Promise<void> {
       { isCurrent },
     );
   const migrate = async () => {
-    if (vault.vaultVersion >= 2) {
+    if (vault.vaultVersion >= targetVaultVersion) {
       await resumeMailKeyRotation({ opened, isCurrent, submit });
       return;
     }
@@ -103,7 +105,8 @@ async function upgrade(session: ActiveE2eeSession): Promise<void> {
     isCurrent,
   });
   assertCurrent();
-  if (!complete.migrated) throw failure;
+  if (!complete.migrated || complete.mailKeyVersion < targetVaultVersion)
+    throw failure;
   for (const listener of listeners) listener(session.userId);
 }
 

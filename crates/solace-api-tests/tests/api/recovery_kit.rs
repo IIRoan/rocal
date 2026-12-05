@@ -2,7 +2,6 @@
 
 use reqwest::Method;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use solace_api_tests::client::{Agent, ResponseResult};
 use solace_api_tests::seed::{fake_envelope, fake_token, passkey_sign_in};
 use solace_api_types::e2ee::RecoveryKitStatus;
@@ -19,7 +18,7 @@ const INVALID_KIT: (&str, &str) = (
 );
 
 fn recovery_auth_key() -> String {
-    format!("rk1:{}", fake_token())
+    format!("rk2:{}", fake_token())
 }
 
 fn kit_request(user: &TestUser, recovery_key: &str) -> Value {
@@ -81,6 +80,39 @@ async fn start(agent: &mut Agent, email: &str, key: &str) -> solace_api_tests::c
             json!({"email": email, "recoveryAuthKey": key}),
         )
         .await)
+}
+
+#[tokio::test]
+async fn obsolete_kit_verifiers_require_renewal_and_cannot_recover() {
+    let app = TestApp::spawn().await;
+    let mut user = app.user().await;
+    for prefix in ["", "rk2:"] {
+        let proof = create_kit(&mut user).await;
+        let obsolete = format!("{prefix}{}", "0".repeat(64));
+        sqlx::query("UPDATE user_recovery_kit SET auth_key_hash=$1 WHERE user_id=$2")
+            .bind(obsolete)
+            .bind(&user.id)
+            .execute(&app.db)
+            .await
+            .expect("old verifier fixture");
+        let status: RecoveryKitStatus = ok(user.get("/api/e2ee/recovery-kit").await.dto());
+        assert!(!status.exists);
+        assert_eq!(status.requires_renewal, Some(true));
+        auth_error(
+            &start(&mut app.anonymous(), &user.email, &proof).await,
+            401,
+            INVALID_KIT.0,
+            INVALID_KIT.1,
+        );
+        let replacement = create_kit(&mut user).await;
+        assert_ne!(replacement, proof);
+        let status: RecoveryKitStatus = ok(user.get("/api/e2ee/recovery-kit").await.dto());
+        assert!(status.exists);
+        assert_eq!(status.requires_renewal, None);
+        ok(start(&mut app.anonymous(), &user.email, &replacement)
+            .await
+            .expect_status(200));
+    }
 }
 
 #[tokio::test]
@@ -699,11 +731,16 @@ async fn a_kit_is_stored_behind_the_current_password_and_reported_by_status() {
             .fetch_one(&app.db)
             .await
             .expect("kit row");
-    let expected: String = Sha256::digest(key.as_bytes())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    assert_eq!(hash, expected);
+    let verifier = hash.strip_prefix("rk2:scrypt:").expect("current verifier");
+    let (salt, derived) = verifier.split_once(':').expect("salted verifier");
+    assert_eq!(salt.len(), 32);
+    assert_eq!(derived.len(), 128);
+    assert!(
+        salt.bytes()
+            .chain(derived.bytes())
+            .all(|b| b.is_ascii_hexdigit())
+    );
+    assert!(!hash.contains(&key));
 
     let mut anonymous = app.anonymous();
     expect_unauthorized(&ok(anonymous.get("/api/e2ee/recovery-kit").await));
@@ -793,7 +830,7 @@ async fn start_answers_one_way_for_an_unknown_email_no_kit_and_a_wrong_key() {
         (format!("nobody-{}@example.com", hex(6)), key.clone()),
         (without_kit.email.clone(), key.clone()),
         (with_kit.email.clone(), recovery_auth_key()),
-        (with_kit.email.clone(), "rk1:short".to_owned()),
+        (with_kit.email.clone(), "rk2:short".to_owned()),
     ] {
         let response = start(&mut agent, &email, &presented).await;
         auth_error(&response, 401, INVALID_KIT.0, INVALID_KIT.1);

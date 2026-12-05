@@ -195,6 +195,14 @@ jest.mock("../../lib/mail/api-service", () => ({
   },
 }));
 
+jest.mock("../../lib/calendar-api-service", () => ({
+  calendarApiService: {
+    getEncryptionMigrationStatus: jest.fn(async () => ({
+      accountKeyVersion: 2, mailKeyVersion: 3, mailRequired: true, migrated: true,
+    })),
+  },
+}));
+
 const mockE2eeSession = { unlocked: true, listeners: new Set<() => void>() };
 let mockActiveE2eeSession: { userId: string; accountKey: object } = {
   userId: "user-1",
@@ -865,6 +873,7 @@ describe("MailApp", () => {
     mockE2eeSession.unlocked = true;
     mockActiveE2eeSession.userId = "user-1";
     mockActiveE2eeSession.accountKey = {};
+    registerAccountKeyRing(mockActiveE2eeSession.accountKey as CryptoKey, []);
     mockClearAuthPasswords.mockReset();
 
     mockApi.getConfig.mockResolvedValue({
@@ -1306,7 +1315,8 @@ describe("MailApp", () => {
         name: "Alice Example",
         email: "alice@solace.onl",
         privateKeyPassphrase: "sealed-secret",
-        postQuantum: false,
+
+
       });
     });
     expect(mockCreateEncryptedMailVault).toHaveBeenCalledWith(
@@ -1322,10 +1332,10 @@ describe("MailApp", () => {
       fingerprint: "ABCD1234EF567890",
       algorithm: "openpgp",
       createdAt: expect.any(String),
-      vaultVersion: 1,
+      vaultVersion: 3,
       encryptedVaultB64: "vault-b64",
       wrappedSecret: "wrapped:sealed-secret",
-      wrapAlgorithm: "e2ee-account-key-v1",
+      wrapAlgorithm: "e2ee-account-key-v2",
       kdf: "argon2id",
       kdfParams: {
         saltB64: "salt-b64",

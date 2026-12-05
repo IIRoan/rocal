@@ -31,7 +31,9 @@ export function recoveryPost(fetch: AuthClientFetch): RecoveryPost {
   return async (path, body) => {
     const result = await fetch(path, { method: "POST", body, throw: false });
     if (result.error) {
-      throw new Error(result.error.message || "Unable to reset your password. Try again.");
+      throw new Error(
+        result.error.message || "Unable to reset your password. Try again.",
+      );
     }
     return result.data;
   };
@@ -42,25 +44,45 @@ export async function createRecoveryKit(input: {
   api: Pick<AccountApiService, "putRecoveryKit">;
   e2ee: Pick<
     E2eeModule,
-    "generateRecoveryKey" | "createRecoveryEnvelope" | "deriveRecoveryAuthKey" | "deriveAuthKey"
+    | "generateRecoveryKey"
+    | "createRecoveryEnvelope"
+    | "deriveRecoveryAuthKey"
+    | "deriveAuthKey"
   >;
   keys: { accountKey: CryptoKey; blindIndexKey: CryptoKey };
   email: string;
   currentPassword: string;
+  isCurrent?: () => boolean;
 }): Promise<string> {
+  const assertCurrent = () => {
+    if (input.isCurrent && !input.isCurrent())
+      throw new Error(
+        "Encryption session changed. Sign in again before creating a recovery kit.",
+      );
+  };
+  assertCurrent();
   const { secret, recoveryKey } = await input.e2ee.generateRecoveryKey();
   const [envelope, recoveryAuthKey, currentPassword] = await Promise.all([
-    input.e2ee.createRecoveryEnvelope(input.keys.accountKey, input.keys.blindIndexKey, secret),
+    input.e2ee.createRecoveryEnvelope(
+      input.keys.accountKey,
+      input.keys.blindIndexKey,
+      secret,
+    ),
     input.e2ee.deriveRecoveryAuthKey(secret),
     input.e2ee.deriveAuthKey(input.currentPassword, input.email),
   ]);
-  await input.api.putRecoveryKit({
-    currentPassword,
-    recoveryAuthKey,
-    wrappedAccountKey: envelope.wrappedAccountKey,
-    wrappedSearchKey: envelope.wrappedSearchKey,
-    keyVersion: envelope.keyVersion,
-  });
+  assertCurrent();
+  await input.api.putRecoveryKit(
+    {
+      currentPassword,
+      recoveryAuthKey,
+      wrappedAccountKey: envelope.wrappedAccountKey,
+      wrappedSearchKey: envelope.wrappedSearchKey,
+      keyVersion: envelope.keyVersion,
+    },
+    { isCurrent: input.isCurrent },
+  );
+  assertCurrent();
   return recoveryKey;
 }
 

@@ -1,8 +1,9 @@
 import { getAccountKeyVersion } from "@workspace/e2ee";
 import {
-  MAIL_PQ_VAULT_VERSION,
   MAIL_PQ_VAULT_WRAP_ALGORITHM,
+  MAIL_PQ_SIGNED_VAULT_VERSION,
 } from "@workspace/calendar-core/mail-key-rotation";
+import { ARGON2ID_DEFAULTS } from "@workspace/calendar-core/crypto-policy";
 import { authClient } from "../auth-client";
 import { getEncryptionSession } from "../e2ee-payloads";
 import { getActiveE2eeSession } from "../e2ee-session";
@@ -11,11 +12,7 @@ import type { MailSignupResponse, UserKeyVault } from "./types";
 import { createEncryptedMailVault } from "./vault-crypto";
 import { putStoredMailVault } from "./vault-storage";
 import { mailCryptoWorkerClient } from "./worker-client";
-import {
-  generateVaultSecret,
-  VAULT_WRAP_ALGORITHM,
-  wrapVaultSecret,
-} from "./vault-secret";
+import { generateVaultSecret, wrapVaultSecret } from "./vault-secret";
 
 const SESSION_RETRY_DELAYS_MS = [0, 75, 150, 300, 500] as const;
 const BOOTSTRAP_RETRY_DELAYS_MS = [0, 150, 300] as const;
@@ -114,11 +111,11 @@ export async function bootstrapMailboxForAccount(input: {
     if (getActiveE2eeSession() !== encryptionSession)
       throw new Error("Your account changed during mailbox setup. Try again.");
   };
-  // Only a version 2 account key may seal a post-quantum vault; older accounts upgrade after their next sign-in.
-  const postQuantum =
-    getAccountKeyVersion(encryptionSession.accountKey) >= 2 &&
-    (await mailCryptoWorkerClient.supportsPostQuantumMailKeys());
-  const vaultVersion = postQuantum ? MAIL_PQ_VAULT_VERSION : 1;
+  if (getAccountKeyVersion(encryptionSession.accountKey) !== 2)
+    throw new Error(
+      "Sign in again to upgrade your account encryption before setting up Mail.",
+    );
+  const vaultVersion = MAIL_PQ_SIGNED_VAULT_VERSION;
   const vaultSecret = generateVaultSecret();
   const wrappedSecret = await wrapVaultSecret(vaultSecret);
   if (!wrappedSecret) {
@@ -132,7 +129,6 @@ export async function bootstrapMailboxForAccount(input: {
     name: authenticatedUser.displayName || authenticatedUser.email,
     email: authenticatedUser.email,
     privateKeyPassphrase: vaultSecret,
-    postQuantum,
   });
   const vault: UserKeyVault = {
     userId: authenticatedUser.userId,
@@ -143,9 +139,9 @@ export async function bootstrapMailboxForAccount(input: {
     kdf: "argon2id",
     kdfParams: {
       saltB64: "",
-      memoryKiB: 65536,
-      iterations: 3,
-      parallelism: 4,
+      memoryKiB: ARGON2ID_DEFAULTS.memoryKiB,
+      iterations: ARGON2ID_DEFAULTS.passes,
+      parallelism: ARGON2ID_DEFAULTS.parallelism,
     },
     vaultVersion,
     createdAt,
@@ -178,9 +174,7 @@ export async function bootstrapMailboxForAccount(input: {
         kdf: encryptedVault.kdf,
         kdfParams: encryptedVault.kdfParams,
         wrappedSecret,
-        wrapAlgorithm: postQuantum
-          ? MAIL_PQ_VAULT_WRAP_ALGORITHM
-          : VAULT_WRAP_ALGORITHM,
+        wrapAlgorithm: MAIL_PQ_VAULT_WRAP_ALGORITHM,
       });
       break;
     } catch (error) {

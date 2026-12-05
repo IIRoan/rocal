@@ -363,30 +363,35 @@ async fn bootstrap_locked(
             "wrappedSecret",
         ));
     }
-    if super::rotation::is_post_quantum_key(&request.public_key_armored) {
-        if crate::e2ee::service::account_key_version(&state.db, &user.id).await? < 2 {
-            return Err(AppError::Conflict(
-                "Upgrade your account encryption key before your mail key.".into(),
-            ));
-        }
-        if request.vault_version != 2
-            || request
-                .wrap_algorithm
-                .as_ref()
-                .and_then(|value| value.as_deref())
-                != Some("e2ee-account-key-v2")
-        {
-            return Err(AppError::field(
-                "The mailbox key requires an upgraded encrypted vault.",
-                "wrapAlgorithm",
-            ));
-        }
-        if !super::rotation::is_usable_mail_key(&request.public_key_armored, &user.email) {
-            return Err(AppError::field(
-                "The mailbox key must be current, unrevoked and name your address.",
-                "publicKeyArmored",
-            ));
-        }
+    if request.vault_version != 3
+        || super::rotation::post_quantum_key_version(&request.public_key_armored) != 3
+    {
+        return Err(AppError::field(
+            "Mailbox setup requires the current post-quantum signing and encryption profile.",
+            "publicKeyArmored",
+        ));
+    }
+    if crate::e2ee::service::account_key_version(&state.db, &user.id).await? != 2 {
+        return Err(AppError::Conflict(
+            "Upgrade your account encryption key before your mail key.".into(),
+        ));
+    }
+    if request
+        .wrap_algorithm
+        .as_ref()
+        .and_then(|value| value.as_deref())
+        != Some("e2ee-account-key-v2")
+    {
+        return Err(AppError::field(
+            "The mailbox key requires an upgraded encrypted vault.",
+            "wrapAlgorithm",
+        ));
+    }
+    if !super::rotation::is_usable_mail_key(&request.public_key_armored, &user.email) {
+        return Err(AppError::field(
+            "The mailbox key must be current, unrevoked and name your address.",
+            "publicKeyArmored",
+        ));
     }
     let address = mailbox_address(&user.email)?;
     let existing = find_or_attach(state, &user.id, &address.email).await?;
@@ -466,10 +471,10 @@ fn provisioning(
             "algorithm",
         ));
     }
-    let algorithm = if super::rotation::is_post_quantum_key(&public_key_armored) {
-        super::rotation::POST_QUANTUM_KEY_ALGORITHM.to_owned()
-    } else {
-        algorithm
+    let algorithm = match super::rotation::post_quantum_key_version(&public_key_armored) {
+        3 => super::rotation::POST_QUANTUM_SIGNED_KEY_ALGORITHM.to_owned(),
+        2 => super::rotation::POST_QUANTUM_KEY_ALGORITHM.to_owned(),
+        _ => algorithm,
     };
     key_created_at(&request.created_at)?;
     let created_at = super::rotation::key_created_at(&public_key_armored).ok_or_else(|| {
@@ -1231,7 +1236,9 @@ fn check_vault_replacement(
         return Err(vault_changed());
     }
     if current.is_some_and(|vault| vault.vault_version >= 2)
-        && (expected.is_none() || vault_version < 2)
+        && (expected.is_none()
+            || current
+                .is_some_and(|vault| i64::from(vault_version) < i64::from(vault.vault_version)))
     {
         return Err(AppError::Conflict(
             "This mail vault was upgraded by a newer version of Solace. Update the app to change it."
@@ -1392,8 +1399,9 @@ pub mod tests {
     }
 
     pub const OWNER: &str = "mail-test-owner";
-    const KEY: &str = include_str!("../../../../crates/solace-api-tests/fixtures/pgp/test1.asc");
-    const FINGERPRINT: &str = "CDCE225F09515A0156BBECB7D0018F17DFF405AC";
+    const KEY: &str =
+        include_str!("../../../../crates/solace-api-tests/fixtures/pgp/pq-service.asc");
+    const FINGERPRINT: &str = "E5A1FEB4C88D3430E09CEA6707BB68B587C32E427ABBE5742336695920716D4B";
 
     /// A server on a scratch database whose Stalwart is `fake`, with an approved owner `alice@solace.test`.
     pub async fn mail_state(database: &ScratchDatabase, fake: &FakeStalwart) -> AppState {
@@ -1409,6 +1417,7 @@ pub mod tests {
         .unwrap();
         let state = AppState::new(config, database.db.clone()).unwrap();
         insert_user(&state, OWNER, "alice@solace.test").await;
+        exec(&state, "INSERT INTO user_encryption_password (id,user_id,kdf_salt,wrapped_account_key,wrapped_search_key,key_version,updated_at) VALUES ('current-root','mail-test-owner','synthetic-salt','wrapped','wrapped',2,now())").await;
         state
     }
 
@@ -1514,8 +1523,8 @@ pub mod tests {
             public_key_armored: KEY.into(),
             fingerprint: FINGERPRINT.into(),
             algorithm: "openpgp".into(),
-            created_at: "2026-05-06T21:00:00.000Z".into(),
-            vault_version: 1,
+            created_at: "2026-11-30T12:00:00.000Z".into(),
+            vault_version: 3,
             encrypted_vault_b64: "vault-b64".into(),
             kdf: "argon2id".into(),
             kdf_params: MailVaultKdfParams {
@@ -1525,7 +1534,7 @@ pub mod tests {
                 parallelism: 4,
             },
             wrapped_secret: "wrapped:sealed-secret".into(),
-            wrap_algorithm: Some(Some("e2ee-account-key-v1".into())),
+            wrap_algorithm: Some(Some("e2ee-account-key-v2".into())),
         }
     }
 

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import cryptoPolicy from "../../packages/calendar-core/src/crypto-policy.json";
 
 const xcode = require("xcode");
 const plugin = require("../../packages/native-core/plugins/notification-service-extension/index.cts");
@@ -67,6 +68,28 @@ test("the notification extension plugin adds its target and stays idempotent", a
     const targetId = project.findTargetKey('"' + plugin.TARGET_NAME + '"');
     const resources = project.pbxResourcesBuildPhaseObj(targetId);
     assert.equal(resources.files.length, 1);
+    const swift = await fs.readFile(
+      path.join(directory, plugin.TARGET_NAME, "NotificationService.swift"),
+      "utf8",
+    );
+    assert.ok(
+      swift.includes(
+        `static let keyBytes = ${cryptoPolicy.aesGcm.keyBits / 8}`,
+      ),
+    );
+    assert.ok(
+      swift.includes(`static let ivBytes = ${cryptoPolicy.aesGcm.ivBytes}`),
+    );
+    assert.ok(
+      swift.includes(
+        `static let tagBytes = ${cryptoPolicy.aesGcm.tagBits / 8}`,
+      ),
+    );
+    assert.ok(
+      swift.includes(
+        `static let notificationVersion = ${JSON.stringify(cryptoPolicy.notification.wireVersion)}`,
+      ),
+    );
     const manifest = await fs.readFile(
       path.join(directory, plugin.TARGET_NAME, "PrivacyInfo.xcprivacy"),
       "utf8",
@@ -90,6 +113,15 @@ test("the notification extension plugin adds its target and stays idempotent", a
       modRequest: request,
     });
     assert.equal(resources.files.length, 1);
+    const rerendered = await fs.readFile(
+      path.join(directory, plugin.TARGET_NAME, "NotificationService.swift"),
+      "utf8",
+    );
+    assert.equal(
+      rerendered,
+      swift,
+      "Regeneration keeps one deterministic policy in the compiled Swift source",
+    );
     const configurations = extensionConfigurations();
     assert.equal(configurations.length, 2);
     for (const { buildSettings } of configurations) {

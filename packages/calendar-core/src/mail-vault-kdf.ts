@@ -1,4 +1,7 @@
 import { z } from "./zod";
+import { CRYPTO_POLICY } from "./crypto-policy";
+
+const limits = CRYPTO_POLICY.mailVault;
 
 const base64Schema = z.base64();
 const saltSchema = z.string().refine((salt) => {
@@ -6,7 +9,8 @@ const saltSchema = z.string().refine((salt) => {
   const padded = salt.padEnd(Math.ceil(salt.length / 4) * 4, "=");
   return (
     base64Schema.safeParse(padded).success &&
-    Math.floor((salt.replace(/=+$/, "").length * 3) / 4) >= 8
+    Math.floor((salt.replace(/=+$/, "").length * 3) / 4) >=
+      limits.legacyMinSaltBytes
   );
 });
 
@@ -14,8 +18,16 @@ const saltSchema = z.string().refine((salt) => {
 export const mailVaultKdfParamsSchema = z
   .strictObject({
     saltB64: saltSchema,
-    memoryKiB: z.number().int().min(8).max(131_072),
-    iterations: z.number().int().min(1).max(4),
-    parallelism: z.number().int().min(1).max(4),
+    memoryKiB: z
+      .number()
+      .int()
+      .min(limits.minMemoryKiB)
+      .max(limits.maxMemoryKiB),
+    iterations: z.number().int().min(limits.minPasses).max(limits.maxPasses),
+    parallelism: z
+      .number()
+      .int()
+      .min(limits.minParallelism)
+      .max(limits.maxParallelism),
   })
   .refine((params) => params.memoryKiB >= 8 * params.parallelism);

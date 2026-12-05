@@ -36,7 +36,7 @@ export default defineConfig({
     { name: "app", testIgnore: /signup\.spec\.ts/, dependencies: ["signup"], use: devices["Desktop Chrome"] },
   ],
   webServer: {
-    command: "bun run --cwd apps/web start --port 4100",
+    command: `bun run --cwd apps/web start --port ${new URL(APP_URL).port}`,
     cwd: path.resolve(__dirname, "../.."),
     url: `${APP_URL}/login`,
     reuseExistingServer: false,
