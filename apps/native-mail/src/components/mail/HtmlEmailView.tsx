@@ -15,6 +15,8 @@ import {
   processEmailHtml,
 } from "@workspace/calendar-core/mail-html";
 
+import { READER_BLOCK_PADDING, readerBlockColor } from "./mail-reader-layout";
+
 type WebViewModule = typeof import("react-native-webview");
 type WebViewComponent = WebViewModule["WebView"];
 type WebViewMessageEvent =
@@ -57,7 +59,7 @@ const FIT_AND_REPORT_SCRIPT = `
       style.transform = 'scale(' + scale + ')';
       document.documentElement.style.overflow = 'hidden';
     }
-    var rawH = Math.max(document.body.scrollHeight, document.documentElement.scrollHeight);
+    var rawH = Math.max(document.body.scrollHeight, document.documentElement.offsetHeight);
     var h = Math.ceil(rawH * scale);
     if (h > 20 && Math.abs(h - lastH) > 1) {
       lastH = h;
@@ -99,6 +101,7 @@ function parseLinkMessage(message: string): { href: string; text: string } | nul
 interface HtmlEmailViewProps {
   html: string;
   isDark: boolean;
+  appIsDark: boolean;
   theme: ThemeTokens;
   blockRemoteImages?: boolean;
   blockTrackingPixels?: boolean;
@@ -109,6 +112,7 @@ interface HtmlEmailViewProps {
 export function HtmlEmailView({
   html,
   isDark,
+  appIsDark,
   theme,
   blockRemoteImages = true,
   blockTrackingPixels = true,
@@ -119,7 +123,8 @@ export function HtmlEmailView({
   const [isLoaded, setIsLoaded] = useState(false);
   const styles = createStyles(theme);
 
-  const canvasColor = theme.colors.background;
+  // A mail kept light in the dark theme lies on a light sheet of the page.
+  const canvasColor = appIsDark && !isDark ? theme.colors.foreground : readerBlockColor(theme, appIsDark);
 
   if (!WebView) {
     return (
@@ -136,12 +141,13 @@ export function HtmlEmailView({
       blockTrackingPixels,
       blockRemoteImages,
       canvasColor,
+      flattenFrame: true,
     }),
     isDark,
     blockRemoteImages,
     mobileViewport: true,
     canvasColor,
-    flush: true,
+    padding: `${READER_BLOCK_PADDING}px`,
   });
 
   const onMessage = (event: WebViewMessageEvent) => {
@@ -162,8 +168,6 @@ export function HtmlEmailView({
     if (/^(?:https?|mailto|tel):/i.test(url)) onLinkPress({ href: url, text: "" });
     return false;
   };
-
-  const bg = theme.colors.background;
 
   return (
     <View style={[{ height: webViewHeight }, style]}>
@@ -187,8 +191,8 @@ export function HtmlEmailView({
         setBuiltInZoomControls={false}
         setDisplayZoomControls={false}
         scalesPageToFit={false}
-        style={[StyleSheet.absoluteFill, { backgroundColor: bg }]}
-        backgroundColor={bg}
+        style={[StyleSheet.absoluteFill, { backgroundColor: canvasColor }]}
+        backgroundColor={canvasColor}
         {...(Platform.OS === "ios"
           ? {
               // Avoid WKWebView competing for the pinch recognizer.
@@ -201,7 +205,7 @@ export function HtmlEmailView({
           style={[
             StyleSheet.absoluteFill,
             styles.loader,
-            { backgroundColor: bg },
+            { backgroundColor: canvasColor },
           ]}
         >
           <ActivityIndicator color={theme.colors.primaryBase} />
@@ -228,9 +232,7 @@ function stripToPlainText(html: string): string {
 function createStyles(theme: ThemeTokens) {
   return StyleSheet.create({
     fallback: {
-      paddingHorizontal: 20,
-      paddingVertical: 16,
-      backgroundColor: theme.colors.background,
+      padding: READER_BLOCK_PADDING,
     },
     fallbackText: {
       fontSize: 14,
