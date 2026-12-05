@@ -785,6 +785,99 @@ it("reader timings export only numeric observations from the expanded body", () 
   expect(readings).toEqual([{ opening: 1, tapToBodyMs: 600, bodyAssertionMs: 200, bodyWaitBudgetMs: 5000 }]);
 });
 
+function assertConversationBodyFlow(parsed: unknown) {
+  if (!Array.isArray(parsed) || !Array.isArray(parsed[1])) throw new Error("Missing body flow");
+  const commands = parsed[1];
+  expect(commands[0]).toEqual({ extendedWaitUntil: {
+    label: "Wait for the current HTML document",
+    visible: { id: "mail-expanded-message", containsDescendants: [{ id: "mail-html-body-ready" }] },
+    timeout: 10000,
+  } });
+  expect(commands[1]).toEqual({ extendedWaitUntil: {
+    label: "Wait for the expanded message body",
+    visible: { id: "mail-html-body", containsDescendants: [{ text: "${BODY_TEXT}" }] },
+    timeout: "${OPEN_TIMEOUT_MS}",
+  } });
+  expect(commands[2].assertVisible).toContain("SIGNATURE_LABEL");
+  expect(commands[3]).toEqual({ assertNotVisible: "This message has no content." });
+  expect(commands[4].runFlow.when).toEqual({ true: '${typeof CHECK_QUOTE !== "undefined"}' });
+  const quoteCommands = commands[4].runFlow.commands;
+  const assertions = quoteCommands.filter((command: { assertVisible?: { text?: string } }) => command.assertVisible?.text === "${BODY_TEXT}");
+  expect(assertions).toHaveLength(1);
+  expect(assertions[0]).toEqual({ assertVisible: {
+    text: "${BODY_TEXT}",
+    below: { text: commands[2].assertVisible },
+    above: { text: ".*wrote:.*" },
+  } });
+  const reveals = quoteCommands.filter((command: { tapOn?: string }) => command.tapOn === "Show quoted text");
+  if (reveals.length > 0) {
+    expect(reveals).toHaveLength(1);
+    const reveal = quoteCommands.indexOf(reveals[0]);
+    expect(quoteCommands[reveal - 1]).toEqual({ assertNotVisible: ".*wrote:.*" });
+    expect(quoteCommands[reveal + 1]).toEqual({ extendedWaitUntil: { label: "Wait for the quoted message", visible: { text: ".*wrote:.*" }, timeout: "${OPEN_TIMEOUT_MS}" } });
+    expect(quoteCommands.indexOf(assertions[0])).toBeGreaterThan(reveal + 1);
+  }
+  expect(commands[5].runFlow.commands[0]).toEqual({ assertNotVisible: { id: "mail-html-body", containsDescendants: [{ text: "${EXCLUDED_TEXT}" }] } });
+}
+
+it("a fresh selected HTML document must finish loading before content checks", () => {
+  assertConversationBodyFlow(Bun.YAML.parse(readFileSync(join(REPO, "e2e/native/common/conversation-body.yaml"), "utf8")));
+});
+
+it("quote checks accept reveal prerequisites but reject missing, ambiguous or weakened assertions", () => {
+  const parsed = Bun.YAML.parse(readFileSync(join(REPO, "e2e/native/common/conversation-body.yaml"), "utf8"));
+  if (!Array.isArray(parsed) || !Array.isArray(parsed[1])) throw new Error("Missing body flow");
+  const quoteCommands = parsed[1][4].runFlow.commands;
+  quoteCommands.splice(0, quoteCommands.length,
+    { assertNotVisible: ".*wrote:.*" },
+    { tapOn: "Show quoted text" },
+    { extendedWaitUntil: { label: "Wait for the quoted message", visible: { text: ".*wrote:.*" }, timeout: "${OPEN_TIMEOUT_MS}" } },
+    { assertVisible: { text: "${BODY_TEXT}", below: { text: parsed[1][2].assertVisible }, above: { text: ".*wrote:.*" } } },
+  );
+  assertConversationBodyFlow(parsed);
+  for (const defect of ["removed", "duplicate", "body", "signature", "quote", "order"]) {
+    const invalid = structuredClone(parsed);
+    const commands = invalid[1][4].runFlow.commands;
+    if (defect === "removed") commands.pop();
+    if (defect === "duplicate") commands.push(structuredClone(commands[3]));
+    if (defect === "body") commands[3].assertVisible.text = "Unrelated text";
+    if (defect === "signature") delete commands[3].assertVisible.below;
+    if (defect === "quote") delete commands[3].assertVisible.above;
+    if (defect === "order") commands.unshift(commands.pop());
+    expect(() => assertConversationBodyFlow(invalid)).toThrow();
+  }
+});
+
+it("conversation evidence separates document readiness without rebasing tap-to-body", async () => {
+  const root = journeyRoot();
+  const ready = (status: string, timestamp: number) => entry(status, { assertConditionCommand: {
+    label: "Wait for the current HTML document",
+    condition: { visible: { idRegex: "mail-expanded-message", containsDescendants: [{ idRegex: "mail-html-body-ready" }] } },
+    timeout: "10000",
+  } }, { timestamp, duration: 6000 });
+  runDeps.runMaestro = async (command, _env, log) => {
+    write(log, "");
+    const traces = command[command.indexOf("--test-output-dir") + 1];
+    write(join(traces, "commands.json"), [
+      entry("COMPLETED", { tapOnElement: { selector: "private-tap-sentinel" } }, { timestamp: 1000, duration: 50 }),
+      ready("COMPLETED", 1100),
+      entry("COMPLETED", { assertConditionCommand: { label: "Wait for the expanded message body", condition: { visible: { idRegex: "mail-html-body", containsDescendants: [{ textRegex: "private-body-sentinel" }] } }, timeout: "5000" } }, { timestamp: 7200, duration: 400 }),
+      entry("COMPLETED", { tapOnElement: {} }, { timestamp: 8000, duration: 10 }),
+      ready("FAILED", 8100),
+    ]);
+    return 1;
+  };
+  const results: JourneyResult[] = [];
+  expect(await runJourney("ios", "mail", "09-conversation-reader.yaml", results)).toBe(false);
+  const evidence = read(join(root, "artifacts/reader-timings/09-conversation-reader.json"));
+  expect(evidence.openings).toEqual([{ opening: 1, tapToBodyMs: 6600, bodyAssertionMs: 400, bodyWaitBudgetMs: 5000 }]);
+  expect(evidence.documents).toEqual([
+    { document: 1, status: "completed", tapToReadyMs: 6100, readyAssertionMs: 6000, readyWaitBudgetMs: 10000 },
+    { document: 2, status: "failed", tapToReadyMs: null, readyAssertionMs: 6000, readyWaitBudgetMs: 10000 },
+  ]);
+  expect(JSON.stringify(evidence)).not.toContain("sentinel");
+});
+
 it("reader timings reject failed, unbounded, and external trace records", () => {
   const root = temp();
   const traces = join(root, "traces");
