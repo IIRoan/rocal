@@ -785,8 +785,7 @@ it("reader timings export only numeric observations from the expanded body", () 
   expect(readings).toEqual([{ opening: 1, tapToBodyMs: 600, bodyAssertionMs: 200, bodyWaitBudgetMs: 5000 }]);
 });
 
-it("a fresh selected HTML document must finish loading before content checks", () => {
-  const parsed = Bun.YAML.parse(readFileSync(join(REPO, "e2e/native/common/conversation-body.yaml"), "utf8"));
+function assertConversationBodyFlow(parsed: unknown) {
   if (!Array.isArray(parsed) || !Array.isArray(parsed[1])) throw new Error("Missing body flow");
   const commands = parsed[1];
   expect(commands[0]).toEqual({ extendedWaitUntil: {
@@ -801,9 +800,52 @@ it("a fresh selected HTML document must finish loading before content checks", (
   } });
   expect(commands[2].assertVisible).toContain("SIGNATURE_LABEL");
   expect(commands[3]).toEqual({ assertNotVisible: "This message has no content." });
-  expect(commands[4].runFlow.commands[0].assertVisible).toMatchObject({ text: "${BODY_TEXT}", above: { text: ".*wrote:.*" } });
-  expect(commands[4].runFlow.commands[0].assertVisible.below.text).toContain("SIGNATURE_LABEL");
+  expect(commands[4].runFlow.when).toEqual({ true: '${typeof CHECK_QUOTE !== "undefined"}' });
+  const quoteCommands = commands[4].runFlow.commands;
+  const assertions = quoteCommands.filter((command: { assertVisible?: { text?: string } }) => command.assertVisible?.text === "${BODY_TEXT}");
+  expect(assertions).toHaveLength(1);
+  expect(assertions[0]).toEqual({ assertVisible: {
+    text: "${BODY_TEXT}",
+    below: { text: commands[2].assertVisible },
+    above: { text: ".*wrote:.*" },
+  } });
+  const reveals = quoteCommands.filter((command: { tapOn?: string }) => command.tapOn === "Show quoted text");
+  if (reveals.length > 0) {
+    expect(reveals).toHaveLength(1);
+    const reveal = quoteCommands.indexOf(reveals[0]);
+    expect(quoteCommands[reveal - 1]).toEqual({ assertNotVisible: ".*wrote:.*" });
+    expect(quoteCommands[reveal + 1]).toEqual({ extendedWaitUntil: { label: "Wait for the quoted message", visible: { text: ".*wrote:.*" }, timeout: "${OPEN_TIMEOUT_MS}" } });
+    expect(quoteCommands.indexOf(assertions[0])).toBeGreaterThan(reveal + 1);
+  }
   expect(commands[5].runFlow.commands[0]).toEqual({ assertNotVisible: { id: "mail-html-body", containsDescendants: [{ text: "${EXCLUDED_TEXT}" }] } });
+}
+
+it("a fresh selected HTML document must finish loading before content checks", () => {
+  assertConversationBodyFlow(Bun.YAML.parse(readFileSync(join(REPO, "e2e/native/common/conversation-body.yaml"), "utf8")));
+});
+
+it("quote checks accept reveal prerequisites but reject missing, ambiguous or weakened assertions", () => {
+  const parsed = Bun.YAML.parse(readFileSync(join(REPO, "e2e/native/common/conversation-body.yaml"), "utf8"));
+  if (!Array.isArray(parsed) || !Array.isArray(parsed[1])) throw new Error("Missing body flow");
+  const quoteCommands = parsed[1][4].runFlow.commands;
+  quoteCommands.splice(0, quoteCommands.length,
+    { assertNotVisible: ".*wrote:.*" },
+    { tapOn: "Show quoted text" },
+    { extendedWaitUntil: { label: "Wait for the quoted message", visible: { text: ".*wrote:.*" }, timeout: "${OPEN_TIMEOUT_MS}" } },
+    { assertVisible: { text: "${BODY_TEXT}", below: { text: parsed[1][2].assertVisible }, above: { text: ".*wrote:.*" } } },
+  );
+  assertConversationBodyFlow(parsed);
+  for (const defect of ["removed", "duplicate", "body", "signature", "quote", "order"]) {
+    const invalid = structuredClone(parsed);
+    const commands = invalid[1][4].runFlow.commands;
+    if (defect === "removed") commands.pop();
+    if (defect === "duplicate") commands.push(structuredClone(commands[3]));
+    if (defect === "body") commands[3].assertVisible.text = "Unrelated text";
+    if (defect === "signature") delete commands[3].assertVisible.below;
+    if (defect === "quote") delete commands[3].assertVisible.above;
+    if (defect === "order") commands.unshift(commands.pop());
+    expect(() => assertConversationBodyFlow(invalid)).toThrow();
+  }
 });
 
 it("conversation evidence separates document readiness without rebasing tap-to-body", async () => {
