@@ -341,9 +341,13 @@ const BACKGROUND_DECLARATION_PATTERN = /(?:^|[\s;])background(?:-color|-image)?\
 /** The frame grows to its content, so a height taken from the frame would grow it again. */
 function dropViewportHeights(html: string): string {
   const drop = (css: string) => css.replace(VIEWPORT_HEIGHT_PATTERN, "auto");
-  return html
-    .replace(STYLE_BLOCK_PATTERN, (block, css: string) => block.replace(css, () => drop(css)))
-    .replace(STYLE_ATTRIBUTE_VALUE_PATTERN, (attribute) => drop(attribute));
+  let previous: string;
+  let current = html;
+  do {
+    previous = current;
+    current = previous.replace(STYLE_BLOCK_PATTERN, (block, css: string) => block.replace(css, () => drop(css)));
+  } while (current !== previous);
+  return current.replace(STYLE_ATTRIBUTE_VALUE_PATTERN, (attribute) => drop(attribute));
 }
 
 /** Flat list of style rules; only dark-scheme media blocks are entered, and every step moves forward so hostile CSS stays linear. */
